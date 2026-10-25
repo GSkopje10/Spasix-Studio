@@ -9,6 +9,8 @@ jobs:
   windows:
     name: Windows app
     runs-on: windows-latest
+    permissions:
+      contents: write   # publish the download on the Releases page
     steps:
       - uses: actions/checkout@v5
 
@@ -32,6 +34,28 @@ jobs:
         with:
           name: SpasiX-Studio-Windows
           path: dist/
+
+      - name: Zip for download
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: Compress-Archive -Path dist/* -DestinationPath SpasiX-Studio-Windows.zip
+
+      # Every build becomes the newest release, so
+      # https://github.com/<owner>/<repo>/releases/latest always has the current app.
+      - name: Publish release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.2.${{ github.run_number }}
+          name: SpasiX Studio v0.2.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: SpasiX-Studio-Windows.zip
+          body: |
+            Download **SpasiX-Studio-Windows.zip** below, unzip it and run `SpasiX Studio.exe` (no install needed).
+            If Windows says "Windows protected your PC": click **More info**, then **Run anyway**.
+
+            Changes: ${{ github.event.head_commit.message }}
 
   core-tests:
     name: Core engine tests (Linux)
