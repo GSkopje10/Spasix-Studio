@@ -145,7 +145,25 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     countInToggle.setToggleState (engine.isCountInOn(), juce::dontSendNotification);
     countInToggle.onClick = [this] { engine.setCountIn (countInToggle.getToggleState()); };
     monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
-    monitorToggle.onClick = [this] { engine.setMonitoring (monitorToggle.getToggleState()); };
+    monitorToggle.onClick = [this]
+    {
+        if (monitorToggle.getToggleState())
+        {
+            juce::String why;
+            if (engine.isBluetoothOutput())
+                why = "Bluetooth headphones are 150-300 ms late, so your own voice would come back as an echo.\n\n"
+                      "You'll still hear the backing track and click. For zero-delay monitoring, plug wired headphones into the Scarlett.";
+            else if (engine.isFeedbackRisk())
+                why = "The laptop mic would hear itself through the laptop speakers - that's the echo / howling.\n\nPlug in headphones first.";
+            if (why.isNotEmpty())
+            {
+                monitorToggle.setToggleState (false, juce::dontSendNotification);
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Hear myself", why);
+                return;
+            }
+        }
+        engine.setMonitoring (monitorToggle.getToggleState());
+    };
     monitorFxToggle.setToggleState (engine.isMonitorFx(), juce::dontSendNotification);
     monitorFxToggle.onClick = [this] { engine.setMonitorFx (monitorFxToggle.getToggleState()); };
 
@@ -171,6 +189,30 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     stateLabel.setFont (Theme::font (14.0f, true));
     stateLabel.setJustificationType (juce::Justification::centred);
 
+    loadBacking.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
+    loadBacking.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Choose a backing track", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                       "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            const auto err = engine.loadBackingTrack (f);
+            if (err.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Backing track", err);
+        });
+    };
+    clearBacking.onClick = [this] { engine.clearBackingTrack(); };
+    backingLabel.setFont (Theme::font (13.0f));
+    backingVolume.setSliderStyle (juce::Slider::LinearHorizontal);
+    backingVolume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 18);
+    backingVolume.setRange (-30.0, 6.0, 0.5);
+    backingVolume.setTextValueSuffix (" dB");
+    backingVolume.setValue (engine.getBackingGainDb(), juce::dontSendNotification);
+    backingVolume.onValueChange = [this] { engine.setBackingGainDb ((float) backingVolume.getValue()); };
+    for (auto* c : std::initializer_list<juce::Component*> { &loadBacking, &clearBacking, &backingLabel, &backingVolume })
+        addAndMakeVisible (c);
+
     takeList.setModel (this);
     takeList.setRowHeight (54);
     takeList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
@@ -181,6 +223,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
 
     engine.addChangeListener (this);
     rebuildLanes();
+    changeListenerCallback (nullptr);
     startTimerHz (20);
 }
 
@@ -204,6 +247,12 @@ void RecordPage::rebuildLanes()
 
 void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
+    backingLabel.setText (engine.hasBackingTrack() ? "Backing: " + engine.getBackingName() : "No backing track", juce::dontSendNotification);
+    backingLabel.setColour (juce::Label::textColourId, engine.hasBackingTrack() ? Theme::green : Theme::textDim);
+    clearBacking.setVisible (engine.hasBackingTrack());
+    backingVolume.setVisible (engine.hasBackingTrack());
+    backingVolume.setValue (engine.getBackingGainDb(), juce::dontSendNotification);
     if (lanes.size() != (int) engine.getSession().tracks.size()) rebuildLanes();
     takeList.updateContent();
     takeList.selectRow (engine.getSelectedTake(), true, true);
@@ -223,6 +272,7 @@ void RecordPage::timerCallback()
         case AudioEngine::State::Recording:  s = "RECORDING"; c = Theme::red; break;
         case AudioEngine::State::Playing:    s = "PLAYING"; c = Theme::green; break;
         case AudioEngine::State::SoundCheck: s = "SOUND CHECK"; c = Theme::cyan; break;
+        case AudioEngine::State::Calibrating: s = "HEADPHONE TEST"; c = Theme::cyan; break;
     }
     stateLabel.setText (s, juce::dontSendNotification);
     stateLabel.setColour (juce::Label::textColourId, c);
@@ -289,13 +339,21 @@ void RecordPage::resized()
     auto r = getLocalBounds().reduced (16);
     takePanel = r.removeFromRight (300).withTrimmedLeft (12);
     auto mainArea = r;
-    controlPanel = mainArea.removeFromTop (230);
+    controlPanel = mainArea.removeFromTop (270);
     mainArea.removeFromTop (12);
     lanePanel = mainArea;
 
     {
         auto c = controlPanel.reduced (20, 14);
         c.removeFromTop (30);
+        auto backingRow = c.removeFromBottom (32);
+        loadBacking.setBounds (backingRow.removeFromLeft (190));
+        backingRow.removeFromLeft (10);
+        clearBacking.setBounds (backingRow.removeFromLeft (90));
+        backingRow.removeFromLeft (10);
+        backingLabel.setBounds (backingRow.removeFromLeft (300));
+        backingVolume.setBounds (backingRow.removeFromLeft (260));
+        c.removeFromBottom (6);
         auto left = c.removeFromLeft (300);
         songLabel.setBounds (left.removeFromTop (18));
         songName.setBounds (left.removeFromTop (36));

@@ -224,6 +224,9 @@ void StripPanel::resized()
 
 MixPage::MixPage (AudioEngine& e) : engine (e)
 {
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (true, false);
+    addAndMakeVisible (viewport);
     engine.addChangeListener (this);
     rebuild();
 }
@@ -246,7 +249,7 @@ void MixPage::rebuild()
     for (auto& t : engine.getSession().tracks) sig = sig * 7 + (int) t.source;
     builtFor = sig;
     for (int t = 0; t < (int) engine.getSession().tracks.size() && t < AudioEngine::maxTracks; ++t)
-        addAndMakeVisible (strips.add (new StripPanel (engine, t)));
+        content.addAndMakeVisible (strips.add (new StripPanel (engine, t)));
     resized();
 }
 
@@ -255,7 +258,12 @@ void MixPage::paint (juce::Graphics&) {}
 void MixPage::resized()
 {
     auto r = getLocalBounds().reduced (16);
+    viewport.setBounds (r);
     if (strips.isEmpty()) return;
-    const int h = (r.getHeight() - 12 * (strips.size() - 1)) / strips.size();
-    for (auto* s : strips) { s->setBounds (r.removeFromTop (h)); r.removeFromTop (12); }
+    // two strips share the page; with more lines each keeps a comfortable height and the page scrolls
+    const int h = strips.size() <= 2 ? (r.getHeight() - 12 * (strips.size() - 1)) / strips.size() : 340;
+    const int w = r.getWidth() - (strips.size() > 2 ? viewport.getScrollBarThickness() + 4 : 0);
+    content.setSize (w, strips.size() * (h + 12) - 12);
+    int y = 0;
+    for (auto* s : strips) { s->setBounds (0, y, w, h); y += h + 12; }
 }

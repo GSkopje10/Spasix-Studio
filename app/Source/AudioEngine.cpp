@@ -106,6 +106,227 @@ juce::String AudioEngine::autoSetup()
     return msg;
 }
 
+void AudioEngine::restoreDeviceState (const juce::XmlElement* savedState)
+{
+    if (savedState != nullptr)
+        deviceManager.initialise (2, 2, savedState, true);
+}
+
+bool AudioEngine::isFeedbackRisk() const
+{
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    const auto in = setup.inputDeviceName.toLowerCase(), out = setup.outputDeviceName.toLowerCase();
+    const bool builtInMic = in.contains ("microphone array") || in.contains ("realtek") || in.contains ("conexant")
+                         || in.contains ("internal") || in.contains ("built-in") || in.contains ("webcam") || in.contains ("camera");
+    const bool speakers = out.contains ("speaker") && ! out.contains ("headphone");
+    return builtInMic && speakers;
+}
+
+juce::StringArray AudioEngine::getInputDeviceNames()
+{
+    if (auto* t = deviceManager.getCurrentDeviceTypeObject())
+    {
+        t->scanForDevices();
+        return t->getDeviceNames (true);
+    }
+    return {};
+}
+
+juce::String AudioEngine::setInputDevice (const juce::String& name)
+{
+    auto setup = deviceManager.getAudioDeviceSetup();
+    setup.inputDeviceName = name;
+    if (deviceManager.getCurrentAudioDeviceType().containsIgnoreCase ("ASIO")) setup.outputDeviceName = name;   // ASIO: one device
+    setup.useDefaultInputChannels = false;
+    setup.inputChannels.clear();
+    setup.inputChannels.setRange (0, 8, true);   // every input of the device; tracks pick from them
+    monitorOn = false;                           // new mic: stay silent until the user asks to hear it
+    return deviceManager.setAudioDeviceSetup (setup, true);
+}
+
+bool AudioEngine::isHeadsetMicName (const juce::String& n)
+{
+    const auto l = n.toLowerCase();
+    return l.contains ("headset") || l.contains ("hands-free") || l.contains ("handsfree")
+        || (isBluetoothName (n) && ! l.contains ("focusrite") && ! l.contains ("scarlett"));
+}
+
+juce::String AudioEngine::describeInputDevice (const juce::String& n)
+{
+    const auto l = n.toLowerCase();
+    if (l.contains ("focusrite") || l.contains ("scarlett") || l.contains ("analogue") || l.contains ("asio"))
+        return "Audio interface - best quality";
+    if (isHeadsetMicName (n))
+        return "Headset mic - phone-call quality, avoid for recording";
+    if (l.contains ("microphone array") || l.contains ("realtek") || l.contains ("conexant") || l.contains ("internal")
+        || l.contains ("built-in") || l.contains ("webcam") || l.contains ("camera"))
+        return "Laptop mic - fine for quick ideas";
+    if (l.contains ("usb")) return "USB microphone / interface";
+    return "Microphone";
+}
+
+bool AudioEngine::isBluetoothName (const juce::String& n)
+{
+    const auto l = n.toLowerCase();
+    return l.contains ("bluetooth") || l.contains ("wh-") || l.contains ("wf-") || l.contains ("sony") || l.contains ("airpods")
+        || l.contains ("hands-free") || l.contains ("buds") || l.contains ("jbl") || l.contains ("bose") || l.contains ("beats");
+}
+
+juce::StringArray AudioEngine::getOutputDeviceNames()
+{
+    for (auto* type : deviceManager.getAvailableDeviceTypes())
+        if (type->getTypeName() == "Windows Audio" || type->getTypeName() == "ALSA" || type->getTypeName() == "CoreAudio")
+        {
+            type->scanForDevices();
+            return type->getDeviceNames (false);
+        }
+    if (auto* t = deviceManager.getCurrentDeviceTypeObject()) return t->getDeviceNames (false);
+    return {};
+}
+
+juce::String AudioEngine::getOutputDeviceName() const
+{
+    return deviceManager.getAudioDeviceSetup().outputDeviceName;
+}
+
+juce::String AudioEngine::setOutputDevice (const juce::String& name)
+{
+    auto setup = deviceManager.getAudioDeviceSetup();
+
+    // ASIO drives one device only - Bluetooth or laptop outputs need Windows Audio (WASAPI)
+    if (deviceManager.getCurrentAudioDeviceType().containsIgnoreCase ("ASIO"))
+    {
+        for (auto* type : deviceManager.getAvailableDeviceTypes())
+            if (type->getTypeName() == "Windows Audio")
+            {
+                type->scanForDevices();
+                const auto ins = type->getDeviceNames (true);
+                juce::String input = ins.isEmpty() ? juce::String() : ins[0];
+                for (auto& i : ins) if (i.containsIgnoreCase ("Focusrite") || i.containsIgnoreCase ("Scarlett")) { input = i; break; }
+                deviceManager.setCurrentAudioDeviceType ("Windows Audio", true);
+                setup = deviceManager.getAudioDeviceSetup();
+                setup.inputDeviceName = input;
+                break;
+            }
+    }
+
+    setup.outputDeviceName = name;
+    setup.useDefaultOutputChannels = true;
+    if (isBluetoothName (name)) setup.bufferSize = juce::jmax (setup.bufferSize, 480);   // Bluetooth needs a little more headroom
+    const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+    if (err.isEmpty() && isBluetoothName (name)) monitorOn = false;   // live mic through Bluetooth arrives ~200 ms late
+    return err;
+}
+
+void AudioEngine::startLatencyTest (int clicks, double intervalSec)
+{
+    if (state != State::Stopped) stop();
+    const juce::ScopedLock sl (lock);
+    taps.clear();
+    testClicks = clicks;
+    testInterval = (long long) (intervalSec * sampleRate);
+    testStart = (long long) (1.0 * sampleRate);
+    position = 0;
+    state = State::Calibrating;
+    sendChangeMessage();
+}
+
+void AudioEngine::registerTap()
+{
+    if (state != State::Calibrating) return;
+    // the audio position right now = last callback position + time since that callback
+    const double since = juce::Time::getMillisecondCounterHiRes() - lastCallbackMs.load();
+    const long long pos = position.load() + (long long) (juce::jlimit (0.0, 200.0, since) * 0.001 * sampleRate);
+    const juce::ScopedLock sl (lock);
+    taps.push_back (pos);
+}
+
+int AudioEngine::getLatencyTestClicksPlayed() const
+{
+    if (state != State::Calibrating || testInterval <= 0) return 0;
+    return (int) juce::jlimit (0LL, (long long) testClicks, (position.load() - testStart) / testInterval + 1);
+}
+
+void AudioEngine::finishLatencyTest()
+{
+    std::vector<double> delays;
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto t : taps)
+        {
+            const long long k = (t - testStart) / juce::jmax (1LL, testInterval);
+            if (t < testStart || k >= testClicks) continue;
+            const double ms = (double) (t - (testStart + k * testInterval)) * 1000.0 / sampleRate;
+            if (ms > 15.0 && ms < 600.0) delays.push_back (ms);   // a tap must come after its click
+        }
+    }
+    if (delays.size() >= 4)
+    {
+        std::sort (delays.begin(), delays.end());
+        measuredLatencyMs = (float) delays[delays.size() / 2];
+    }
+    else measuredLatencyMs = -2.0f;   // failed: not enough taps
+    sendChangeMessage();
+}
+
+juce::AudioBuffer<float> AudioEngine::loadResampled (const juce::File& f, double targetRate)
+{
+    juce::AudioBuffer<float> out;
+    std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) };
+    if (r == nullptr || r->lengthInSamples <= 0) return out;
+
+    juce::AudioBuffer<float> src (2, (int) r->lengthInSamples);
+    r->read (&src, 0, (int) r->lengthInSamples, 0, true, true);
+    if (r->numChannels == 1) src.copyFrom (1, 0, src, 0, 0, src.getNumSamples());
+
+    const double ratio = r->sampleRate / targetRate;
+    if (std::abs (ratio - 1.0) < 1.0e-6) return src;
+
+    const int outLen = (int) ((double) src.getNumSamples() / ratio);
+    out.setSize (2, outLen);
+    for (int c = 0; c < 2; ++c)
+    {
+        juce::LagrangeInterpolator interp;
+        interp.process (ratio, src.getReadPointer (c), out.getWritePointer (c), outLen);
+    }
+    return out;
+}
+
+juce::String AudioEngine::loadBackingTrack (const juce::File& f)
+{
+    if (! f.existsAsFile()) return "File not found: " + f.getFullPathName();
+    auto buf = loadResampled (f, sampleRate);
+    if (buf.getNumSamples() == 0) return "Can't read " + f.getFileName() + ". Use WAV, MP3, FLAC, AIFF or OGG.";
+
+    const juce::ScopedLock sl (lock);
+    backing = std::move (buf);
+    backingFile = f;
+    session.backingTrack = f.getFullPathName().toStdString();
+    backingGain = juce::Decibels::decibelsToGain (session.backingGainDb);
+    if (loadedLength < backing.getNumSamples() && selectedTake < 0) loadedLength = backing.getNumSamples();
+    sendChangeMessage();
+    return {};
+}
+
+void AudioEngine::clearBackingTrack()
+{
+    const juce::ScopedLock sl (lock);
+    backing.setSize (0, 0);
+    backingFile = juce::File();
+    session.backingTrack.clear();
+    sendChangeMessage();
+}
+
+void AudioEngine::addBacking (float* l, float* r, int n, long long pos)
+{
+    const int len = backing.getNumSamples();
+    if (len == 0 || pos >= len || pos < 0) return;
+    const int avail = (int) juce::jmin ((long long) n, (long long) len - pos);
+    const float g = backingGain.load();
+    juce::FloatVectorOperations::addWithMultiply (l, backing.getReadPointer (0) + pos, g, avail);
+    juce::FloatVectorOperations::addWithMultiply (r, backing.getReadPointer (1) + pos, g, avail);
+}
+
 juce::String AudioEngine::getDeviceSummary() const
 {
     if (auto* d = deviceManager.getCurrentAudioDevice())
@@ -137,6 +358,12 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
         if (active[i]) activeInputs.push_back (i);
 
     prepareProcessors();
+
+    if (backingFile.existsAsFile() && backing.getNumSamples() > 0)
+    {
+        const auto f = backingFile;
+        juce::MessageManager::callAsync ([this, f] { loadBackingTrack (f); });
+    }
 }
 
 void AudioEngine::audioDeviceStopped() {}
@@ -173,7 +400,9 @@ void AudioEngine::setSession (const SessionSetup& s)
     const bool modeChanged = s.mode != session.mode || s.tracks.size() != session.tracks.size();
     std::vector<SourceType> oldSources;
     for (auto& t : session.tracks) oldSources.push_back (t.source);
+    const auto keepBacking = session.backingTrack;
     session = s;
+    session.backingTrack = keepBacking;   // the backing track is managed by load/clearBackingTrack
 
     for (int t = 0; t < maxTracks && t < (int) session.tracks.size(); ++t)
     {
@@ -262,12 +491,28 @@ bool AudioEngine::startRecording()
     juce::Array<juce::var> srcs;
     for (auto& tr : session.tracks) srcs.add ((int) tr.source);
     meta->setProperty ("sources", srcs);
+    meta->setProperty ("backing", backingFile.getFullPathName());
+    meta->setProperty ("backingGainDb", session.backingGainDb);
+    pendingTake.backing = backingFile;
+    pendingTake.backingGainDb = session.backingGainDb;
     takeFolder.getChildFile ("take.json").replaceWithText (juce::JSON::toString (juce::var (meta.get())));
 
     position = 0;
+    recordedSamples = 0;
     clickPhaseSample = 0;
     bleed.reset();
     for (auto& s : strips) s.reset();
+
+    // what you hear comes out after the output latency and your performance reaches us after the
+    // input latency: skip that many samples so the take lines up with the click / backing track
+    recordSkip = 0;
+    if (auto* d = deviceManager.getCurrentAudioDevice())
+    {
+        // a measured headphone delay (Bluetooth!) beats what the driver reports
+        const float measured = measuredLatencyMs.load();
+        const long long out = measured > 0 ? (long long) (measured * 0.001 * sampleRate) : d->getOutputLatencyInSamples();
+        recordSkip = d->getInputLatencyInSamples() + out;
+    }
 
     if (countInOn && session.bpm > 0)
     {
@@ -316,7 +561,7 @@ void AudioEngine::finishRecording()
         const juce::ScopedLock sl (lock);
         for (auto& w : writers) w.reset();   // flushes and closes the files
     }
-    pendingTake.lengthSec = (double) position.load() / sampleRate;
+    pendingTake.lengthSec = (double) recordedSamples.load() / sampleRate;
     position = 0;
 
     if (pendingTake.lengthSec < 0.5)
@@ -380,6 +625,8 @@ void AudioEngine::scanTakesOnDisk()
         t.recorded = d.getCreationTime();
         const auto meta = juce::JSON::parse (d.getChildFile ("take.json"));
         t.bpm = (double) meta.getProperty ("bpm", 0.0);
+        t.backing = juce::File (meta.getProperty ("backing", juce::String()).toString());
+        t.backingGainDb = (float) (double) meta.getProperty ("backingGainDb", -6.0);
 
         auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav");
         files.sort();
@@ -421,9 +668,15 @@ bool AudioEngine::selectTake (int index)
         len = juce::jmax (len, (long long) r->lengthInSamples);
     }
 
+    if (t.backing.existsAsFile() && t.backing != backingFile)
+    {
+        session.backingGainDb = t.backingGainDb;
+        loadBackingTrack (t.backing);
+    }
+
     const juce::ScopedLock sl (lock);
     for (int i = 0; i < maxTracks; ++i) loaded[(size_t) i] = std::move (fresh[(size_t) i]);
-    loadedLength = len;
+    loadedLength = juce::jmax (len, (long long) backing.getNumSamples());
     selectedTake = index;
     position = 0;
     sendChangeMessage();
@@ -480,7 +733,10 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     int refTrack = -1, micTrack = -1;
     if (s.mode == RecordingMode::SplitRig && s.bleedCancel)
         for (int i = 0; i < (int) s.tracks.size() && i < maxTracks; ++i)
-            (s.tracks[(size_t) i].isBleedReference ? refTrack : micTrack) = i;
+        {
+            if (s.tracks[(size_t) i].isBleedReference && refTrack < 0) refTrack = i;
+            else if (s.tracks[(size_t) i].source == SourceType::Vocal && micTrack < 0) micTrack = i;
+        }
 
     std::vector<float> zeros ((size_t) block, 0.0f), work ((size_t) block, 0.0f);
     for (int pos = 0; pos < len + tail; pos += block)
@@ -504,6 +760,15 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
         }
         if (progress && ! progress ((float) pos / (float) (len + tail))) return {};
+    }
+
+    // backing track, at the gain used when the take was recorded (or the current one)
+    if (t.backing.existsAsFile())
+    {
+        const auto b = loadResampled (t.backing, fs);
+        const float g = juce::Decibels::decibelsToGain (t.backing == backingFile ? session.backingGainDb : t.backingGainDb);
+        const int n = juce::jmin (b.getNumSamples(), out.getNumSamples());
+        for (int c = 0; c < 2; ++c) out.addFrom (c, 0, b, c, 0, n, g);
     }
 
     // trim silent tail
@@ -634,6 +899,34 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         for (int t = 0; t < maxTracks; ++t) { pushHistory (t, historyAccum[(size_t) t]); historyAccum[(size_t) t] = 0; }
     }
 
+    lastCallbackMs = juce::Time::getMillisecondCounterHiRes();
+
+    // ---- headphone delay test: clicks at fixed intervals
+    if (st == State::Calibrating)
+    {
+        const long long pos = position.load();
+        const int clickLen = (int) (0.03 * sampleRate);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const long long s = pos + i - testStart;
+            if (s < 0 || testInterval <= 0) continue;
+            const long long k = s / testInterval;
+            const long long into = s - k * testInterval;
+            if (k < testClicks && into < clickLen)
+            {
+                const float v = 0.35f * (float) std::exp (-(double) into / (0.006 * sampleRate))
+                              * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 1500.0 * (double) into / sampleRate);
+                mixL[i] += v; mixR[i] += v;
+            }
+        }
+        position += numSamples;
+        if (position.load() > testStart + testClicks * testInterval + (long long) sampleRate)
+        {
+            state = State::Stopped;
+            juce::MessageManager::callAsync ([this] { finishLatencyTest(); });
+        }
+    }
+
     // ---- record (dry, unprocessed: all processing stays non-destructive)
     if (st == State::CountIn)
     {
@@ -643,13 +936,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     }
     else if (st == State::Recording)
     {
-        for (int t = 0; t < numTracks; ++t)
-            if (writers[(size_t) t] != nullptr)
-            {
-                const float* chans[1] = { scratch.getReadPointer (t) };
-                writers[(size_t) t]->write (chans, numSamples);
-            }
-        if (clickOn) writeClick (mixL, mixR, numSamples, position.load());
+        const long long pos = position.load();
+        // latency compensation: drop the first recordSkip samples of the input
+        const int skip = (int) juce::jlimit (0LL, (long long) numSamples, recordSkip - pos);
+        if (skip < numSamples)
+            for (int t = 0; t < numTracks; ++t)
+                if (writers[(size_t) t] != nullptr)
+                {
+                    const float* chans[1] = { scratch.getReadPointer (t) + skip };
+                    writers[(size_t) t]->write (chans, numSamples - skip);
+                }
+        recordedSamples += numSamples - skip;
+        if (clickOn) writeClick (mixL, mixR, numSamples, pos);
+        addBacking (mixL, mixR, numSamples, pos);
         position += numSamples;
     }
     else if (st == State::SoundCheck)
@@ -710,6 +1009,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             if (avail > 0) juce::FloatVectorOperations::copy (dst, b.getReadPointer (0) + pos, avail);
         }
         if (clickOn) writeClick (mixL, mixR, numSamples, pos);
+        addBacking (mixL, mixR, numSamples, pos);
         position += numSamples;
         if (position.load() >= loadedLength + (long long) (sampleRate * 2.0))
         {
@@ -726,7 +1026,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         if (session.mode == RecordingMode::SplitRig && session.bleedCancel && numTracks >= 2 && (playing || monitorFx))
         {
             int ref = -1, mic = -1;
-            for (int t = 0; t < numTracks; ++t) (session.tracks[(size_t) t].isBleedReference ? ref : mic) = t;
+            for (int t = 0; t < numTracks; ++t)
+            {
+                if (session.tracks[(size_t) t].isBleedReference && ref < 0) ref = t;
+                else if (session.tracks[(size_t) t].source == SourceType::Vocal && mic < 0) mic = t;
+            }
             if (ref >= 0 && mic >= 0)
             {
                 bleed.process (scratch.getWritePointer (mic), scratch.getReadPointer (ref), numSamples);

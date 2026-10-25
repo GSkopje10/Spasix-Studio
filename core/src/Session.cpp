@@ -32,6 +32,8 @@ const char* toString (RecordingMode m)
         case RecordingMode::SplitRig:    return "Split Rig";
         case RecordingMode::OneMic:      return "One Mic";
         case RecordingMode::QuickSketch: return "Quick Sketch";
+        case RecordingMode::VocalOnly:   return "Vocal Only";
+        case RecordingMode::GuitarOnly:  return "Guitar Only";
     }
     return "";
 }
@@ -48,6 +50,10 @@ const char* describe (RecordingMode m)
                    "Mic placement coaching and a performance chain tuned for both sources.";
         case RecordingMode::QuickSketch:
             return "Phone or laptop mic for catching ideas. Heavier cleanup (noise, room, tone) so sketches still sound good.";
+        case RecordingMode::VocalOnly:
+            return "Just your voice - sing over your own guitar later, or over a backing / karaoke track.";
+        case RecordingMode::GuitarOnly:
+            return "Just the guitar - lay down the music first, add vocals in the next take.";
     }
     return "";
 }
@@ -70,8 +76,42 @@ SessionSetup SessionSetup::defaultsFor (RecordingMode mode, SourceType guitarTyp
             s.tracks.push_back ({ "Sketch", 0, SourceType::PhoneOrLaptopMic, false });
             s.bleedCancel = false;
             break;
+        case RecordingMode::VocalOnly:
+            s.tracks.push_back ({ "Lead Vocal", 0, SourceType::Vocal, false });
+            s.bleedCancel = false;
+            break;
+        case RecordingMode::GuitarOnly:
+            s.tracks.push_back ({ "Guitar", 0, guitarType, false });
+            s.bleedCancel = false;
+            break;
     }
     return s;
+}
+
+const char* toString (SoundStyle s)
+{
+    switch (s)
+    {
+        case SoundStyle::Pop:      return "Pop";
+        case SoundStyle::Ballad:   return "Ballad";
+        case SoundStyle::Rock:     return "Rock";
+        case SoundStyle::Acoustic: return "Acoustic";
+        case SoundStyle::LoFi:     return "Lo-fi";
+    }
+    return "";
+}
+
+const char* describe (SoundStyle s)
+{
+    switch (s)
+    {
+        case SoundStyle::Pop:      return "Bright, upfront, radio-ready";
+        case SoundStyle::Ballad:   return "Warm, emotional, lush space";
+        case SoundStyle::Rock:     return "Gritty, punchy, driven";
+        case SoundStyle::Acoustic: return "Natural, honest, unplugged";
+        case SoundStyle::LoFi:     return "Vintage, warm, intimate";
+    }
+    return "";
 }
 
 } // namespace spasix

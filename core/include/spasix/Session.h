@@ -22,13 +22,20 @@ const char* toString (SourceType t);
 bool isVocal (SourceType t);
 bool isGuitar (SourceType t);
 
-/** The three ways of working in SpasiX Studio. */
+/** The ways of working in SpasiX Studio. */
 enum class RecordingMode
 {
     SplitRig,     // Mic for vocals + guitar on its own line input. Separate tracks, bleed cancelling.
     OneMic,       // One studio mic captures the whole performance (vocal + guitar together).
-    QuickSketch   // Phone / laptop mic, for capturing ideas fast.
+    QuickSketch,  // Phone / laptop mic, for capturing ideas fast.
+    VocalOnly,    // Just the voice (e.g. over a backing / karaoke track)
+    GuitarOnly    // Just the guitar
 };
+
+/** One-word sound style that picks a matching preset for every track. */
+enum class SoundStyle { Pop, Ballad, Rock, Acoustic, LoFi };
+const char* toString (SoundStyle s);
+const char* describe (SoundStyle s);
 
 const char* toString (RecordingMode m);
 const char* describe (RecordingMode m);
@@ -45,6 +52,8 @@ struct SessionSetup
 {
     RecordingMode mode = RecordingMode::SplitRig;
     std::vector<TrackSetup> tracks;
+    std::string backingTrack;   // optional audio file played while recording (karaoke)
+    float  backingGainDb = -6.0f;
     double bpm = 0.0;           // 0 = free time (no click)
     int    beatsPerBar = 4;
     bool   bleedCancel = true;  // Split Rig only

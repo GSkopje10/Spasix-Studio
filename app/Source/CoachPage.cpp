@@ -201,6 +201,9 @@ CoachPage::CoachPage (AudioEngine& e) : engine (e)
     addAndMakeVisible (analyseButton);
     addAndMakeVisible (takeLabel);
     addAndMakeVisible (hint);
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (true, false);
+    addAndMakeVisible (viewport);
     engine.addChangeListener (this);
     startTimerHz (40);
     rebuildViews();
@@ -239,7 +242,7 @@ void CoachPage::rebuildViews()
     takeLabel.setText ("Take " + juce::String (t.number), juce::dontSendNotification);
     analyseButton.setEnabled (! busy);
     for (int tr = 0; tr < juce::jmin (AudioEngine::maxTracks, t.trackFiles.size()); ++tr)
-        addAndMakeVisible (views.add (new TrackReportView (engine, shownTake, tr)));
+        content.addAndMakeVisible (views.add (new TrackReportView (engine, shownTake, tr)));
     resized();
 }
 
@@ -328,7 +331,15 @@ void CoachPage::resized()
     analyseButton.setBounds (row.removeFromLeft (240).reduced (0, 3));
     hint.setBounds (top.removeFromTop (50));
     r.removeFromTop (6);
+    viewport.setBounds (r);
     if (views.isEmpty()) return;
-    const int w = (r.getWidth() - 12 * (views.size() - 1)) / views.size();
-    for (auto* v : views) { v->setBounds (r.removeFromLeft (w)); r.removeFromLeft (12); }
+    // two reports side by side per row; more tracks scroll
+    const int cols = juce::jmin (2, views.size());
+    const int rowsN = (views.size() + 1) / 2;
+    const int h = rowsN == 1 ? r.getHeight() : juce::jmax (560, r.getHeight());
+    const int cw = r.getWidth() - (rowsN > 1 ? viewport.getScrollBarThickness() + 4 : 0);
+    const int w = (cw - 12 * (cols - 1)) / cols;
+    content.setSize (cw, rowsN * (h + 12) - 12);
+    for (int i = 0; i < views.size(); ++i)
+        views[i]->setBounds ((i % 2) * (w + 12), (i / 2) * (h + 12), w, h);
 }

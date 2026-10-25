@@ -87,16 +87,49 @@ MainComponent::MainComponent()
     for (auto* c : std::initializer_list<juce::Component*> { &recButton, &playButton, &stopButton, &transportInfo, &deviceInfo, &meterL, &meterR })
         addAndMakeVisible (c);
 
+    // remember the audio devices, headphone delay and guide preference between sessions
+    juce::PropertiesFile::Options opts;
+    opts.applicationName = "SpasiX Studio";
+    opts.filenameSuffix = ".settings";
+    opts.folderName = "SpasiX Studio";
+    opts.osxLibrarySubFolder = "Application Support";
+    appProps.setStorageParameters (opts);
+    if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
+    engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
+    engine.setMonitoring (false);   // never start by playing the mic back
+
+    guide = std::make_unique<GuideOverlay> (engine,
+        [this] { return props().getBoolValue ("showGuide", true); },
+        [this] (bool b) { props().setValue ("showGuide", b); props().saveIfNeeded(); });
+    guide->onClose = [this] (bool toRecord) { if (toRecord) tabs.setCurrent (1); saveSettings(); };
+    addChildComponent (*guide);
+
+    guideButton.onClick = [this] { guide->open(); };
+    addAndMakeVisible (guideButton);
+
     engine.addChangeListener (this);
     engine.getDeviceManager().addChangeListener (this);
     setWantsKeyboardFocus (true);
     showPage (0);
     setSize (1440, 900);
     startTimerHz (30);
+
+    if (props().getBoolValue ("showGuide", true))
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->guide->open(); });
+}
+
+juce::PropertiesFile& MainComponent::props() { return *appProps.getUserSettings(); }
+
+void MainComponent::saveSettings()
+{
+    if (auto xml = engine.getDeviceManager().createStateXml()) props().setValue ("audioDevice", xml.get());
+    props().setValue ("headphoneDelayMs", (double) engine.getMeasuredLatencyMs());
+    props().saveIfNeeded();
 }
 
 MainComponent::~MainComponent()
 {
+    saveSettings();
     engine.removeChangeListener (this);
     engine.getDeviceManager().removeChangeListener (this);
 }
@@ -107,13 +140,16 @@ void MainComponent::showPage (int i)
     repaint();
 }
 
-void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
+void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* src)
 {
     deviceInfo.setText (engine.getDeviceSummary(), juce::dontSendNotification);
+    if (src == &engine.getDeviceManager()) saveSettings();
+    else if (std::abs (engine.getMeasuredLatencyMs() - (float) props().getDoubleValue ("headphoneDelayMs", -1.0)) > 0.5f) saveSettings();
 }
 
 bool MainComponent::keyPressed (const juce::KeyPress& k)
 {
+    if (guide != nullptr && guide->isVisible()) return false;
     if (k == juce::KeyPress::spaceKey)
     {
         engine.getState() == AudioEngine::State::Stopped ? engine.startPlayback() : engine.stop();
@@ -135,6 +171,7 @@ void MainComponent::timerCallback()
         case AudioEngine::State::Recording:  s = "RECORDING"; break;
         case AudioEngine::State::Playing:    s = "PLAYING"; break;
         case AudioEngine::State::SoundCheck: s = "SOUND CHECK"; break;
+        case AudioEngine::State::Calibrating: s = "HEADPHONE TEST"; break;
     }
     const double pos = engine.getPositionSec();
     s << "   " << juce::String ((int) pos / 60).paddedLeft ('0', 2) << ":" << juce::String (std::fmod (pos, 60.0), 1).paddedLeft ('0', 4)
@@ -165,7 +202,9 @@ void MainComponent::paint (juce::Graphics& g)
 
     // header: logo
     auto h = header.toFloat().reduced (20, 0);
-    auto logo = h.removeFromLeft (300);
+    auto logo = h.removeFromLeft (340);
+    g.drawImage (Theme::logo(), logo.removeFromLeft (44).withSizeKeepingCentre (44, 44), juce::RectanglePlacement::centred);
+    logo.removeFromLeft (12);
     juce::ColourGradient lg (Theme::gold, logo.getX(), 0, Theme::violet.brighter (0.3f), logo.getX() + 160, 0, false);
     g.setGradientFill (lg);
     g.setFont (Theme::display (32.0f));
@@ -200,8 +239,10 @@ void MainComponent::resized()
     auto tabArea = r.removeFromTop (54);
     tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (950, tabArea.getWidth()), tabArea.getHeight()));
     for (auto* p : pages) p->setBounds (r);
+    if (guide != nullptr) guide->setBounds (getLocalBounds());
 
     auto h = header.reduced (20, 0);
+    guideButton.setBounds (h.removeFromRight (150).withSizeKeepingCentre (150, 34).translated (-30, 0));
     deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
 
     auto t2 = transport.reduced (16, 10);

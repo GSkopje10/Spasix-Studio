@@ -1,5 +1,7 @@
 #include "StudioTheme.h"
 
+#include <BinaryData.h>
+
 namespace Theme
 {
     juce::Font font (float size, bool bold)
@@ -44,6 +46,136 @@ namespace Theme
             g.setColour (text);
             g.setFont (display (14.0f));
             g.drawText (title.toUpperCase(), t, juce::Justification::centredLeft);
+        }
+    }
+
+    juce::Image logo()
+    {
+        return juce::ImageCache::getFromMemory (BinaryData::logo_header_png, BinaryData::logo_header_pngSize);
+    }
+
+    Icon iconFor (spasix::RecordingMode m)
+    {
+        switch (m)
+        {
+            case spasix::RecordingMode::SplitRig:    return Icon::MicAndGuitar;
+            case spasix::RecordingMode::OneMic:      return Icon::OneMic;
+            case spasix::RecordingMode::QuickSketch: return Icon::Phone;
+            case spasix::RecordingMode::VocalOnly:   return Icon::Mic;
+            case spasix::RecordingMode::GuitarOnly:  return Icon::Guitar;
+        }
+        return Icon::Mic;
+    }
+
+    juce::Colour accentFor (spasix::RecordingMode m)
+    {
+        switch (m)
+        {
+            case spasix::RecordingMode::SplitRig:    return violet;
+            case spasix::RecordingMode::OneMic:      return gold;
+            case spasix::RecordingMode::QuickSketch: return cyan;
+            case spasix::RecordingMode::VocalOnly:   return magenta;
+            case spasix::RecordingMode::GuitarOnly:  return green;
+        }
+        return violet;
+    }
+
+    static void drawMic (juce::Graphics& g, juce::Rectangle<float> a, juce::Colour c)
+    {
+        auto capsule = a.removeFromTop (a.getHeight() * 0.62f).withSizeKeepingCentre (a.getWidth() * 0.38f, a.getHeight() * 0.62f);
+        g.setColour (c);
+        g.fillRoundedRectangle (capsule, capsule.getWidth() * 0.5f);
+        g.setColour (bg0.withAlpha (0.5f));
+        for (int i = 1; i < 4; ++i)
+            g.drawHorizontalLine ((int) (capsule.getY() + capsule.getHeight() * (float) i / 4.0f), capsule.getX() + 3.0f, capsule.getRight() - 3.0f);
+        g.setColour (c);
+        juce::Path yoke;
+        yoke.addCentredArc (capsule.getCentreX(), capsule.getCentreY(), capsule.getWidth() * 0.75f, capsule.getHeight() * 0.55f, 0,
+                            juce::MathConstants<float>::pi * 0.5f, juce::MathConstants<float>::pi * 1.5f, true);
+        g.strokePath (yoke, juce::PathStrokeType (2.5f));
+        g.drawLine (a.getCentreX(), a.getY(), a.getCentreX(), a.getBottom() - 2.0f, 2.5f);
+        g.drawLine (a.getCentreX() - a.getWidth() * 0.22f, a.getBottom() - 2.0f, a.getCentreX() + a.getWidth() * 0.22f, a.getBottom() - 2.0f, 2.5f);
+    }
+
+    static void drawGuitar (juce::Graphics& g, juce::Rectangle<float> a, juce::Colour c)
+    {
+        juce::Path p;
+        const float cx = a.getCentreX(), w = juce::jmin (a.getWidth(), a.getHeight() * 0.75f);
+        p.addEllipse (cx - w * 0.30f, a.getBottom() - w * 0.62f, w * 0.60f, w * 0.60f);
+        p.addEllipse (cx - w * 0.22f, a.getBottom() - w * 0.95f, w * 0.44f, w * 0.44f);
+        g.setColour (c);
+        g.fillPath (p);
+        g.fillRect (cx - 2.5f, a.getY(), 5.0f, a.getHeight() * 0.62f);
+        g.fillRoundedRectangle (cx - 5.0f, a.getY(), 10.0f, a.getHeight() * 0.12f, 2.0f);
+        g.setColour (bg0);
+        g.fillEllipse (cx - w * 0.08f, a.getBottom() - w * 0.45f, w * 0.16f, w * 0.16f);
+    }
+
+    static void drawNote (juce::Graphics& g, juce::Rectangle<float> a, juce::Colour c)
+    {
+        g.setColour (c);
+        const float r = a.getWidth() * 0.22f;
+        g.fillEllipse (a.getX(), a.getBottom() - r * 1.6f, r * 2.0f, r * 1.6f);
+        g.fillEllipse (a.getRight() - r * 2.0f, a.getBottom() - r * 2.1f, r * 2.0f, r * 1.6f);
+        g.fillRect (a.getX() + r * 1.7f, a.getY() + 4.0f, 3.0f, a.getHeight() - r - 4.0f);
+        g.fillRect (a.getRight() - r * 0.35f, a.getY(), 3.0f, a.getHeight() - r * 1.5f);
+        juce::Path beam;
+        beam.addQuadrilateral (a.getX() + r * 1.7f, a.getY() + 4.0f, a.getRight() - r * 0.35f + 3.0f, a.getY(),
+                               a.getRight() - r * 0.35f + 3.0f, a.getY() + 9.0f, a.getX() + r * 1.7f, a.getY() + 13.0f);
+        g.fillPath (beam);
+    }
+
+    void drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> r, juce::Colour c)
+    {
+        switch (icon)
+        {
+            case Icon::Mic:    drawMic (g, r.withSizeKeepingCentre (r.getWidth() * 0.6f, r.getHeight()).reduced (4.0f), c); break;
+            case Icon::Guitar: drawGuitar (g, r.withSizeKeepingCentre (r.getWidth() * 0.6f, r.getHeight()).reduced (4.0f), c); break;
+            case Icon::MicAndGuitar:
+                drawMic (g, r.removeFromLeft (r.getWidth() * 0.5f).reduced (6.0f), c);
+                drawGuitar (g, r.reduced (6.0f), c);
+                break;
+            case Icon::OneMic:
+            {
+                auto mic = r.withSizeKeepingCentre (r.getWidth() * 0.45f, r.getHeight()).reduced (4.0f);
+                drawMic (g, mic, c);
+                g.setColour (c.withAlpha (0.8f));
+                const auto cc = juce::Point<float> (mic.getCentreX(), mic.getY() + mic.getHeight() * 0.3f);
+                for (int i = 1; i <= 2; ++i)
+                {
+                    const float rad = mic.getWidth() * 0.35f + 9.0f * (float) i;
+                    juce::Path left, right;
+                    left.addCentredArc (cc.x, cc.y, rad, rad, 0, -2.4f, -0.8f, true);
+                    right.addCentredArc (cc.x, cc.y, rad, rad, 0, 0.8f, 2.4f, true);
+                    g.strokePath (left, juce::PathStrokeType (2.2f));
+                    g.strokePath (right, juce::PathStrokeType (2.2f));
+                }
+                break;
+            }
+            case Icon::Phone:
+            {
+                auto ph = r.withSizeKeepingCentre (r.getHeight() * 0.52f, r.getHeight()).reduced (2.0f);
+                g.setColour (c);
+                g.drawRoundedRectangle (ph, 7.0f, 2.5f);
+                g.fillEllipse (juce::Rectangle<float> (6, 6).withCentre ({ ph.getCentreX(), ph.getBottom() - 9.0f }));
+                break;
+            }
+            case Icon::Karaoke:
+                drawMic (g, r.removeFromLeft (r.getWidth() * 0.5f).reduced (6.0f), c);
+                drawNote (g, r.reduced (10.0f, 14.0f), c);
+                break;
+            case Icon::Headphones:
+            {
+                auto h = r.withSizeKeepingCentre (r.getHeight() * 0.9f, r.getHeight()).reduced (4.0f);
+                juce::Path band;
+                band.addCentredArc (h.getCentreX(), h.getCentreY(), h.getWidth() * 0.42f, h.getHeight() * 0.42f, 0,
+                                    -juce::MathConstants<float>::pi * 0.5f, juce::MathConstants<float>::pi * 0.5f, true);
+                g.setColour (c);
+                g.strokePath (band, juce::PathStrokeType (4.0f));
+                g.fillRoundedRectangle (h.getX(), h.getCentreY(), h.getWidth() * 0.2f, h.getHeight() * 0.4f, 5.0f);
+                g.fillRoundedRectangle (h.getRight() - h.getWidth() * 0.2f, h.getCentreY(), h.getWidth() * 0.2f, h.getHeight() * 0.4f, 5.0f);
+                break;
+            }
         }
     }
 

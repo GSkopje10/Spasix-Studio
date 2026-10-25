@@ -24,7 +24,24 @@ private:
     float glow = 0, phase = 0;
 };
 
-class SetupPage : public juce::Component, private juce::ChangeListener
+/** Click-and-tap test that measures how late the headphones are (Bluetooth!). */
+class LatencyTest : public juce::Component, private juce::Timer
+{
+public:
+    explicit LatencyTest (AudioEngine& e);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+    static void launch (AudioEngine& e);
+
+private:
+    void timerCallback() override { repaint(); }
+    AudioEngine& engine;
+    juce::TextButton start { "Start test" }, tap { "TAP" };
+    float flash = 0;
+};
+
+class SetupPage : public juce::Component, private juce::ChangeListener, private juce::Timer
 {
 public:
     explicit SetupPage (AudioEngine&);
@@ -34,9 +51,14 @@ public:
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
     void selectMode (spasix::RecordingMode m);
+    void syncFromEngine();
+    void refreshDevices();
     void rebuildRows();
     void applyRouting();
+    void addInstrument();
+    void removeTrack (int index);
     void showSoundCheckResults();
     juce::String tipsFor (spasix::RecordingMode m) const;
 
@@ -44,18 +66,22 @@ private:
     {
         juce::Label name;
         juce::ComboBox input, source;
+        juce::TextButton remove { "x" };
         std::unique_ptr<LevelMeter> meter;
     };
 
     AudioEngine& engine;
     juce::OwnedArray<ModeCard> cards;
-    juce::TextButton autoButton { "Auto Setup - find my interface" }, advancedButton { "Advanced audio settings" };
-    juce::Label deviceStatus;
+    juce::TextButton autoButton { "Auto Setup" }, advancedButton { "Advanced" }, latencyButton { "Headphone delay test" };
+    juce::Label inputLabel { {}, "RECORD FROM" }, outputLabel { {}, "LISTEN ON" }, inputInfo, outputInfo, deviceStatus;
+    juce::ComboBox inputDevice, outputDevice;
     juce::OwnedArray<Row> rows;
-    juce::ToggleButton bleedToggle { "Guitar bleed cancelling (uses the guitar line to clean the vocal mic)" };
-    juce::TextButton soundCheckButton { "Sound Check (6 s)" };
+    juce::ToggleButton bleedToggle { "Clean guitar bleed out of the vocal mic" };
+    juce::TextButton addButton { "+ Add instrument line" }, soundCheckButton { "Sound Check (6 s)" };
     juce::TextEditor checkResults, tips;
     juce::Rectangle<int> devicePanel, routingPanel, tipsPanel;
+    int shownSignature = -1;
+    juce::String lastDeviceKey;
 };
 
 // ======================================================================= Record
@@ -115,6 +141,10 @@ private:
     juce::Label timeLabel, stateLabel;
     juce::OwnedArray<TrackLane> lanes;
     juce::ListBox takeList;
+    juce::TextButton loadBacking { "Load backing track..." }, clearBacking { "Remove" };
+    juce::Label backingLabel;
+    juce::Slider backingVolume;
+    std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> controlPanel, lanePanel, takePanel, transportArea;
 };
 
@@ -155,6 +185,8 @@ private:
     AudioEngine& engine;
     juce::TextButton analyseButton { "Analyse selected take" };
     juce::Label takeLabel, hint;
+    juce::Viewport viewport;
+    juce::Component content;
     juce::OwnedArray<TrackReportView> views;
     bool busy = false;
     float scan = 0, anim = 1;
@@ -205,6 +237,8 @@ private:
     void rebuild();
 
     AudioEngine& engine;
+    juce::Viewport viewport;
+    juce::Component content;
     juce::OwnedArray<StripPanel> strips;
     int builtFor = -1;
 };

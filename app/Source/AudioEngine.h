@@ -23,6 +23,8 @@ struct Take
     double lengthSec = 0;
     double bpm = 0;
     juce::Time recorded;
+    juce::File backing;          // backing / karaoke track used for this take (may not exist)
+    float backingGainDb = -6.0f;
 
     std::vector<std::optional<spasix::TakeReport>> reports;   // per track, filled by the AI coach
 };
@@ -32,9 +34,9 @@ class AudioEngine : private juce::AudioIODeviceCallback,
                     public juce::ChangeBroadcaster
 {
 public:
-    static constexpr int maxTracks = 2;
+    static constexpr int maxTracks = 4;   // one vocal mic + up to three instrument lines
 
-    enum class State { Stopped, CountIn, Recording, Playing, SoundCheck };
+    enum class State { Stopped, CountIn, Recording, Playing, SoundCheck, Calibrating };
 
     AudioEngine();
     ~AudioEngine() override;
@@ -44,7 +46,33 @@ public:
     /** Picks the best available driver and device (Focusrite/Scarlett, ASIO first), 48 kHz, low latency. */
     juce::String autoSetup();
     juce::String getDeviceSummary() const;
+    void restoreDeviceState (const juce::XmlElement* state);
+    /** True when the input is a built-in mic and the output is speakers - monitoring would howl. */
+    bool isFeedbackRisk() const;
+
+    // ------------------------------------------------ headphones / outputs
+    /** Output devices usable next to the interface's inputs (Windows Audio), e.g. Bluetooth headphones. */
+    juce::StringArray getOutputDeviceNames();
+    juce::String getOutputDeviceName() const;
+    juce::String setOutputDevice (const juce::String& name);   // returns an error, empty when ok
+    static bool isBluetoothName (const juce::String& name);
+    bool isBluetoothOutput() const { return isBluetoothName (getOutputDeviceName()); }
+
+    /** Headphone delay test: plays clicks, the user taps along, we measure how late the headphones are. */
+    void startLatencyTest (int clicks = 10, double intervalSec = 0.8);
+    void registerTap();
+    int  getLatencyTestClicksPlayed() const;
+    int  getLatencyTestTaps() const        { return (int) taps.size(); }
+    float getMeasuredLatencyMs() const     { return measuredLatencyMs.load(); }   // < 0: not measured
+    void setMeasuredLatencyMs (float ms)   { measuredLatencyMs = ms; }
     juce::StringArray getInputChannelNames() const;
+
+    /** All input devices the current driver can see (interface, laptop mic, headset mic...). */
+    juce::StringArray getInputDeviceNames();
+    juce::String getInputDeviceName() const { return deviceManager.getAudioDeviceSetup().inputDeviceName; }
+    juce::String setInputDevice (const juce::String& name);
+    static bool isHeadsetMicName (const juce::String& name);
+    static juce::String describeInputDevice (const juce::String& name);
 
     // ------------------------------------------------ session
     void setSession (const spasix::SessionSetup& s);
@@ -56,6 +84,14 @@ public:
     void setTrackSettings (int track, const spasix::ChannelSettings& s);
     spasix::ChannelSettings getTrackSettings (int track) const;
     void setMasterSettings (const spasix::MasterSettings& s);
+
+    // ------------------------------------------------ backing / karaoke track
+    juce::String loadBackingTrack (const juce::File& f);   // returns an error message, empty when ok
+    void clearBackingTrack();
+    bool hasBackingTrack() const        { return backingFile.existsAsFile(); }
+    juce::String getBackingName() const { return backingFile.getFileNameWithoutExtension(); }
+    void setBackingGainDb (float db)    { backingGain = juce::Decibels::decibelsToGain (db); session.backingGainDb = db; }
+    float getBackingGainDb() const      { return session.backingGainDb; }
     spasix::MasterSettings getMasterSettings() const { return masterSettings; }
 
     void setMonitoring (bool on)        { monitorOn = on; }
@@ -142,14 +178,29 @@ private:
     juce::AudioBuffer<float> scratch, mixBuffer;
 
     std::atomic<State> state { State::Stopped };
-    std::atomic<bool> monitorOn { true }, monitorFx { true }, clickOn { false }, countInOn { true }, masterPreview { false };
+    std::atomic<bool> monitorOn { false }, monitorFx { true }, clickOn { false }, countInOn { true }, masterPreview { false };
     std::atomic<long long> position { 0 }, countInSamples { 0 };
     long long countInTotal = 0;
+    long long recordSkip = 0;                       // round-trip latency compensation
+    std::atomic<float> measuredLatencyMs { -1.0f };
+    std::atomic<double> lastCallbackMs { 0.0 };
+    long long testInterval = 0, testStart = 0;
+    int testClicks = 0;
+    std::vector<long long> taps;
+    void finishLatencyTest();
+    std::atomic<long long> recordedSamples { 0 };
     long long clickPhaseSample = 0;
 
     // recording
     std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, maxTracks> writers;
     Take pendingTake;
+
+    // backing track (stereo, resampled to the device rate)
+    juce::AudioBuffer<float> backing;
+    juce::File backingFile;
+    std::atomic<float> backingGain { 0.5f };
+    void addBacking (float* l, float* r, int n, long long pos);
+    juce::AudioBuffer<float> loadResampled (const juce::File& f, double targetRate);
 
     // playback
     std::array<juce::AudioBuffer<float>, maxTracks> loaded;

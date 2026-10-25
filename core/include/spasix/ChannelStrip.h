@@ -65,6 +65,9 @@ const std::vector<Preset>& presetLibrary();
 std::vector<const Preset*> presetsFor (SourceType source);
 ChannelSettings defaultSettingsFor (SourceType source);
 
+/** The preset that best matches a sound style for this kind of track. */
+const Preset* presetForStyle (SourceType source, SoundStyle style);
+
 /** One track's complete chain: mono in -> stereo out, with built-in delay and reverb sends. */
 class ChannelStrip
 {

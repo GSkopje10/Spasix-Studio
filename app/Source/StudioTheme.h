@@ -2,6 +2,8 @@
 
 #include <JuceHeader.h>
 
+#include "spasix/Session.h"
+
 #include <functional>
 
 /** SpasiX Studio visual identity: deep midnight surfaces, gold + violet accents, glowing controls. */
@@ -30,6 +32,14 @@ namespace Theme
     void drawPanel (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title = {}, juce::Colour accent = violet);
     void drawGlow (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c, float radius, float alpha);
     juce::Colour severityColour (int severity);   // spasix::Severity as int
+
+    enum class Icon { Mic, Guitar, MicAndGuitar, OneMic, Phone, Karaoke, Headphones };
+    void drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> area, juce::Colour colour);
+    Icon iconFor (spasix::RecordingMode m);
+    juce::Colour accentFor (spasix::RecordingMode m);
+
+    /** The SpasiX logo mark (from the app icon). */
+    juce::Image logo();
 }
 
 class StudioLookAndFeel : public juce::LookAndFeel_V4

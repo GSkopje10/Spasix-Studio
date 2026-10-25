@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include <BinaryData.h>
 
 class SpasiXApplication : public juce::JUCEApplication
 {
@@ -23,6 +24,8 @@ public:
             setResizeLimits (1180, 760, 4000, 3000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
+            setFullScreen (true);   // opens maximised; the title bar stays so it can be restored
+            setIcon (juce::ImageCache::getFromMemory (BinaryData::logo_header_png, BinaryData::logo_header_pngSize));
         }
 
         void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }

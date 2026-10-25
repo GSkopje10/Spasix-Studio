@@ -283,6 +283,16 @@ int main()
         CHECK_NEAR (sug.settings.deEss.frequencyHz, 7500.0, 1100.0);
     });
 
+    test ("every source + style has a preset, modes have tracks", []
+    {
+        for (int src = 0; src <= (int) SourceType::Generic; ++src)
+            for (int st = 0; st <= (int) SoundStyle::LoFi; ++st)
+                CHECK (presetForStyle ((SourceType) src, (SoundStyle) st) != nullptr);
+        for (int m = 0; m <= (int) RecordingMode::GuitarOnly; ++m)
+            CHECK (! SessionSetup::defaultsFor ((RecordingMode) m).tracks.empty());
+        CHECK (presetForStyle (SourceType::Vocal, SoundStyle::Rock)->name == "Rock Grit");
+    });
+
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

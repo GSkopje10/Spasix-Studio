@@ -124,6 +124,42 @@ std::vector<const Preset*> presetsFor (SourceType source)
     return out;
 }
 
+const Preset* presetForStyle (SourceType source, SoundStyle style)
+{
+    using S = SourceType;
+    using St = SoundStyle;
+    const char* name = nullptr;
+    switch (source)
+    {
+        case S::Vocal:
+            name = style == St::Pop ? "Radio Pop Lead" : style == St::Ballad ? "Warm Plate Ballad" : style == St::Rock ? "Rock Grit"
+                 : style == St::Acoustic ? "Intimate Dry" : "Lo-fi Bedroom";
+            break;
+        case S::ElectricGuitarDI:
+            name = style == St::Rock ? "Rhythm Edge" : style == St::Ballad ? "Clean Sparkle" : style == St::LoFi ? "Blues Crunch"
+                 : style == St::Pop ? "Clean Sparkle" : "Blues Crunch";
+            break;
+        case S::AcousticGuitarDI:
+            name = style == St::Pop || style == St::Rock ? "Strummed Wide" : "Natural Acoustic";
+            break;
+        case S::AcousticGuitarMic:
+            name = style == St::Acoustic || style == St::LoFi ? "Fingerstyle Intimate" : "Studio Acoustic";
+            break;
+        case S::OneMicCombined:
+            name = style == St::Acoustic || style == St::LoFi ? "Campfire Raw" : style == St::Ballad ? "Coffeehouse Live" : "Unplugged Session";
+            break;
+        case S::PhoneOrLaptopMic:
+            name = style == St::LoFi || style == St::Acoustic ? "Voice Memo Polish" : "Sketch Cleanup";
+            break;
+        case S::Generic:
+            break;
+    }
+    const auto list = presetsFor (source);
+    if (name != nullptr)
+        for (auto* p : list) if (p->name == name) return p;
+    return list.empty() ? nullptr : list.front();
+}
+
 ChannelSettings defaultSettingsFor (SourceType source)
 {
     const auto list = presetsFor (source);

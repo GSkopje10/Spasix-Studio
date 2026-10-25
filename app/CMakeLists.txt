@@ -15,7 +15,11 @@ juce_add_gui_app (SpasiXStudio
     NEEDS_CURL   FALSE
     NEEDS_WEB_BROWSER FALSE
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "SpasiX Studio records your voice and instruments.")
+    MICROPHONE_PERMISSION_TEXT "SpasiX Studio records your voice and instruments."
+    ICON_BIG     ${CMAKE_CURRENT_SOURCE_DIR}/Assets/logo.png
+    ICON_SMALL   ${CMAKE_CURRENT_SOURCE_DIR}/Assets/logo_small.png)
+
+juce_add_binary_data (SpasiXAssets SOURCES Assets/logo_header.png)
 
 juce_generate_juce_header (SpasiXStudio)
 
@@ -28,7 +32,8 @@ target_sources (SpasiXStudio PRIVATE
     Source/RecordPage.cpp
     Source/CoachPage.cpp
     Source/MixPage.cpp
-    Source/MasterPage.cpp)
+    Source/MasterPage.cpp
+    Source/GuideOverlay.cpp)
 
 target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_WEB_BROWSER=0
@@ -36,7 +41,9 @@ target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:SpasiXStudio,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:SpasiXStudio,JUCE_VERSION>"
     JUCE_WASAPI=1
-    JUCE_DIRECTSOUND=1)
+    JUCE_DIRECTSOUND=1
+    JUCE_USE_MP3AUDIOFORMAT=1           # backing tracks in MP3
+    JUCE_USE_WINDOWS_MEDIA_FORMAT=1)    # ...and M4A/WMA on Windows
 
 if (WIN32 AND SPASIX_ENABLE_ASIO)
     if (NOT EXISTS "${SPASIX_ASIO_SDK_DIR}/common/iasiodrv.h")
@@ -49,6 +56,7 @@ endif()
 target_link_libraries (SpasiXStudio
     PRIVATE
         spasix_core
+        SpasiXAssets
         juce::juce_audio_utils
         juce::juce_audio_devices
         juce::juce_audio_formats

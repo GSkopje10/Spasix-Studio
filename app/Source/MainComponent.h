@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Pages.h"
+#include "GuideOverlay.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
@@ -36,6 +36,8 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void showPage (int i);
+    void saveSettings();
+    juce::PropertiesFile& props();
 
     // installed as the default look-and-feel before any page is constructed
     struct LookAndFeelHolder
@@ -53,6 +55,9 @@ private:
     MasterPage master { engine };
     std::array<juce::Component*, 5> pages {};
 
+    juce::ApplicationProperties appProps;
+    std::unique_ptr<GuideOverlay> guide;
+    juce::TextButton guideButton { "Guided setup" };
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo;
     LevelMeter meterL, meterR;

@@ -18,60 +18,10 @@ void ModeCard::timerCallback()
     repaint();
 }
 
-static void drawModeIcon (juce::Graphics& g, RecordingMode m, juce::Rectangle<float> r, juce::Colour c)
-{
-    g.setColour (c);
-    auto mic = [&] (juce::Rectangle<float> a)
-    {
-        // capsule, yoke and stand
-        auto capsule = a.removeFromTop (a.getHeight() * 0.62f).withSizeKeepingCentre (a.getWidth() * 0.38f, a.getHeight() * 0.62f);
-        g.fillRoundedRectangle (capsule, capsule.getWidth() * 0.5f);
-        g.setColour (Theme::bg0.withAlpha (0.5f));
-        for (int i = 1; i < 4; ++i)
-            g.drawHorizontalLine ((int) (capsule.getY() + capsule.getHeight() * (float) i / 4.0f), capsule.getX() + 3.0f, capsule.getRight() - 3.0f);
-        g.setColour (c);
-        juce::Path yoke;
-        yoke.addCentredArc (capsule.getCentreX(), capsule.getCentreY(), capsule.getWidth() * 0.75f, capsule.getHeight() * 0.55f, 0,
-                            juce::MathConstants<float>::pi * 0.5f, juce::MathConstants<float>::pi * 1.5f, true);
-        g.strokePath (yoke, juce::PathStrokeType (2.5f));
-        g.drawLine (a.getCentreX(), a.getY(), a.getCentreX(), a.getBottom() - 2.0f, 2.5f);
-        g.drawLine (a.getCentreX() - a.getWidth() * 0.22f, a.getBottom() - 2.0f, a.getCentreX() + a.getWidth() * 0.22f, a.getBottom() - 2.0f, 2.5f);
-    };
-    auto guitar = [&] (juce::Rectangle<float> a)
-    {
-        juce::Path p;
-        const float cx = a.getCentreX(), w = a.getWidth();
-        p.addEllipse (cx - w * 0.30f, a.getBottom() - w * 0.62f, w * 0.60f, w * 0.60f);
-        p.addEllipse (cx - w * 0.22f, a.getBottom() - w * 0.95f, w * 0.44f, w * 0.44f);
-        g.fillPath (p);
-        g.fillRect (cx - 2.5f, a.getY(), 5.0f, a.getHeight() * 0.62f);
-        g.setColour (Theme::bg0);
-        g.fillEllipse (cx - w * 0.08f, a.getBottom() - w * 0.45f, w * 0.16f, w * 0.16f);
-        g.setColour (c);
-    };
-    switch (m)
-    {
-        case RecordingMode::SplitRig:
-            mic (r.removeFromLeft (r.getWidth() * 0.5f).reduced (6.0f));
-            guitar (r.reduced (6.0f));
-            break;
-        case RecordingMode::OneMic:
-            mic (r.withSizeKeepingCentre (r.getWidth() * 0.6f, r.getHeight()).reduced (4.0f));
-            break;
-        case RecordingMode::QuickSketch:
-        {
-            auto ph = r.withSizeKeepingCentre (r.getHeight() * 0.52f, r.getHeight()).reduced (2.0f);
-            g.drawRoundedRectangle (ph, 7.0f, 2.5f);
-            g.fillEllipse (juce::Rectangle<float> (6, 6).withCentre ({ ph.getCentreX(), ph.getBottom() - 9.0f }));
-            break;
-        }
-    }
-}
-
 void ModeCard::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat().reduced (10.0f);
-    const auto accent = mode == RecordingMode::SplitRig ? Theme::violet : (mode == RecordingMode::OneMic ? Theme::gold : Theme::cyan);
+    const auto accent = Theme::accentFor (mode);
 
     if (glow > 0.01f) Theme::drawGlow (g, r, accent, 12.0f + 3.0f * std::sin (phase), glow);
     Theme::drawPanel (g, r);
@@ -81,22 +31,111 @@ void ModeCard::paint (juce::Graphics& g)
         g.drawRoundedRectangle (r.reduced (0.5f), 14.0f, 2.0f);
     }
 
-    auto inner = r.reduced (20.0f, 16.0f);
-    drawModeIcon (g, mode, inner.removeFromTop (70.0f).withSizeKeepingCentre (110.0f, 70.0f), selected ? accent : Theme::textDim);
-    inner.removeFromTop (12);
+    auto inner = r.reduced (14.0f, 12.0f);
+    Theme::drawIcon (g, Theme::iconFor (mode), inner.removeFromTop (54.0f).withSizeKeepingCentre (90.0f, 54.0f), selected ? accent : Theme::textDim);
+    inner.removeFromTop (6);
     g.setColour (selected ? accent : Theme::text);
     g.setFont (Theme::display (19.0f));
     g.drawText (toString (mode), inner.removeFromTop (26), juce::Justification::centred);
     g.setColour (Theme::textDim);
-    g.setFont (Theme::font (13.5f));
-    g.drawFittedText (describe (mode), inner.toNearestInt(), juce::Justification::centredTop, 5, 0.9f);
+    g.setFont (Theme::font (13.0f));
+    g.drawFittedText (describe (mode), inner.toNearestInt(), juce::Justification::centredTop, 4, 1.0f);
+}
+
+// ======================================================================= headphone delay test
+
+LatencyTest::LatencyTest (AudioEngine& e) : engine (e)
+{
+    start.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    start.onClick = [this] { engine.startLatencyTest(); grabKeyboardFocus(); };
+    tap.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
+    tap.onClick = [this] { engine.registerTap(); flash = 1.0f; };
+    tap.setTriggeredOnMouseDown (true);
+    addAndMakeVisible (start);
+    addAndMakeVisible (tap);
+    setWantsKeyboardFocus (true);
+    setSize (560, 400);
+    startTimerHz (40);
+}
+
+bool LatencyTest::keyPressed (const juce::KeyPress& k)
+{
+    if (k == juce::KeyPress::spaceKey) { engine.registerTap(); flash = 1.0f; return true; }
+    return false;
+}
+
+void LatencyTest::launch (AudioEngine& e)
+{
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned (new LatencyTest (e));
+    o.dialogTitle = "Headphone delay test";
+    o.dialogBackgroundColour = Theme::panelHi;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    o.launchAsync();
+}
+
+void LatencyTest::paint (juce::Graphics& g)
+{
+    g.fillAll (Theme::panel);
+    auto r = getLocalBounds().reduced (24);
+    g.setColour (Theme::text);
+    g.setFont (Theme::display (18.0f));
+    g.drawText ("HOW LATE ARE YOUR HEADPHONES?", r.removeFromTop (28), juce::Justification::centredLeft);
+    g.setColour (Theme::textDim);
+    g.setFont (Theme::font (14.0f));
+    g.drawFittedText ("Put your headphones on and press Start. You'll hear 10 clicks - tap the TAP button (or the Space bar) "
+                      "exactly when you HEAR each click. SpasiX then lines up every recording with what you hear.",
+                      r.removeFromTop (64), juce::Justification::topLeft, 4);
+
+    r.removeFromTop (60);   // buttons
+    auto dots = r.removeFromTop (30);
+    const bool running = engine.getState() == AudioEngine::State::Calibrating;
+    const int played = engine.getLatencyTestClicksPlayed();
+    for (int i = 0; i < 10; ++i)
+    {
+        auto d = juce::Rectangle<float> (16, 16).withCentre ({ (float) dots.getX() + 20.0f + (float) i * 34.0f, (float) dots.getCentreY() });
+        g.setColour (running && i < played ? Theme::gold : Theme::line);
+        g.fillEllipse (d);
+    }
+    if (flash > 0.01f)
+    {
+        Theme::drawGlow (g, tap.getBounds().toFloat(), Theme::gold, 10.0f, flash);
+        flash *= 0.85f;
+    }
+
+    r.removeFromTop (16);
+    const float ms = engine.getMeasuredLatencyMs();
+    g.setFont (Theme::font (15.0f, true));
+    if (running)       { g.setColour (Theme::cyan);  g.drawText ("Listening for your taps... " + juce::String (engine.getLatencyTestTaps()) + " taps", r.removeFromTop (24), juce::Justification::centredLeft); }
+    else if (ms > 0)   { g.setColour (Theme::green); g.drawFittedText ("Your headphones are " + juce::String (juce::roundToInt (ms)) + " ms late. Recordings will be lined up automatically."
+                                                                       + juce::String (ms > 80 ? "\nThat's Bluetooth delay - fine for hearing the backing track, too late to hear your own voice live." : ""),
+                                                                       r.removeFromTop (60), juce::Justification::topLeft, 3); }
+    else if (ms < -1)  { g.setColour (Theme::amber); g.drawText ("Not enough taps - press Start and try again.", r.removeFromTop (24), juce::Justification::centredLeft); }
+}
+
+void LatencyTest::resized()
+{
+    auto r = getLocalBounds().reduced (24);
+    r.removeFromTop (100);
+    auto b = r.removeFromTop (48);
+    start.setBounds (b.removeFromLeft (160));
+    b.removeFromLeft (16);
+    tap.setBounds (b.removeFromLeft (220));
 }
 
 // ======================================================================= setup page
 
+static int sessionSignature (const SessionSetup& s)
+{
+    int sig = (int) s.mode + 1;
+    for (auto& t : s.tracks) sig = sig * 31 + (int) t.source * 7 + t.inputChannel;
+    return sig;
+}
+
 SetupPage::SetupPage (AudioEngine& e) : engine (e)
 {
-    for (auto m : { RecordingMode::SplitRig, RecordingMode::OneMic, RecordingMode::QuickSketch })
+    for (auto m : { RecordingMode::SplitRig, RecordingMode::VocalOnly, RecordingMode::GuitarOnly, RecordingMode::OneMic, RecordingMode::QuickSketch })
     {
         auto* c = cards.add (new ModeCard (m));
         c->onClick = [this, m] { selectMode (m); };
@@ -107,6 +146,7 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
     autoButton.onClick = [this]
     {
         deviceStatus.setText (engine.autoSetup(), juce::dontSendNotification);
+        refreshDevices();
         rebuildRows();
     };
     advancedButton.onClick = [this]
@@ -121,11 +161,46 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         o.resizable = false;
         o.launchAsync();
     };
-    deviceStatus.setFont (Theme::font (13.5f));
-    deviceStatus.setColour (juce::Label::textColourId, Theme::textDim);
-    deviceStatus.setText (engine.getDeviceSummary(), juce::dontSendNotification);
+    latencyButton.onClick = [this] { LatencyTest::launch (engine); };
+
+    inputDevice.onChange = [this]
+    {
+        const auto name = inputDevice.getText();
+        if (name.isEmpty() || name == engine.getInputDeviceName()) return;
+        if (AudioEngine::isHeadsetMicName (name))
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Headset microphone",
+                "Recording from the headphones' microphone makes Windows switch them into 'phone call' mode: "
+                "both your recording and what you hear will sound thin and muffled.\n\n"
+                "Use the Scarlett (or the laptop mic for quick ideas) and keep the headphones for listening.");
+        const auto err = engine.setInputDevice (name);
+        if (err.isNotEmpty()) deviceStatus.setText (err, juce::dontSendNotification);
+        refreshDevices();
+        rebuildRows();
+    };
+    outputDevice.onChange = [this]
+    {
+        const auto name = outputDevice.getText();
+        if (name.isEmpty() || name == engine.getOutputDeviceName()) return;
+        const auto err = engine.setOutputDevice (name);
+        if (err.isNotEmpty()) deviceStatus.setText (err, juce::dontSendNotification);
+        refreshDevices();
+        if (AudioEngine::isBluetoothName (name) && engine.getMeasuredLatencyMs() <= 0)
+            LatencyTest::launch (engine);   // Bluetooth: measure the delay straight away
+    };
+
+    for (auto* l : { &inputLabel, &outputLabel })
+    {
+        l->setFont (Theme::font (11.5f, true));
+        l->setColour (juce::Label::textColourId, Theme::textDim);
+    }
+    for (auto* l : { &inputInfo, &outputInfo, &deviceStatus })
+    {
+        l->setFont (Theme::font (13.0f));
+        l->setColour (juce::Label::textColourId, Theme::textDim);
+    }
 
     bleedToggle.onClick = [this] { applyRouting(); };
+    addButton.onClick = [this] { addInstrument(); };
     soundCheckButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.3f));
     soundCheckButton.onClick = [this]
     {
@@ -144,12 +219,16 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         ed->setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     }
 
-    for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &deviceStatus, &bleedToggle, &soundCheckButton, &checkResults, &tips })
+    for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &inputLabel, &outputLabel, &inputInfo,
+                                                             &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton,
+                                                             &soundCheckButton, &checkResults, &tips })
         addAndMakeVisible (c);
 
     engine.addChangeListener (this);
     engine.getDeviceManager().addChangeListener (this);
-    selectMode (engine.getSession().mode);
+    refreshDevices();
+    syncFromEngine();
+    startTimerHz (2);
 }
 
 SetupPage::~SetupPage()
@@ -158,14 +237,56 @@ SetupPage::~SetupPage()
     engine.getDeviceManager().removeChangeListener (this);
 }
 
+void SetupPage::timerCallback()
+{
+    // the delay result arrives asynchronously; keep the read-out fresh
+    const float ms = engine.getMeasuredLatencyMs();
+    juce::String out = engine.isBluetoothOutput() ? "Bluetooth: you'll hear the backing track and click, not your own mic." : "Wired: zero-delay listening.";
+    if (ms > 0) out << "  Measured delay " << juce::roundToInt (ms) << " ms (compensated).";
+    else if (engine.isBluetoothOutput()) out << "  Run the delay test so takes line up.";
+    outputInfo.setText (out, juce::dontSendNotification);
+    outputInfo.setColour (juce::Label::textColourId, engine.isBluetoothOutput() && ms <= 0 ? Theme::amber : Theme::textDim);
+}
+
+void SetupPage::refreshDevices()
+{
+    const auto ins = engine.getInputDeviceNames();
+    inputDevice.clear (juce::dontSendNotification);
+    for (int i = 0; i < ins.size(); ++i) inputDevice.addItem (ins[i], i + 1);
+    inputDevice.setText (engine.getInputDeviceName(), juce::dontSendNotification);
+
+    const auto outs = engine.getOutputDeviceNames();
+    outputDevice.clear (juce::dontSendNotification);
+    for (int i = 0; i < outs.size(); ++i) outputDevice.addItem (outs[i], i + 1);
+    outputDevice.setText (engine.getOutputDeviceName(), juce::dontSendNotification);
+
+    const auto inName = engine.getInputDeviceName();
+    inputInfo.setText (inName.isEmpty() ? "Choose where your microphone / instrument is plugged in." : AudioEngine::describeInputDevice (inName),
+                       juce::dontSendNotification);
+    inputInfo.setColour (juce::Label::textColourId, AudioEngine::isHeadsetMicName (inName) ? Theme::red : Theme::textDim);
+    deviceStatus.setText (engine.getDeviceSummary(), juce::dontSendNotification);
+    lastDeviceKey = inName + "|" + engine.getOutputDeviceName();
+    timerCallback();
+}
+
 void SetupPage::selectMode (RecordingMode m)
 {
-    for (auto* c : cards) c->setSelected (c->mode == m);
     if (engine.getSession().mode != m || engine.getSession().tracks.empty())
-        engine.setSession (SessionSetup::defaultsFor (m));
-    bleedToggle.setToggleState (engine.getSession().bleedCancel, juce::dontSendNotification);
-    bleedToggle.setVisible (m == RecordingMode::SplitRig);
-    tips.setText (tipsFor (m), false);
+    {
+        auto s = SessionSetup::defaultsFor (m);
+        s.bpm = engine.getSession().bpm;
+        engine.setSession (s);
+    }
+    syncFromEngine();
+}
+
+void SetupPage::syncFromEngine()
+{
+    const auto& s = engine.getSession();
+    shownSignature = sessionSignature (s);
+    for (auto* c : cards) c->setSelected (c->mode == s.mode);
+    bleedToggle.setToggleState (s.bleedCancel, juce::dontSendNotification);
+    tips.setText (tipsFor (s.mode), false);
     rebuildRows();
 }
 
@@ -183,32 +304,52 @@ void SetupPage::rebuildRows()
         row->name.setText (juce::String (tr.name), juce::dontSendNotification);
         row->name.setFont (Theme::font (15.0f, true));
 
-        for (int i = 0; i < inputs.size(); ++i) row->input.addItem (juce::String (i + 1) + ": " + inputs[i], i + 1);
+        // each input can feed one track only: inputs used by other tracks are greyed out
+        for (int i = 0; i < inputs.size(); ++i)
+        {
+            bool taken = false;
+            for (int o = 0; o < (int) s.tracks.size(); ++o)
+                if (o != t && s.tracks[(size_t) o].inputChannel == i) taken = true;
+            row->input.addItem (juce::String (i + 1) + ": " + inputs[i] + (taken ? "  (in use)" : ""), i + 1);
+            row->input.setItemEnabled (i + 1, ! taken);
+        }
         row->input.setSelectedId (tr.inputChannel + 1, juce::dontSendNotification);
 
         std::vector<SourceType> options;
-        switch (s.mode)
-        {
-            case RecordingMode::SplitRig:
-                if (tr.isBleedReference) options = { SourceType::AcousticGuitarDI, SourceType::ElectricGuitarDI, SourceType::AcousticGuitarMic, SourceType::Generic };
-                else                     options = { SourceType::Vocal };
-                break;
-            case RecordingMode::OneMic:      options = { SourceType::OneMicCombined, SourceType::Vocal, SourceType::AcousticGuitarMic }; break;
-            case RecordingMode::QuickSketch: options = { SourceType::PhoneOrLaptopMic, SourceType::OneMicCombined }; break;
-        }
-        for (auto o : options) row->source.addItem (toString (o), (int) o + 1);
+        if (tr.source == SourceType::Vocal || tr.source == SourceType::PhoneOrLaptopMic)
+            options = { SourceType::Vocal, SourceType::PhoneOrLaptopMic };
+        else if (tr.source == SourceType::OneMicCombined)
+            options = { SourceType::OneMicCombined, SourceType::Vocal, SourceType::AcousticGuitarMic };
+        else
+            options = { SourceType::AcousticGuitarDI, SourceType::ElectricGuitarDI, SourceType::AcousticGuitarMic, SourceType::Generic };
+        for (auto o : options) row->source.addItem (o == SourceType::Generic ? "Keys / other instrument" : toString (o), (int) o + 1);
         row->source.setSelectedId ((int) tr.source + 1, juce::dontSendNotification);
 
         row->input.onChange = [this] { applyRouting(); };
         row->source.onChange = [this] { applyRouting(); };
         row->meter = std::make_unique<LevelMeter> ([this, t] { return engine.getInputPeak (t); }, false);
 
+        // the vocal / main track stays; extra instrument lines can be removed
+        const bool removable = t > 0 && s.mode != RecordingMode::OneMic && s.mode != RecordingMode::QuickSketch;
+        row->remove.onClick = [this, t] { removeTrack (t); };
+
         addAndMakeVisible (row->name);
         addAndMakeVisible (row->input);
         addAndMakeVisible (row->source);
         addAndMakeVisible (*row->meter);
+        addChildComponent (row->remove);
+        row->remove.setVisible (removable);
     }
+
+    const bool canAdd = s.mode != RecordingMode::OneMic && s.mode != RecordingMode::QuickSketch
+                     && (int) s.tracks.size() < juce::jmin (AudioEngine::maxTracks, juce::jmax (2, inputs.size()));
+    addButton.setVisible (canAdd);
+
+    bool hasVocal = false, hasRef = false;
+    for (auto& tr : s.tracks) { hasVocal |= tr.source == SourceType::Vocal; hasRef |= tr.isBleedReference; }
+    bleedToggle.setVisible (s.mode == RecordingMode::SplitRig && hasVocal && hasRef);
     resized();
+    repaint();
 }
 
 void SetupPage::applyRouting()
@@ -221,17 +362,64 @@ void SetupPage::applyRouting()
             s.tracks[(size_t) t].source = (SourceType) (rows[t]->source.getSelectedId() - 1);
     }
     s.bleedCancel = bleedToggle.getToggleState();
+    shownSignature = sessionSignature (s);
     engine.setSession (s);
+    rebuildRows();
+}
+
+void SetupPage::addInstrument()
+{
+    auto s = engine.getSession();
+    if ((int) s.tracks.size() >= AudioEngine::maxTracks) return;
+
+    int free = 0;
+    for (bool used = true; used; )
+    {
+        used = false;
+        for (auto& tr : s.tracks) if (tr.inputChannel == free) { used = true; ++free; break; }
+    }
+
+    int guitars = 0;
+    bool hasRef = false;
+    for (auto& tr : s.tracks) { if (isGuitar (tr.source)) ++guitars; hasRef |= tr.isBleedReference; }
+
+    TrackSetup tr;
+    tr.name = guitars == 0 ? "Guitar" : "Instrument " + std::to_string (s.tracks.size() + 1);
+    tr.inputChannel = free;
+    tr.source = guitars == 0 ? SourceType::AcousticGuitarDI : SourceType::Generic;
+    tr.isBleedReference = ! hasRef && guitars == 0;
+    s.tracks.push_back (tr);
+
+    // a vocal plus instrument lines is a Split Rig session
+    if (s.mode == RecordingMode::VocalOnly) s.mode = RecordingMode::SplitRig;
+    engine.setSession (s);
+    syncFromEngine();
+}
+
+void SetupPage::removeTrack (int index)
+{
+    auto s = engine.getSession();
+    if (index <= 0 || index >= (int) s.tracks.size()) return;
+    const bool wasRef = s.tracks[(size_t) index].isBleedReference;
+    s.tracks.erase (s.tracks.begin() + index);
+    if (wasRef)
+        for (auto& tr : s.tracks) if (isGuitar (tr.source)) { tr.isBleedReference = true; break; }
+    if (s.mode == RecordingMode::SplitRig && s.tracks.size() == 1) s.mode = RecordingMode::VocalOnly;
+    engine.setSession (s);
+    syncFromEngine();
 }
 
 void SetupPage::changeListenerCallback (juce::ChangeBroadcaster* src)
 {
     if (src == &engine.getDeviceManager())
     {
+        if (engine.getInputDeviceName() + "|" + engine.getOutputDeviceName() != lastDeviceKey) refreshDevices();
         deviceStatus.setText (engine.getDeviceSummary(), juce::dontSendNotification);
         rebuildRows();
         return;
     }
+    if (sessionSignature (engine.getSession()) != shownSignature)
+        syncFromEngine();
     if (engine.hasSoundCheckResults() && engine.getState() == AudioEngine::State::Stopped)
         showSoundCheckResults();
 }
@@ -292,27 +480,40 @@ juce::String SetupPage::tipsFor (RecordingMode m) const
                    "2.  Sit 30-50 cm away in a quiet room, away from hard walls and the laptop fan.\n"
                    "3.  SpasiX applies heavier cleanup so ideas still sound good.\n"
                    "4.  Love the idea? Re-record it in Split Rig or One Mic mode for the final version.";
+        case RecordingMode::VocalOnly:
+            return "VOCAL ONLY\n"
+                   "1.  Vocal mic (SM7B / SM58) -> Input 1 with an XLR cable.  48V OFF for dynamic mics, ON for condensers.\n"
+                   "2.  Headphones into the Scarlett's headphone socket.\n"
+                   "3.  Singing over a backing / karaoke track? Load it in the Record tab - you'll hear it while you sing and it's mixed into the final song.\n"
+                   "4.  Sing 5-10 cm from an SM7B (closer = warmer and bassier).\n"
+                   "5.  Press Sound Check and sing your loudest line.";
+        case RecordingMode::GuitarOnly:
+            return "GUITAR ONLY\n"
+                   "1.  Electric or acoustic with a pickup -> Input 1 with a jack cable, press INST.\n"
+                   "2.  Acoustic without a pickup: put a mic 15-20 cm from where the neck meets the body (Input 1, XLR).\n"
+                   "3.  Pick the right guitar type in the second box below - it chooses the presets and amp sounds.\n"
+                   "4.  Press Sound Check and play your hardest strum.";
     }
     return {};
 }
 
 void SetupPage::paint (juce::Graphics& g)
 {
-    Theme::drawPanel (g, devicePanel.toFloat(), "Audio interface", Theme::violet);
-    Theme::drawPanel (g, routingPanel.toFloat(), "Inputs & sound check", Theme::gold);
+    Theme::drawPanel (g, devicePanel.toFloat(), "Audio devices", Theme::violet);
+    Theme::drawPanel (g, routingPanel.toFloat(), "Tracks & sound check", Theme::gold);
     Theme::drawPanel (g, tipsPanel.toFloat(), "How to connect", Theme::cyan);
 }
 
 void SetupPage::resized()
 {
     auto r = getLocalBounds().reduced (16);
-    auto cardsRow = r.removeFromTop (juce::jmin (250, r.getHeight() / 3));
-    const int cw = cardsRow.getWidth() / 3;
+    auto cardsRow = r.removeFromTop (juce::jmin (210, r.getHeight() / 4));
+    const int cw = cardsRow.getWidth() / juce::jmax (1, cards.size());
     for (auto* c : cards) c->setBounds (cardsRow.removeFromLeft (cw));
-    r.removeFromTop (12);
+    r.removeFromTop (10);
 
     auto left = r.removeFromLeft (r.getWidth() * 3 / 5);
-    devicePanel = left.removeFromTop (130).reduced (10, 0);
+    devicePanel = left.removeFromTop (196).reduced (10, 0);
     left.removeFromTop (12);
     routingPanel = left.reduced (10, 0);
     tipsPanel = r.reduced (10, 0);
@@ -320,29 +521,46 @@ void SetupPage::resized()
     {
         auto d = devicePanel.reduced (20, 14);
         d.removeFromTop (30);
-        auto buttons = d.removeFromTop (38);
-        autoButton.setBounds (buttons.removeFromLeft (280));
-        buttons.removeFromLeft (10);
-        advancedButton.setBounds (buttons.removeFromLeft (220));
-        d.removeFromTop (8);
-        deviceStatus.setBounds (d.removeFromTop (24));
+        auto line = d.removeFromTop (34);
+        inputLabel.setBounds (line.removeFromLeft (100));
+        inputDevice.setBounds (line.removeFromLeft (360).reduced (0, 2));
+        line.removeFromLeft (10);
+        inputInfo.setBounds (line);
+        d.removeFromTop (6);
+        line = d.removeFromTop (34);
+        outputLabel.setBounds (line.removeFromLeft (100));
+        outputDevice.setBounds (line.removeFromLeft (360).reduced (0, 2));
+        line.removeFromLeft (10);
+        latencyButton.setBounds (line.removeFromLeft (200));
+        d.removeFromTop (2);
+        outputInfo.setBounds (d.removeFromTop (22).withTrimmedLeft (100));
+        d.removeFromTop (6);
+        auto buttons = d.removeFromTop (32);
+        autoButton.setBounds (buttons.removeFromLeft (140));
+        buttons.removeFromLeft (8);
+        advancedButton.setBounds (buttons.removeFromLeft (110));
+        buttons.removeFromLeft (12);
+        deviceStatus.setBounds (buttons);
     }
     {
         auto p = routingPanel.reduced (20, 14);
         p.removeFromTop (34);
         for (auto* row : rows)
         {
-            auto line = p.removeFromTop (34);
+            auto line = p.removeFromTop (32);
             row->name.setBounds (line.removeFromLeft (120));
-            row->input.setBounds (line.removeFromLeft (200).reduced (4, 2));
-            row->source.setBounds (line.removeFromLeft (230).reduced (4, 2));
-            row->meter->setBounds (line.reduced (8, 11));
-            p.removeFromTop (8);
+            row->input.setBounds (line.removeFromLeft (230).reduced (4, 2));
+            row->source.setBounds (line.removeFromLeft (220).reduced (4, 2));
+            row->remove.setBounds (line.removeFromRight (30).reduced (2));
+            row->meter->setBounds (line.reduced (8, 10));
+            p.removeFromTop (6);
         }
-        if (bleedToggle.isVisible()) bleedToggle.setBounds (p.removeFromTop (28));
-        p.removeFromTop (8);
-        soundCheckButton.setBounds (p.removeFromTop (36).removeFromLeft (200));
-        p.removeFromTop (8);
+        auto actions = p.removeFromTop (34);
+        if (addButton.isVisible()) { addButton.setBounds (actions.removeFromLeft (200)); actions.removeFromLeft (10); }
+        soundCheckButton.setBounds (actions.removeFromLeft (180));
+        p.removeFromTop (6);
+        if (bleedToggle.isVisible()) bleedToggle.setBounds (p.removeFromTop (26));
+        p.removeFromTop (4);
         checkResults.setBounds (p);
     }
     tips.setBounds (tipsPanel.reduced (20, 14).withTrimmedTop (34));
