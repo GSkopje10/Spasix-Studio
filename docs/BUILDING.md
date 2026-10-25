@@ -14,7 +14,7 @@ Every push runs `.github/workflows/build.yml`, which builds the Windows app and 
 ```bat
 git clone https://github.com/GSkopje10/spasix-studio.git
 cd spasix-studio
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 
@@ -30,7 +30,7 @@ For the lowest latency, build with ASIO:
 2. Configure with:
 
 ```bat
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSPASIX_ENABLE_ASIO=ON -DSPASIX_ASIO_SDK_DIR=C:/path/to/asiosdk
+cmake -S . -B build -A x64 -DSPASIX_ENABLE_ASIO=ON -DSPASIX_ASIO_SDK_DIR=C:/path/to/asiosdk
 ```
 
 Check the ASIO SDK's licence terms before distributing a build that includes it.

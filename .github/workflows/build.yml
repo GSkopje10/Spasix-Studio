@@ -10,10 +10,10 @@ jobs:
     name: Windows app
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        run: cmake -S . -B build -A x64   # newest installed Visual Studio
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -37,7 +37,7 @@ jobs:
     name: Core engine tests (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build and test
         run: |
           cmake -S . -B build -DSPASIX_BUILD_APP=OFF -DCMAKE_BUILD_TYPE=Release
