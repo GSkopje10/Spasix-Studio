@@ -1,0 +1,765 @@
+#include "AudioEngine.h"
+
+using namespace spasix;
+
+namespace
+{
+    std::unique_ptr<juce::AudioFormatWriter> makeWriter (juce::AudioFormat& format, const juce::File& file, double fs, int channels, int bits)
+    {
+        file.deleteFile();
+        std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+        if (stream == nullptr) return {};
+        return format.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (fs)
+                                                                               .withNumChannels (channels)
+                                                                               .withBitsPerSample (bits));
+    }
+
+    float bufferPeak (const float* d, int n)
+    {
+        float p = 0;
+        for (int i = 0; i < n; ++i) p = std::max (p, std::abs (d[i]));
+        return p;
+    }
+}
+
+AudioEngine::AudioEngine()
+{
+    formats.registerBasicFormats();
+    writerThread.startThread();
+
+    session = SessionSetup::defaultsFor (RecordingMode::SplitRig);
+    for (int t = 0; t < maxTracks; ++t)
+        settings[(size_t) t] = t < (int) session.tracks.size() ? defaultSettingsFor (session.tracks[(size_t) t].source) : ChannelSettings();
+
+    const auto err = deviceManager.initialiseWithDefaultDevices (2, 2);
+    if (err.isNotEmpty()) { DBG ("Audio init: " << err); }
+    deviceManager.addAudioCallback (this);
+    scanTakesOnDisk();
+}
+
+AudioEngine::~AudioEngine()
+{
+    stop();
+    deviceManager.removeAudioCallback (this);
+    writerThread.stopThread (2000);
+}
+
+// ============================================================== devices
+
+juce::String AudioEngine::autoSetup()
+{
+    auto& types = deviceManager.getAvailableDeviceTypes();
+
+    // Preference: ASIO (lowest latency) -> Windows Audio (WASAPI) -> anything else
+    auto rank = [] (const juce::String& typeName)
+    {
+        if (typeName.containsIgnoreCase ("ASIO")) return 0;
+        if (typeName.containsIgnoreCase ("Windows Audio") && ! typeName.containsIgnoreCase ("Exclusive") && ! typeName.containsIgnoreCase ("Low")) return 1;
+        if (typeName.containsIgnoreCase ("CoreAudio") || typeName.containsIgnoreCase ("ALSA")) return 1;
+        return 2;
+    };
+
+    juce::String bestType, bestDevice;
+    int bestScore = 1000;
+    for (auto* type : types)
+    {
+        type->scanForDevices();
+        const auto names = type->getDeviceNames (true);
+        for (auto& name : names)
+        {
+            const bool focusrite = name.containsIgnoreCase ("Focusrite") || name.containsIgnoreCase ("Scarlett");
+            const int score = rank (type->getTypeName()) + (focusrite ? 0 : 10);
+            if (score < bestScore) { bestScore = score; bestType = type->getTypeName(); bestDevice = name; }
+        }
+    }
+
+    if (bestDevice.isEmpty())
+        return "No audio input device found. Plug in your interface and press Auto Setup again.";
+
+    deviceManager.setCurrentAudioDeviceType (bestType, true);
+    auto setup = deviceManager.getAudioDeviceSetup();
+    setup.inputDeviceName = bestDevice;
+
+    // ASIO devices are duplex; for WASAPI pick the matching output if there is one
+    setup.outputDeviceName = bestDevice;
+    if (auto* type = deviceManager.getCurrentDeviceTypeObject())
+    {
+        const auto outs = type->getDeviceNames (false);
+        if (! outs.contains (bestDevice))
+            for (auto& o : outs)
+                if (o.containsIgnoreCase ("Focusrite") || o.containsIgnoreCase ("Scarlett")) { setup.outputDeviceName = o; break; }
+        if (! outs.contains (setup.outputDeviceName) && outs.size() > 0) setup.outputDeviceName = outs[0];
+    }
+    setup.sampleRate = 48000.0;
+    setup.bufferSize = bestType.containsIgnoreCase ("ASIO") ? 128 : 256;
+    setup.useDefaultInputChannels = false;
+    setup.useDefaultOutputChannels = true;
+    setup.inputChannels.clear();
+    setup.inputChannels.setRange (0, 4, true);   // first inputs, enough for a 4i4
+
+    const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+    if (err.isNotEmpty()) return "Could not open " + bestDevice + ": " + err;
+
+    juce::String msg = "Connected: " + bestDevice + " (" + bestType + ")";
+    if (! bestType.containsIgnoreCase ("ASIO") && (bestDevice.containsIgnoreCase ("Focusrite") || bestDevice.containsIgnoreCase ("Scarlett")))
+        msg << ". Tip: an ASIO build gives you even lower latency with the Focusrite driver.";
+    return msg;
+}
+
+juce::String AudioEngine::getDeviceSummary() const
+{
+    if (auto* d = deviceManager.getCurrentAudioDevice())
+    {
+        const double latencyMs = (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples() + d->getCurrentBufferSizeSamples())
+                                 * 1000.0 / juce::jmax (1.0, d->getCurrentSampleRate());
+        return d->getName() + "  |  " + juce::String (d->getCurrentSampleRate() / 1000.0, 1) + " kHz  |  "
+             + juce::String (d->getCurrentBufferSizeSamples()) + " samples  |  ~" + juce::String (latencyMs, 1) + " ms";
+    }
+    return "No audio device";
+}
+
+juce::StringArray AudioEngine::getInputChannelNames() const
+{
+    if (auto* d = deviceManager.getCurrentAudioDevice())
+        return d->getInputChannelNames();
+    return {};
+}
+
+void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
+{
+    const juce::ScopedLock sl (lock);
+    sampleRate = device->getCurrentSampleRate();
+    blockSize = juce::jmax (device->getCurrentBufferSizeSamples(), 64);
+
+    activeInputs.clear();
+    const auto active = device->getActiveInputChannels();
+    for (int i = 0; i <= active.getHighestBit(); ++i)
+        if (active[i]) activeInputs.push_back (i);
+
+    prepareProcessors();
+}
+
+void AudioEngine::audioDeviceStopped() {}
+
+void AudioEngine::prepareProcessors()
+{
+    // device callbacks can deliver more than the nominal block size, so leave room
+    const int maxBlock = blockSize * 4;
+    for (int t = 0; t < maxTracks; ++t)
+    {
+        strips[(size_t) t].prepare (sampleRate, maxBlock);
+        strips[(size_t) t].setSettings (settings[(size_t) t]);
+    }
+    bleed.prepare (sampleRate);
+    master.prepare (sampleRate, maxBlock);
+    master.setSettings (masterSettings);
+    meterLufs.prepare (sampleRate);
+    scratch.setSize (maxTracks, maxBlock, false, true, true);
+    mixBuffer.setSize (2, maxBlock, false, true, true);
+}
+
+int AudioEngine::activeIndexFor (int physical) const
+{
+    for (size_t i = 0; i < activeInputs.size(); ++i)
+        if (activeInputs[i] == physical) return (int) i;
+    return -1;
+}
+
+// ============================================================== session
+
+void AudioEngine::setSession (const SessionSetup& s)
+{
+    const juce::ScopedLock sl (lock);
+    const bool modeChanged = s.mode != session.mode || s.tracks.size() != session.tracks.size();
+    std::vector<SourceType> oldSources;
+    for (auto& t : session.tracks) oldSources.push_back (t.source);
+    session = s;
+
+    for (int t = 0; t < maxTracks && t < (int) session.tracks.size(); ++t)
+    {
+        const bool sourceChanged = (size_t) t >= oldSources.size() || oldSources[(size_t) t] != session.tracks[(size_t) t].source;
+        if (modeChanged || sourceChanged)
+        {
+            settings[(size_t) t] = defaultSettingsFor (session.tracks[(size_t) t].source);
+            strips[(size_t) t].setSettings (settings[(size_t) t]);
+            strips[(size_t) t].reset();
+        }
+    }
+    bleed.reset();
+    sendChangeMessage();
+}
+
+void AudioEngine::setSongName (const juce::String& name)
+{
+    songName = juce::File::createLegalFileName (name.trim()).isEmpty() ? "My Song" : juce::File::createLegalFileName (name.trim());
+    scanTakesOnDisk();
+}
+
+juce::File AudioEngine::getSongFolder() const
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+               .getChildFile ("SpasiX Studio").getChildFile (songName);
+}
+
+void AudioEngine::setTrackSettings (int track, const ChannelSettings& s)
+{
+    if (track < 0 || track >= maxTracks) return;
+    const juce::ScopedLock sl (lock);
+    settings[(size_t) track] = s;
+    strips[(size_t) track].setSettings (s);
+}
+
+ChannelSettings AudioEngine::getTrackSettings (int track) const
+{
+    const juce::ScopedLock sl (lock);
+    return settings[(size_t) juce::jlimit (0, maxTracks - 1, track)];
+}
+
+void AudioEngine::setMasterSettings (const MasterSettings& s)
+{
+    const juce::ScopedLock sl (lock);
+    masterSettings = s;
+    master.setSettings (s);
+}
+
+// ============================================================== transport
+
+bool AudioEngine::startRecording()
+{
+    if (state != State::Stopped) stop();
+
+    const juce::ScopedLock sl (lock);
+    auto folder = getSongFolder();
+    int number = 1;
+    while (folder.getChildFile ("Take " + juce::String (number)).exists()) ++number;
+    auto takeFolder = folder.getChildFile ("Take " + juce::String (number));
+    if (! takeFolder.createDirectory()) return false;
+
+    pendingTake = Take();
+    pendingTake.number = number;
+    pendingTake.folder = takeFolder;
+    pendingTake.bpm = session.bpm;
+    pendingTake.recorded = juce::Time::getCurrentTime();
+
+    juce::WavAudioFormat wav;
+    for (int t = 0; t < maxTracks; ++t)
+    {
+        writers[(size_t) t].reset();
+        if (t >= (int) session.tracks.size()) continue;
+        const auto& tr = session.tracks[(size_t) t];
+        auto file = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name)) + ".wav");
+        auto writer = makeWriter (wav, file, sampleRate, 1, 24);
+        if (writer == nullptr) return false;
+        writers[(size_t) t] = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 1 << 17);
+        pendingTake.trackNames.add (juce::String (tr.name));
+        pendingTake.trackFiles.add (file);
+    }
+
+    // a small JSON sidecar keeps the take's context
+    juce::DynamicObject::Ptr meta = new juce::DynamicObject();
+    meta->setProperty ("bpm", session.bpm);
+    meta->setProperty ("mode", juce::String (toString (session.mode)));
+    juce::Array<juce::var> srcs;
+    for (auto& tr : session.tracks) srcs.add ((int) tr.source);
+    meta->setProperty ("sources", srcs);
+    takeFolder.getChildFile ("take.json").replaceWithText (juce::JSON::toString (juce::var (meta.get())));
+
+    position = 0;
+    clickPhaseSample = 0;
+    bleed.reset();
+    for (auto& s : strips) s.reset();
+
+    if (countInOn && session.bpm > 0)
+    {
+        countInTotal = (long long) (session.beatsPerBar * 60.0 / session.bpm * sampleRate);
+        countInSamples = countInTotal;
+        state = State::CountIn;
+    }
+    else state = State::Recording;
+
+    sendChangeMessage();
+    return true;
+}
+
+void AudioEngine::startPlayback()
+{
+    if (state == State::Recording || state == State::CountIn) stop();
+    const juce::ScopedLock sl (lock);
+    if (loadedLength <= 0) return;
+    if (position >= loadedLength) position = 0;
+    for (auto& s : strips) s.reset();
+    bleed.reset();
+    master.reset();
+    clickPhaseSample = position;
+    state = State::Playing;
+    sendChangeMessage();
+}
+
+void AudioEngine::stop()
+{
+    const auto prev = state.load();
+    state = State::Stopped;
+
+    if (prev == State::Recording || prev == State::CountIn)
+        finishRecording();
+    else if (prev == State::Playing)
+    {
+        const juce::ScopedLock sl (lock);
+        position = 0;
+    }
+    sendChangeMessage();
+}
+
+void AudioEngine::finishRecording()
+{
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& w : writers) w.reset();   // flushes and closes the files
+    }
+    pendingTake.lengthSec = (double) position.load() / sampleRate;
+    position = 0;
+
+    if (pendingTake.lengthSec < 0.5)
+    {
+        pendingTake.folder.deleteRecursively();
+        return;
+    }
+    pendingTake.reports.resize ((size_t) pendingTake.trackFiles.size());
+    takes.add (pendingTake);
+    selectTake (takes.size() - 1);
+}
+
+double AudioEngine::getPositionSec() const { return (double) position.load() / sampleRate; }
+
+double AudioEngine::getCountInRemainingBeats() const
+{
+    if (state != State::CountIn || session.bpm <= 0) return 0;
+    return (double) countInSamples.load() / (60.0 / session.bpm * sampleRate);
+}
+
+void AudioEngine::startSoundCheck (double seconds)
+{
+    if (state != State::Stopped) stop();
+    const juce::ScopedLock sl (lock);
+    checkTarget = (long long) (seconds * sampleRate);
+    for (auto& b : checkBuffers) b.assign ((size_t) checkTarget, 0.0f);
+    checkFill = 0;
+    soundCheckReady = false;
+    state = State::SoundCheck;
+    sendChangeMessage();
+}
+
+std::vector<TakeReport> AudioEngine::getSoundCheckResults() const
+{
+    const juce::ScopedLock sl (lock);
+    return checkResults;
+}
+
+// ============================================================== takes
+
+void AudioEngine::scanTakesOnDisk()
+{
+    if (state != State::Stopped) return;
+    const juce::ScopedLock sl (lock);
+    takes.clear();
+    selectedTake = -1;
+    loadedLength = 0;
+    for (auto& b : loaded) b.setSize (0, 0);
+
+    auto folder = getSongFolder();
+    auto dirs = folder.findChildFiles (juce::File::findDirectories, false, "Take *");
+    std::sort (dirs.begin(), dirs.end(), [] (const juce::File& a, const juce::File& b)
+               { return a.getFileName().fromFirstOccurrenceOf (" ", false, false).getIntValue()
+                      < b.getFileName().fromFirstOccurrenceOf (" ", false, false).getIntValue(); });
+
+    for (auto& d : dirs)
+    {
+        Take t;
+        t.folder = d;
+        t.number = d.getFileName().fromFirstOccurrenceOf (" ", false, false).getIntValue();
+        t.recorded = d.getCreationTime();
+        const auto meta = juce::JSON::parse (d.getChildFile ("take.json"));
+        t.bpm = (double) meta.getProperty ("bpm", 0.0);
+
+        auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav");
+        files.sort();
+        // keep the session's track order (vocal, guitar, ...) so each file meets its own chain
+        juce::Array<juce::File> ordered;
+        for (auto& tr : session.tracks)
+            for (auto& f : files)
+                if (f.getFileNameWithoutExtension() == juce::File::createLegalFileName (juce::String (tr.name)) && ! ordered.contains (f))
+                    ordered.add (f);
+        for (auto& f : files) if (! ordered.contains (f)) ordered.add (f);
+        files = ordered;
+        for (auto& f : files)
+        {
+            t.trackFiles.add (f);
+            t.trackNames.add (f.getFileNameWithoutExtension());
+            if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) })
+                t.lengthSec = juce::jmax (t.lengthSec, (double) r->lengthInSamples / r->sampleRate);
+        }
+        if (t.trackFiles.isEmpty()) continue;
+        t.reports.resize ((size_t) t.trackFiles.size());
+        takes.add (t);
+    }
+    sendChangeMessage();
+}
+
+bool AudioEngine::selectTake (int index)
+{
+    if (index < 0 || index >= takes.size()) return false;
+
+    std::array<juce::AudioBuffer<float>, maxTracks> fresh;
+    long long len = 0;
+    const auto& t = takes.getReference (index);
+    for (int i = 0; i < juce::jmin (maxTracks, t.trackFiles.size()); ++i)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (t.trackFiles[i]) };
+        if (r == nullptr) continue;
+        fresh[(size_t) i].setSize (1, (int) r->lengthInSamples);
+        r->read (&fresh[(size_t) i], 0, (int) r->lengthInSamples, 0, true, false);
+        len = juce::jmax (len, (long long) r->lengthInSamples);
+    }
+
+    const juce::ScopedLock sl (lock);
+    for (int i = 0; i < maxTracks; ++i) loaded[(size_t) i] = std::move (fresh[(size_t) i]);
+    loadedLength = len;
+    selectedTake = index;
+    position = 0;
+    sendChangeMessage();
+    return true;
+}
+
+const juce::AudioBuffer<float>* AudioEngine::getLoadedTrack (int track) const
+{
+    if (track < 0 || track >= maxTracks || loaded[(size_t) track].getNumSamples() == 0) return nullptr;
+    return &loaded[(size_t) track];
+}
+
+// ============================================================== offline rendering
+
+juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress)
+{
+    juce::AudioBuffer<float> out;
+    if (takeIndex < 0 || takeIndex >= takes.size()) return out;
+    const auto t = takes[takeIndex];
+
+    std::vector<juce::AudioBuffer<float>> tracks;
+    double fs = sampleRate;
+    int len = 0;
+    for (auto& f : t.trackFiles)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) };
+        juce::AudioBuffer<float> b;
+        if (r != nullptr)
+        {
+            b.setSize (1, (int) r->lengthInSamples);
+            r->read (&b, 0, (int) r->lengthInSamples, 0, true, false);
+            fs = r->sampleRate;
+            len = juce::jmax (len, (int) r->lengthInSamples);
+        }
+        tracks.push_back (std::move (b));
+    }
+
+    // tail for reverb/delay
+    const int tail = (int) (fs * 3.0);
+    out.setSize (2, len + tail);
+    out.clear();
+
+    const int block = 1024;
+    std::array<ChannelStrip, maxTracks> offline;
+    BleedCanceller offlineBleed;
+    offlineBleed.prepare (fs);
+    SessionSetup s;
+    {
+        const juce::ScopedLock sl (lock);
+        s = session;
+        for (int i = 0; i < maxTracks; ++i) { offline[(size_t) i].prepare (fs, block); offline[(size_t) i].setSettings (settings[(size_t) i]); }
+    }
+
+    int refTrack = -1, micTrack = -1;
+    if (s.mode == RecordingMode::SplitRig && s.bleedCancel)
+        for (int i = 0; i < (int) s.tracks.size() && i < maxTracks; ++i)
+            (s.tracks[(size_t) i].isBleedReference ? refTrack : micTrack) = i;
+
+    std::vector<float> zeros ((size_t) block, 0.0f), work ((size_t) block, 0.0f);
+    for (int pos = 0; pos < len + tail; pos += block)
+    {
+        const int n = juce::jmin (block, len + tail - pos);
+        for (int i = 0; i < (int) tracks.size() && i < maxTracks; ++i)
+        {
+            const auto& b = tracks[(size_t) i];
+            const int avail = juce::jlimit (0, n, b.getNumSamples() - pos);
+            std::fill (work.begin(), work.end(), 0.0f);
+            if (avail > 0) std::copy (b.getReadPointer (0) + pos, b.getReadPointer (0) + pos + avail, work.begin());
+
+            if (i == micTrack && refTrack >= 0 && refTrack < (int) tracks.size())
+            {
+                const auto& rb = tracks[(size_t) refTrack];
+                const int ra = juce::jlimit (0, n, rb.getNumSamples() - pos);
+                std::vector<float> ref ((size_t) n, 0.0f);
+                if (ra > 0) std::copy (rb.getReadPointer (0) + pos, rb.getReadPointer (0) + pos + ra, ref.begin());
+                offlineBleed.process (work.data(), ref.data(), n);
+            }
+            offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
+        }
+        if (progress && ! progress ((float) pos / (float) (len + tail))) return {};
+    }
+
+    // trim silent tail
+    int end = out.getNumSamples();
+    while (end > len && std::abs (out.getSample (0, end - 1)) < 1.0e-5f && std::abs (out.getSample (1, end - 1)) < 1.0e-5f) --end;
+    out.setSize (2, end, true);
+    return out;
+}
+
+AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::function<bool (float)> progress)
+{
+    ExportResult res;
+    if (takeIndex < 0 || takeIndex >= takes.size()) { res.message = "Select a take first."; return res; }
+
+    auto mix = renderMix (takeIndex, [&] (float p) { return ! progress || progress (p * 0.6f); });
+    if (mix.getNumSamples() == 0) { res.message = "Nothing to export."; return res; }
+
+    std::vector<float> l (mix.getReadPointer (0), mix.getReadPointer (0) + mix.getNumSamples());
+    std::vector<float> r (mix.getReadPointer (1), mix.getReadPointer (1) + mix.getNumSamples());
+    const double fs = takes[takeIndex].trackFiles.isEmpty() ? sampleRate : [&]
+    {
+        std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (takes[takeIndex].trackFiles[0]) };
+        return rd != nullptr ? rd->sampleRate : sampleRate;
+    }();
+
+    if (progress) progress (0.65f);
+    res.master = masterOffline (l, r, fs, getMasterSettings());
+    if (progress) progress (0.9f);
+
+    auto exports = getSongFolder().getChildFile ("Exports");
+    exports.createDirectory();
+    const auto base = songName + " - Take " + juce::String (takes[takeIndex].number) + " - Master";
+    res.wav  = exports.getChildFile (base + ".wav");
+    res.flac = exports.getChildFile (base + ".flac");
+
+    const float* chans[2] = { l.data(), r.data() };
+    {
+        juce::WavAudioFormat wav;
+        auto w = makeWriter (wav, res.wav, fs, 2, 24);
+        if (w == nullptr || ! w->writeFromFloatArrays (chans, 2, (int) l.size())) { res.message = "Could not write " + res.wav.getFullPathName(); return res; }
+    }
+    {
+        juce::FlacAudioFormat flac;
+        auto w = makeWriter (flac, res.flac, fs, 2, 24);
+        if (w != nullptr) w->writeFromFloatArrays (chans, 2, (int) l.size());
+    }
+    if (progress) progress (1.0f);
+
+    res.ok = true;
+    res.message = "Exported to " + exports.getFullPathName();
+    return res;
+}
+
+// ============================================================== audio callback
+
+void AudioEngine::pushHistory (int track, float peak)
+{
+    auto& pos = historyPos[(size_t) track];
+    const int p = pos.load();
+    history[(size_t) track][(size_t) p].store (peak);
+    pos.store ((p + 1) % historySize);
+}
+
+void AudioEngine::getInputHistory (int track, std::vector<float>& out) const
+{
+    out.resize (historySize);
+    const int start = historyPos[(size_t) track].load();
+    for (int i = 0; i < historySize; ++i)
+        out[(size_t) i] = history[(size_t) track][(size_t) ((start + i) % historySize)].load();
+}
+
+void AudioEngine::writeClick (float* l, float* r, int n, long long startSample)
+{
+    if (session.bpm <= 0) return;
+    const double beatLen = 60.0 / session.bpm * sampleRate;
+    const int clickLen = (int) (0.03 * sampleRate);
+    for (int i = 0; i < n; ++i)
+    {
+        const long long s = startSample + i;
+        const long long beat = (long long) std::floor ((double) s / beatLen);
+        const double into = (double) s - (double) beat * beatLen;
+        if (into < clickLen)
+        {
+            const bool downbeat = beat % juce::jmax (1, session.beatsPerBar) == 0;
+            const double hz = downbeat ? 1600.0 : 1100.0;
+            const float env = (float) std::exp (-into / (0.006 * sampleRate));
+            const float v = 0.25f * env * (float) std::sin (2.0 * juce::MathConstants<double>::pi * hz * into / sampleRate);
+            l[i] += v; if (r != nullptr) r[i] += v;
+        }
+    }
+}
+
+void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
+                                                    int numSamples, const juce::AudioIODeviceCallbackContext&)
+{
+    for (int c = 0; c < numOut; ++c)
+        if (out[c] != nullptr) juce::FloatVectorOperations::clear (out[c], numSamples);
+
+    const juce::ScopedTryLock sl (lock);
+    if (! sl.isLocked() || numSamples > scratch.getNumSamples()) return;
+
+    float* outL = numOut > 0 ? out[0] : nullptr;
+    float* outR = numOut > 1 ? out[1] : nullptr;
+    mixBuffer.clear (0, numSamples);
+    float* mixL = mixBuffer.getWritePointer (0);
+    float* mixR = mixBuffer.getWritePointer (1);
+
+    const auto st = state.load();
+    const int numTracks = juce::jmin (maxTracks, (int) session.tracks.size());
+
+    // ---- gather the live inputs for each track
+    for (int t = 0; t < maxTracks; ++t)
+    {
+        float* dst = scratch.getWritePointer (t);
+        juce::FloatVectorOperations::clear (dst, numSamples);
+        if (t >= numTracks) continue;
+        const int idx = activeIndexFor (session.tracks[(size_t) t].inputChannel);
+        if (idx >= 0 && idx < numIn && in[idx] != nullptr)
+            juce::FloatVectorOperations::copy (dst, in[idx], numSamples);
+
+        const float pk = bufferPeak (dst, numSamples);
+        inputPeak[(size_t) t].store (juce::jmax (pk, inputPeak[(size_t) t].load() * 0.92f));
+        historyAccum[(size_t) t] = juce::jmax (historyAccum[(size_t) t], pk);
+    }
+    if (++historyCounter >= juce::jmax (1, (int) (sampleRate * 0.02) / juce::jmax (1, numSamples)))
+    {
+        historyCounter = 0;
+        for (int t = 0; t < maxTracks; ++t) { pushHistory (t, historyAccum[(size_t) t]); historyAccum[(size_t) t] = 0; }
+    }
+
+    // ---- record (dry, unprocessed: all processing stays non-destructive)
+    if (st == State::CountIn)
+    {
+        writeClick (mixL, mixR, numSamples, countInTotal - countInSamples.load());
+        countInSamples -= numSamples;
+        if (countInSamples.load() <= 0) state = State::Recording;
+    }
+    else if (st == State::Recording)
+    {
+        for (int t = 0; t < numTracks; ++t)
+            if (writers[(size_t) t] != nullptr)
+            {
+                const float* chans[1] = { scratch.getReadPointer (t) };
+                writers[(size_t) t]->write (chans, numSamples);
+            }
+        if (clickOn) writeClick (mixL, mixR, numSamples, position.load());
+        position += numSamples;
+    }
+    else if (st == State::SoundCheck)
+    {
+        const long long fill = checkFill.load();
+        const int n = (int) juce::jmin ((long long) numSamples, checkTarget - fill);
+        for (int t = 0; t < numTracks; ++t)
+            std::copy (scratch.getReadPointer (t), scratch.getReadPointer (t) + n, checkBuffers[(size_t) t].begin() + fill);
+        checkFill = fill + n;
+        if (checkFill.load() >= checkTarget)
+        {
+            state = State::Stopped;
+            juce::MessageManager::callAsync ([this]
+            {
+                // copy under the lock, analyse on a background thread so audio never stalls
+                std::vector<std::vector<float>> buffers;
+                std::vector<SourceType> sources;
+                double fs;
+                {
+                    const juce::ScopedLock l2 (lock);
+                    for (int t = 0; t < (int) session.tracks.size() && t < maxTracks; ++t)
+                    {
+                        buffers.push_back (checkBuffers[(size_t) t]);
+                        sources.push_back (session.tracks[(size_t) t].source);
+                    }
+                    fs = sampleRate;
+                }
+                juce::Thread::launch ([this, buffers = std::move (buffers), sources = std::move (sources), fs]
+                {
+                    std::vector<TakeReport> results;
+                    for (size_t t = 0; t < buffers.size(); ++t)
+                        results.push_back (analyzeTake (buffers[t].data(), (int) buffers[t].size(), fs, sources[t]));
+                    juce::MessageManager::callAsync ([this, results = std::move (results)]() mutable
+                    {
+                        {
+                            const juce::ScopedLock l3 (lock);
+                            checkResults = std::move (results);
+                        }
+                        soundCheckReady = true;
+                        sendChangeMessage();
+                    });
+                });
+            });
+        }
+    }
+
+    // ---- choose what goes through the strips: playback or live monitoring
+    const bool playing = st == State::Playing;
+    if (playing)
+    {
+        const long long pos = position.load();
+        for (int t = 0; t < maxTracks; ++t)
+        {
+            float* dst = scratch.getWritePointer (t);
+            juce::FloatVectorOperations::clear (dst, numSamples);
+            const auto& b = loaded[(size_t) t];
+            const int avail = (int) juce::jlimit (0LL, (long long) numSamples, (long long) b.getNumSamples() - pos);
+            if (avail > 0) juce::FloatVectorOperations::copy (dst, b.getReadPointer (0) + pos, avail);
+        }
+        if (clickOn) writeClick (mixL, mixR, numSamples, pos);
+        position += numSamples;
+        if (position.load() >= loadedLength + (long long) (sampleRate * 2.0))
+        {
+            state = State::Stopped;
+            position = 0;
+            juce::MessageManager::callAsync ([this] { sendChangeMessage(); });
+        }
+    }
+
+    const bool live = ! playing && monitorOn;
+    if (playing || live)
+    {
+        // Split Rig: subtract guitar bleed from the vocal mic using the guitar line as reference
+        if (session.mode == RecordingMode::SplitRig && session.bleedCancel && numTracks >= 2 && (playing || monitorFx))
+        {
+            int ref = -1, mic = -1;
+            for (int t = 0; t < numTracks; ++t) (session.tracks[(size_t) t].isBleedReference ? ref : mic) = t;
+            if (ref >= 0 && mic >= 0)
+            {
+                bleed.process (scratch.getWritePointer (mic), scratch.getReadPointer (ref), numSamples);
+                bleedReduction = bleed.getApproxReductionDb();
+            }
+        }
+
+        for (int t = 0; t < numTracks; ++t)
+        {
+            if (playing || monitorFx)
+            {
+                strips[(size_t) t].process (scratch.getReadPointer (t), mixL, mixR, numSamples);
+                trackPeak[(size_t) t] = strips[(size_t) t].getPeak();
+                trackGr[(size_t) t] = strips[(size_t) t].getGainReductionDb();
+            }
+            else
+            {
+                // dry monitoring, centred
+                juce::FloatVectorOperations::add (mixL, scratch.getReadPointer (t), numSamples);
+                juce::FloatVectorOperations::add (mixR, scratch.getReadPointer (t), numSamples);
+            }
+        }
+
+        if (playing && masterPreview)
+            master.process (mixL, mixR, numSamples);
+    }
+
+    meterLufs.process (mixL, mixR, numSamples);
+    masterLufs = meterLufs.getLufs();
+    masterPeakL = juce::jmax (bufferPeak (mixL, numSamples), masterPeakL.load() * 0.9f);
+    masterPeakR = juce::jmax (bufferPeak (mixR, numSamples), masterPeakR.load() * 0.9f);
+
+    if (outL != nullptr) juce::FloatVectorOperations::copy (outL, mixL, numSamples);
+    if (outR != nullptr) juce::FloatVectorOperations::copy (outR, mixR, numSamples);
+    else if (outL != nullptr) juce::FloatVectorOperations::add (outL, mixR, numSamples);
+}

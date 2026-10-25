@@ -1,0 +1,61 @@
+#pragma once
+
+#include "Pages.h"
+
+/** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
+class TabStrip : public juce::Component, private juce::Timer
+{
+public:
+    TabStrip();
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hover = -1; }
+    void setCurrent (int i);
+    int getCurrent() const { return current; }
+    std::function<void (int)> onChange;
+
+private:
+    void timerCallback() override;
+    juce::Rectangle<float> tabBounds (int i) const;
+    juce::StringArray names { "Setup", "Record", "AI Producer", "Mix", "Master" };
+    int current = 0, hover = -1;
+    float indicator = 0;
+};
+
+class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener
+{
+public:
+    MainComponent();
+    ~MainComponent() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+private:
+    void timerCallback() override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void showPage (int i);
+
+    // installed as the default look-and-feel before any page is constructed
+    struct LookAndFeelHolder
+    {
+        LookAndFeelHolder()  { juce::LookAndFeel::setDefaultLookAndFeel (&lnf); }
+        ~LookAndFeelHolder() { juce::LookAndFeel::setDefaultLookAndFeel (nullptr); }
+        StudioLookAndFeel lnf;
+    } lnfHolder;
+    AudioEngine engine;
+    TabStrip tabs;
+    SetupPage setup { engine };
+    RecordPage record { engine };
+    CoachPage coach { engine };
+    MixPage mix { engine };
+    MasterPage master { engine };
+    std::array<juce::Component*, 5> pages {};
+
+    juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
+    juce::Label transportInfo, deviceInfo;
+    LevelMeter meterL, meterR;
+    juce::Rectangle<int> header, transport;
+    float t = 0;
+};

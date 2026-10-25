@@ -1,0 +1,327 @@
+#include "Pages.h"
+
+using namespace spasix;
+
+static juce::String formatTime (double sec)
+{
+    const int m = (int) (sec / 60.0);
+    const double s = sec - m * 60.0;
+    return juce::String (m).paddedLeft ('0', 2) + ":" + juce::String (s, 1).paddedLeft ('0', 4);
+}
+
+// ======================================================================= record button
+
+RecordButton::RecordButton (AudioEngine& e) : juce::Button ("Record"), engine (e)
+{
+    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    startTimerHz (40);
+}
+
+void RecordButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const auto st = engine.getState();
+    const bool rec = st == AudioEngine::State::Recording;
+    const bool count = st == AudioEngine::State::CountIn;
+    auto r = getLocalBounds().toFloat();
+    const float size = juce::jmin (r.getWidth(), r.getHeight());
+    auto circle = r.withSizeKeepingCentre (size, size).reduced (size * 0.16f);
+    const auto c = circle.getCentre();
+
+    // pulsing rings while recording
+    if (rec || count)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            const float t = std::fmod (phase * (count ? 2.0f : 1.0f) + (float) i / 3.0f, 1.0f);
+            const float rad = circle.getWidth() * 0.5f * (1.0f + 0.45f * t);
+            g.setColour (Theme::red.withAlpha (0.45f * (1.0f - t)));
+            g.drawEllipse (juce::Rectangle<float> (rad * 2, rad * 2).withCentre (c), 2.5f);
+        }
+    }
+    else if (over) Theme::drawGlow (g, circle, Theme::red, 10.0f, 0.6f);
+
+    juce::ColourGradient grad (Theme::red.brighter (0.35f), c.x, circle.getY(), Theme::red.darker (0.55f), c.x, circle.getBottom(), false);
+    g.setGradientFill (grad);
+    g.fillEllipse (circle);
+    g.setColour (juce::Colours::white.withAlpha (down ? 0.3f : 0.15f));
+    g.drawEllipse (circle.reduced (2.0f), 2.0f);
+
+    g.setColour (juce::Colours::white);
+    if (rec)
+    {
+        g.fillRoundedRectangle (juce::Rectangle<float> (circle.getWidth() * 0.3f, circle.getWidth() * 0.3f).withCentre (c), 5.0f);
+    }
+    else if (count)
+    {
+        g.setFont (Theme::display (circle.getHeight() * 0.42f));
+        g.drawText (juce::String ((int) std::ceil (engine.getCountInRemainingBeats())), circle, juce::Justification::centred);
+    }
+    else
+    {
+        g.setFont (Theme::display (circle.getHeight() * 0.2f));
+        g.drawText ("REC", circle, juce::Justification::centred);
+    }
+}
+
+// ======================================================================= track lane
+
+TrackLane::TrackLane (AudioEngine& e, int t)
+    : engine (e), track (t), meter ([&e, t] { return e.getState() == AudioEngine::State::Playing ? e.getTrackOutPeak (t) : e.getInputPeak (t); })
+{
+    addAndMakeVisible (meter);
+    startTimerHz (30);
+}
+
+void TrackLane::resized() { meter.setBounds (getLocalBounds().removeFromRight (14).reduced (0, 8)); }
+
+void TrackLane::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat();
+    r.removeFromRight (22);
+    const auto& s = engine.getSession();
+    const auto colour = track == 0 ? Theme::violet : Theme::gold;
+
+    g.setColour (Theme::bg1);
+    g.fillRoundedRectangle (r, 10.0f);
+    g.setColour (Theme::line);
+    g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
+
+    auto head = r.removeFromLeft (170).reduced (14, 10);
+    g.setColour (colour);
+    g.fillRoundedRectangle (head.removeFromLeft (4), 2);
+    head.removeFromLeft (10);
+    if (track < (int) s.tracks.size())
+    {
+        g.setColour (Theme::text);
+        g.setFont (Theme::font (16.0f, true));
+        g.drawText (juce::String (s.tracks[(size_t) track].name), head.removeFromTop (24), juce::Justification::centredLeft);
+        g.setColour (Theme::textDim);
+        g.setFont (Theme::font (12.5f));
+        g.drawFittedText (toString (s.tracks[(size_t) track].source), head.removeFromTop (34).toNearestInt(), juce::Justification::topLeft, 2);
+        g.drawText ("Input " + juce::String (s.tracks[(size_t) track].inputChannel + 1), head.removeFromTop (18), juce::Justification::centredLeft);
+    }
+
+    auto wave = r.reduced (8, 10);
+    const auto st = engine.getState();
+    const auto* loaded = engine.getLoadedTrack (track);
+    if (st != AudioEngine::State::Recording && st != AudioEngine::State::CountIn && loaded != nullptr)
+    {
+        const double len = loaded->getNumSamples() / engine.getSampleRate();
+        drawWaveform (g, wave, *loaded, colour, st == AudioEngine::State::Playing && len > 0 ? engine.getPositionSec() / len : -1.0);
+    }
+    else
+    {
+        // live scrolling input
+        engine.getInputHistory (track, hist);
+        const float mid = wave.getCentreY(), half = wave.getHeight() * 0.5f;
+        const float dx = wave.getWidth() / (float) hist.size();
+        juce::Path p;
+        p.startNewSubPath (wave.getX(), mid);
+        for (size_t i = 0; i < hist.size(); ++i) p.lineTo (wave.getX() + (float) i * dx, mid - std::sqrt (juce::jmin (1.0f, hist[i])) * half);
+        for (size_t i = hist.size(); i-- > 0;) p.lineTo (wave.getX() + (float) i * dx, mid + std::sqrt (juce::jmin (1.0f, hist[i])) * half);
+        p.closeSubPath();
+        const auto c = st == AudioEngine::State::Recording ? Theme::red : colour;
+        juce::ColourGradient grad (c.withAlpha (0.9f), wave.getRight(), mid, c.withAlpha (0.1f), wave.getX(), mid, false);
+        g.setGradientFill (grad);
+        g.fillPath (p);
+        g.setColour (Theme::line);
+        g.drawHorizontalLine ((int) mid, wave.getX(), wave.getRight());
+    }
+}
+
+// ======================================================================= record page
+
+RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
+{
+    songLabel.setFont (Theme::font (12.0f, true));
+    songLabel.setColour (juce::Label::textColourId, Theme::textDim);
+    songName.setText (engine.getSongName(), false);
+    songName.setFont (Theme::font (18.0f, true));
+    songName.onReturnKey = [this] { engine.setSongName (songName.getText()); takeList.updateContent(); rebuildLanes(); };
+    songName.onFocusLost = songName.onReturnKey;
+
+    bpm.onChange = [this] (double) { pushTempo(); };
+    clickToggle.onClick = [this] { engine.setClick (clickToggle.getToggleState()); pushTempo(); };
+    countInToggle.setToggleState (engine.isCountInOn(), juce::dontSendNotification);
+    countInToggle.onClick = [this] { engine.setCountIn (countInToggle.getToggleState()); };
+    monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
+    monitorToggle.onClick = [this] { engine.setMonitoring (monitorToggle.getToggleState()); };
+    monitorFxToggle.setToggleState (engine.isMonitorFx(), juce::dontSendNotification);
+    monitorFxToggle.onClick = [this] { engine.setMonitorFx (monitorFxToggle.getToggleState()); };
+
+    recButton.onClick = [this]
+    {
+        const auto st = engine.getState();
+        if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn) engine.stop();
+        else
+        {
+            engine.setSongName (songName.getText());
+            if (! engine.startRecording())
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Can't record",
+                                                        "Could not create the take folder in Documents/SpasiX Studio.");
+        }
+    };
+    playButton.onClick = [this] { engine.startPlayback(); };
+    stopButton.onClick = [this] { engine.stop(); };
+    playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
+
+    timeLabel.setFont (Theme::display (40.0f));
+    timeLabel.setJustificationType (juce::Justification::centred);
+    timeLabel.setColour (juce::Label::textColourId, Theme::text);
+    stateLabel.setFont (Theme::font (14.0f, true));
+    stateLabel.setJustificationType (juce::Justification::centred);
+
+    takeList.setModel (this);
+    takeList.setRowHeight (54);
+    takeList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+
+    for (auto* c : std::initializer_list<juce::Component*> { &songLabel, &songName, &bpm, &clickToggle, &countInToggle, &monitorToggle,
+                                                             &monitorFxToggle, &recButton, &playButton, &stopButton, &timeLabel, &stateLabel, &takeList })
+        addAndMakeVisible (c);
+
+    engine.addChangeListener (this);
+    rebuildLanes();
+    startTimerHz (20);
+}
+
+RecordPage::~RecordPage() { engine.removeChangeListener (this); }
+
+void RecordPage::pushTempo()
+{
+    auto s = engine.getSession();
+    // with the click off you play in free time: no grid, no count-in, no timing judgement
+    s.bpm = clickToggle.getToggleState() ? bpm.slider.getValue() : 0.0;
+    engine.setSession (s);
+}
+
+void RecordPage::rebuildLanes()
+{
+    lanes.clear();
+    for (int t = 0; t < (int) engine.getSession().tracks.size() && t < AudioEngine::maxTracks; ++t)
+        addAndMakeVisible (lanes.add (new TrackLane (engine, t)));
+    resized();
+}
+
+void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    if (lanes.size() != (int) engine.getSession().tracks.size()) rebuildLanes();
+    takeList.updateContent();
+    takeList.selectRow (engine.getSelectedTake(), true, true);
+    takeList.repaint();
+}
+
+void RecordPage::timerCallback()
+{
+    const auto st = engine.getState();
+    timeLabel.setText (formatTime (engine.getPositionSec()), juce::dontSendNotification);
+    juce::String s;
+    juce::Colour c = Theme::textDim;
+    switch (st)
+    {
+        case AudioEngine::State::Stopped:    s = engine.getSelectedTake() >= 0 ? "TAKE " + juce::String (engine.getTakes()[engine.getSelectedTake()].number) + " LOADED" : "READY"; break;
+        case AudioEngine::State::CountIn:    s = "COUNT-IN"; c = Theme::amber; break;
+        case AudioEngine::State::Recording:  s = "RECORDING"; c = Theme::red; break;
+        case AudioEngine::State::Playing:    s = "PLAYING"; c = Theme::green; break;
+        case AudioEngine::State::SoundCheck: s = "SOUND CHECK"; c = Theme::cyan; break;
+    }
+    stateLabel.setText (s, juce::dontSendNotification);
+    stateLabel.setColour (juce::Label::textColourId, c);
+}
+
+int RecordPage::getNumRows() { return engine.getTakes().size(); }
+
+void RecordPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
+{
+    if (row < 0 || row >= engine.getTakes().size()) return;
+    const auto& t = engine.getTakes().getReference (row);
+    auto r = juce::Rectangle<float> (0, 0, (float) w, (float) h).reduced (4, 3);
+    g.setColour (selected ? Theme::violet.withAlpha (0.28f) : Theme::bg1);
+    g.fillRoundedRectangle (r, 8.0f);
+    if (selected) { g.setColour (Theme::violet); g.drawRoundedRectangle (r, 8.0f, 1.2f); }
+
+    auto inner = r.reduced (12, 6);
+    // best score among analysed tracks
+    int score = -1;
+    for (auto& rep : t.reports) if (rep.has_value()) score = score < 0 ? rep->score : juce::jmin (score, rep->score);
+    if (score >= 0)
+    {
+        auto b = inner.removeFromRight (46).withSizeKeepingCentre (46, 26);
+        const auto c = score >= 80 ? Theme::green : (score >= 55 ? Theme::amber : Theme::red);
+        g.setColour (c.withAlpha (0.2f)); g.fillRoundedRectangle (b, 13.0f);
+        g.setColour (c); g.setFont (Theme::font (13.0f, true));
+        g.drawText (juce::String (score), b, juce::Justification::centred);
+    }
+    g.setColour (Theme::text);
+    g.setFont (Theme::font (15.0f, true));
+    g.drawText ("Take " + juce::String (t.number), inner.removeFromTop (22), juce::Justification::centredLeft);
+    g.setColour (Theme::textDim);
+    g.setFont (Theme::font (12.5f));
+    g.drawText (formatTime (t.lengthSec) + "   " + t.recorded.toString (true, true, false), inner, juce::Justification::centredLeft);
+}
+
+void RecordPage::listBoxItemClicked (int row, const juce::MouseEvent&)
+{
+    if (engine.getState() == AudioEngine::State::Stopped) engine.selectTake (row);
+}
+
+void RecordPage::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
+{
+    if (engine.selectTake (row)) engine.startPlayback();
+}
+
+void RecordPage::paint (juce::Graphics& g)
+{
+    Theme::drawPanel (g, controlPanel.toFloat(), "Session", Theme::violet);
+    Theme::drawPanel (g, lanePanel.toFloat(), "Tracks", Theme::gold);
+    Theme::drawPanel (g, takePanel.toFloat(), "Takes", Theme::cyan);
+
+    if (engine.getTakes().isEmpty())
+    {
+        g.setColour (Theme::textDim);
+        g.setFont (Theme::font (13.5f));
+        g.drawFittedText ("No takes yet.\nPress REC - every take is saved automatically in Documents/SpasiX Studio.",
+                          takePanel.reduced (20).withTrimmedTop (40), juce::Justification::centredTop, 4);
+    }
+}
+
+void RecordPage::resized()
+{
+    auto r = getLocalBounds().reduced (16);
+    takePanel = r.removeFromRight (300).withTrimmedLeft (12);
+    auto mainArea = r;
+    controlPanel = mainArea.removeFromTop (230);
+    mainArea.removeFromTop (12);
+    lanePanel = mainArea;
+
+    {
+        auto c = controlPanel.reduced (20, 14);
+        c.removeFromTop (30);
+        auto left = c.removeFromLeft (300);
+        songLabel.setBounds (left.removeFromTop (18));
+        songName.setBounds (left.removeFromTop (36));
+        left.removeFromTop (10);
+        auto toggles = left;
+        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle })
+            t->setBounds (toggles.removeFromTop (28));
+        bpm.setBounds (c.removeFromLeft (120).withSizeKeepingCentre (110, 120));
+
+        auto transport = c;
+        auto recArea = transport.removeFromLeft (170);
+        recButton.setBounds (recArea.withSizeKeepingCentre (160, 160));
+        auto right = transport.reduced (10, 10);
+        timeLabel.setBounds (right.removeFromTop (60));
+        stateLabel.setBounds (right.removeFromTop (24));
+        right.removeFromTop (10);
+        auto btns = right.removeFromTop (40).withSizeKeepingCentre (240, 40);
+        playButton.setBounds (btns.removeFromLeft (115));
+        btns.removeFromLeft (10);
+        stopButton.setBounds (btns);
+    }
+    {
+        auto l = lanePanel.reduced (20, 14);
+        l.removeFromTop (30);
+        const int h = lanes.isEmpty() ? 0 : juce::jmin (200, (l.getHeight() - 10 * (lanes.size() - 1)) / lanes.size());
+        for (auto* lane : lanes) { lane->setBounds (l.removeFromTop (h)); l.removeFromTop (10); }
+    }
+    takeList.setBounds (takePanel.reduced (12, 14).withTrimmedTop (34));
+}

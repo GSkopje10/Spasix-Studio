@@ -1,0 +1,251 @@
+#pragma once
+
+#include "AudioEngine.h"
+#include "StudioTheme.h"
+
+// ======================================================================= Setup
+
+class ModeCard : public juce::Component, private juce::Timer
+{
+public:
+    ModeCard (spasix::RecordingMode m);
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override       { if (onClick) onClick(); }
+    void mouseEnter (const juce::MouseEvent&) override    { hover = true; }
+    void mouseExit (const juce::MouseEvent&) override     { hover = false; }
+    void setSelected (bool s)                             { selected = s; }
+
+    std::function<void()> onClick;
+    spasix::RecordingMode mode;
+
+private:
+    void timerCallback() override;
+    bool selected = false, hover = false;
+    float glow = 0, phase = 0;
+};
+
+class SetupPage : public juce::Component, private juce::ChangeListener
+{
+public:
+    explicit SetupPage (AudioEngine&);
+    ~SetupPage() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void selectMode (spasix::RecordingMode m);
+    void rebuildRows();
+    void applyRouting();
+    void showSoundCheckResults();
+    juce::String tipsFor (spasix::RecordingMode m) const;
+
+    struct Row
+    {
+        juce::Label name;
+        juce::ComboBox input, source;
+        std::unique_ptr<LevelMeter> meter;
+    };
+
+    AudioEngine& engine;
+    juce::OwnedArray<ModeCard> cards;
+    juce::TextButton autoButton { "Auto Setup - find my interface" }, advancedButton { "Advanced audio settings" };
+    juce::Label deviceStatus;
+    juce::OwnedArray<Row> rows;
+    juce::ToggleButton bleedToggle { "Guitar bleed cancelling (uses the guitar line to clean the vocal mic)" };
+    juce::TextButton soundCheckButton { "Sound Check (6 s)" };
+    juce::TextEditor checkResults, tips;
+    juce::Rectangle<int> devicePanel, routingPanel, tipsPanel;
+};
+
+// ======================================================================= Record
+
+class RecordButton : public juce::Button, private juce::Timer
+{
+public:
+    explicit RecordButton (AudioEngine& e);
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+
+private:
+    void timerCallback() override { phase += 0.05f; repaint(); }
+    AudioEngine& engine;
+    float phase = 0;
+};
+
+class TrackLane : public juce::Component, private juce::Timer
+{
+public:
+    TrackLane (AudioEngine& e, int track);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void timerCallback() override { repaint(); }
+    AudioEngine& engine;
+    int track;
+    LevelMeter meter;
+    std::vector<float> hist;
+};
+
+class RecordPage : public juce::Component, private juce::ChangeListener, private juce::ListBoxModel, private juce::Timer
+{
+public:
+    explicit RecordPage (AudioEngine&);
+    ~RecordPage() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+    int  getNumRows() override;
+    void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override;
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
+    void rebuildLanes();
+    void pushTempo();
+
+    AudioEngine& engine;
+    juce::Label songLabel { {}, "SONG" };
+    juce::TextEditor songName;
+    Knob bpm { "Tempo", 40, 220, 90, " bpm", 1 };
+    juce::ToggleButton clickToggle { "Click" }, countInToggle { "1-bar count-in" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Monitor with effects" };
+    RecordButton recButton;
+    juce::TextButton playButton { "Play" }, stopButton { "Stop" };
+    juce::Label timeLabel, stateLabel;
+    juce::OwnedArray<TrackLane> lanes;
+    juce::ListBox takeList;
+    juce::Rectangle<int> controlPanel, lanePanel, takePanel, transportArea;
+};
+
+// ======================================================================= AI Coach
+
+class TrackReportView : public juce::Component
+{
+public:
+    TrackReportView (AudioEngine& e, int take, int track);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void setScoreAnimation (float a) { scoreAnim = a; repaint(); }
+
+private:
+    AudioEngine& engine;
+    int take, track;
+    juce::TextButton applyButton { "Apply AI Chain" };
+    juce::TextEditor issuesText;
+    juce::String appliedText;
+    juce::AudioBuffer<float> wave;
+    float scoreAnim = 1.0f;
+};
+
+class CoachPage : public juce::Component, private juce::ChangeListener, private juce::Timer
+{
+public:
+    explicit CoachPage (AudioEngine&);
+    ~CoachPage() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+    void analyse();
+    void rebuildViews();
+
+    AudioEngine& engine;
+    juce::TextButton analyseButton { "Analyse selected take" };
+    juce::Label takeLabel, hint;
+    juce::OwnedArray<TrackReportView> views;
+    bool busy = false;
+    float scan = 0, anim = 1;
+    int shownTake = -2;
+};
+
+// ======================================================================= Mix
+
+class StripPanel : public juce::Component, private juce::Timer
+{
+public:
+    StripPanel (AudioEngine& e, int track);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refreshFromEngine();
+
+private:
+    void timerCallback() override { repaint (meterArea); }
+    void push();
+
+    AudioEngine& engine;
+    int track;
+    juce::ComboBox preset, amp, reverbStyle, delayTime;
+    juce::ToggleButton gateToggle { "Gate" }, deEssToggle { "De-ess" }, compToggle { "Comp" };
+    juce::TextButton aiButton { "AI Chain" };
+    Knob input { "Input", -12, 24, 0, " dB", 0.5 }, lowCut { "Low Cut", 20, 300, 80, " Hz", 1 },
+         low { "Low", -6, 6, 0, " dB" }, mud { "Mud", -8, 4, 0, " dB" }, presence { "Presence", -6, 8, 0, " dB" },
+         air { "Air", -6, 10, 0, " dB" }, comp { "Compress", 0, 100, 50, " %", 1 }, deEss { "De-ess", 0, 12, 6, " dB", 0.5 },
+         warmth { "Warmth", 0, 100, 0, " %", 1 }, drive { "Drive", 0, 100, 40, " %", 1 }, body { "Body", 0, 100, 0, " %", 1 },
+         delay { "Delay", 0, 50, 0, " %", 1 }, reverb { "Reverb", 0, 60, 0, " %", 1 }, pan { "Pan", -100, 100, 0, "", 1 },
+         volume { "Volume", -24, 6, 0, " dB", 0.5 };
+    LevelMeter outMeter;
+    juce::Rectangle<int> meterArea;
+    bool loading = false;
+};
+
+class MixPage : public juce::Component, private juce::ChangeListener
+{
+public:
+    explicit MixPage (AudioEngine&);
+    ~MixPage() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void visibilityChanged() override { for (auto* s : strips) s->refreshFromEngine(); }
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void rebuild();
+
+    AudioEngine& engine;
+    juce::OwnedArray<StripPanel> strips;
+    int builtFor = -1;
+};
+
+// ======================================================================= Master
+
+class LoudnessView : public juce::Component, private juce::Timer
+{
+public:
+    explicit LoudnessView (AudioEngine& e) : engine (e) { startTimerHz (30); }
+    void paint (juce::Graphics&) override;
+    void setTarget (float t) { target = t; }
+
+private:
+    void timerCallback() override;
+    AudioEngine& engine;
+    float target = -14.0f, shown = -70.0f;
+    std::vector<float> trail;
+};
+
+class MasterPage : public juce::Component
+{
+public:
+    explicit MasterPage (AudioEngine&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void push();
+    void exportMaster();
+
+    AudioEngine& engine;
+    juce::ComboBox target;
+    Knob glue { "Glue", 0, 100, 50, " %", 1 }, warmth { "Tape Warmth", 0, 100, 20, " %", 1 }, bright { "Brightness", -100, 100, 0, "", 1 },
+         lowEnd { "Low End", -100, 100, 0, "", 1 }, width { "Width", 0, 200, 110, " %", 1 };
+    juce::ToggleButton preview { "Preview master on playback" };
+    juce::TextButton exportButton { "Master & Export  (WAV + FLAC)" }, openFolder { "Open export folder" };
+    LoudnessView meter;
+    double progress = 0;
+    juce::ProgressBar progressBar { progress };
+    juce::Label result;
+    juce::Rectangle<int> left, right;
+    bool busy = false;
+};

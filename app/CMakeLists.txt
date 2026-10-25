@@ -1,0 +1,58 @@
+include (FetchContent)
+
+# JUCE 8 (AGPLv3 / commercial dual licence - see docs/BUILDING.md)
+FetchContent_Declare (JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.9
+    GIT_SHALLOW    ON)
+FetchContent_MakeAvailable (JUCE)
+
+juce_add_gui_app (SpasiXStudio
+    PRODUCT_NAME "SpasiX Studio"
+    COMPANY_NAME "SpasiX"
+    BUNDLE_ID    com.spasix.studio
+    VERSION      ${PROJECT_VERSION}
+    NEEDS_CURL   FALSE
+    NEEDS_WEB_BROWSER FALSE
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "SpasiX Studio records your voice and instruments.")
+
+juce_generate_juce_header (SpasiXStudio)
+
+target_sources (SpasiXStudio PRIVATE
+    Source/Main.cpp
+    Source/AudioEngine.cpp
+    Source/StudioTheme.cpp
+    Source/MainComponent.cpp
+    Source/SetupPage.cpp
+    Source/RecordPage.cpp
+    Source/CoachPage.cpp
+    Source/MixPage.cpp
+    Source/MasterPage.cpp)
+
+target_compile_definitions (SpasiXStudio PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:SpasiXStudio,JUCE_PRODUCT_NAME>"
+    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:SpasiXStudio,JUCE_VERSION>"
+    JUCE_WASAPI=1
+    JUCE_DIRECTSOUND=1)
+
+if (WIN32 AND SPASIX_ENABLE_ASIO)
+    if (NOT EXISTS "${SPASIX_ASIO_SDK_DIR}/common/iasiodrv.h")
+        message (FATAL_ERROR "SPASIX_ENABLE_ASIO is ON but SPASIX_ASIO_SDK_DIR does not point at the ASIO SDK (expected common/iasiodrv.h)")
+    endif()
+    target_compile_definitions (SpasiXStudio PRIVATE JUCE_ASIO=1)
+    target_include_directories (SpasiXStudio PRIVATE "${SPASIX_ASIO_SDK_DIR}/common")
+endif()
+
+target_link_libraries (SpasiXStudio
+    PRIVATE
+        spasix_core
+        juce::juce_audio_utils
+        juce::juce_audio_devices
+        juce::juce_audio_formats
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)

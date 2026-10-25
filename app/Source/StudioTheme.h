@@ -1,0 +1,99 @@
+#pragma once
+
+#include <JuceHeader.h>
+
+#include <functional>
+
+/** SpasiX Studio visual identity: deep midnight surfaces, gold + violet accents, glowing controls. */
+namespace Theme
+{
+    const juce::Colour bg0       { 0xff07060b };
+    const juce::Colour bg1       { 0xff0e0c16 };
+    const juce::Colour panel     { 0xff151220 };
+    const juce::Colour panelHi   { 0xff1e1a2e };
+    const juce::Colour line      { 0xff2b2541 };
+    const juce::Colour text      { 0xffefeafd };
+    const juce::Colour textDim   { 0xff9a93b6 };
+    const juce::Colour gold      { 0xfff2c46d };
+    const juce::Colour goldDeep  { 0xffc8913a };
+    const juce::Colour violet    { 0xff8b5cf6 };
+    const juce::Colour magenta   { 0xffec4899 };
+    const juce::Colour cyan      { 0xff22d3ee };
+    const juce::Colour green     { 0xff34d399 };
+    const juce::Colour amber     { 0xfffbbf24 };
+    const juce::Colour red       { 0xffff3b5c };
+
+    juce::Font font (float size, bool bold = false);
+    juce::Font display (float size);   // headings
+
+    /** Rounded glass panel with soft border and optional title. */
+    void drawPanel (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title = {}, juce::Colour accent = violet);
+    void drawGlow (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c, float radius, float alpha);
+    juce::Colour severityColour (int severity);   // spasix::Severity as int
+}
+
+class StudioLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    StudioLookAndFeel();
+
+    void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end, juce::Slider&) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
+    void drawButtonText (juce::Graphics&, juce::TextButton&, bool over, bool down) override;
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool over, bool down) override;
+    void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override        { return Theme::font (14.0f); }
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return Theme::font (14.0f, true); }
+    juce::Font getLabelFont (juce::Label&) override              { return Theme::font (14.0f); }
+    juce::Font getPopupMenuFont() override                       { return Theme::font (14.0f); }
+    void drawPopupMenuBackground (juce::Graphics&, int w, int h) override;
+    juce::Label* createSliderTextBox (juce::Slider&) override;
+};
+
+/** Animated vertical or horizontal level meter fed by a getter (linear peak). */
+class LevelMeter : public juce::Component, private juce::Timer
+{
+public:
+    explicit LevelMeter (std::function<float()> source, bool vertical = true);
+    void paint (juce::Graphics&) override;
+
+private:
+    void timerCallback() override;
+    std::function<float()> source;
+    bool vertical;
+    float level = 0, hold = 0;
+    int holdFrames = 0;
+};
+
+/** Rotary knob with a caption underneath and a value read-out. */
+class Knob : public juce::Component
+{
+public:
+    Knob (const juce::String& caption, double min, double max, double def, const juce::String& suffix = {}, double step = 0.1);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+
+    juce::Slider slider;
+    std::function<void (double)> onChange;
+    void setValueSilently (double v) { slider.setValue (v, juce::dontSendNotification); }
+
+private:
+    juce::String caption;
+};
+
+/** Pill-shaped status badge. */
+class Badge : public juce::Component
+{
+public:
+    void set (const juce::String& t, juce::Colour c) { text = t; colour = c; repaint(); }
+    void paint (juce::Graphics&) override;
+private:
+    juce::String text;
+    juce::Colour colour { Theme::violet };
+};
+
+/** Draws a min/max waveform of a mono buffer, with optional highlighted ranges. */
+void drawWaveform (juce::Graphics& g, juce::Rectangle<float> area, const juce::AudioBuffer<float>& buffer,
+                   juce::Colour colour, double playheadFraction = -1.0);

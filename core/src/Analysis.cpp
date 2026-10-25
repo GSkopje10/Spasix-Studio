@@ -326,7 +326,13 @@ TakeReport analyzeTake (const float* x, int n, double fs, SourceType source, con
     }
 
     // ---------------- noise floor / room
-    if (r.durationSec > 3.0)
+    // Noise can only be judged where the performance pauses. A continuously strummed guitar has
+    // no gaps, so its quietest frames are music, not room noise.
+    int gapFrames = 0;
+    for (float l : lv) if (l < activeMedian - 20.0f) ++gapFrames;
+    const bool hasGaps = ! lv.empty() && gapFrames >= (int) (0.05 * (double) lv.size());
+
+    if (r.durationSec > 3.0 && hasGaps)
     {
         const float snr = activeMedian - r.noiseFloorDb;
         if (r.noiseFloorDb > -50.0f || (snr < 25.0f && ! active.empty()))
@@ -563,12 +569,13 @@ TakeReport analyzeTake (const float* x, int n, double fs, SourceType source, con
             r.tone = { dev[0], dev[1], dev[2], dev[3], dev[4], dev[5] };
 
             if (dev[0] > 5.0f)  add (IssueType::Boomy, Severity::Minor, 0, 0, true, "Boomy low end", fmt ("Too much energy below 120 Hz (+%.0f dB).", dev[0]),
-                                     "AI chain raises the low-cut. Singing very close boosts bass (proximity effect) - back off a little if it's too much.");
+                                     vocalish ? "AI chain raises the low-cut. Singing very close boosts bass (proximity effect) - back off a little if it's too much."
+                                              : "AI chain raises the low-cut to keep the low end clean for bass and drums.");
             if (dev[1] > 4.0f)  add (IssueType::Muddy, Severity::Minor, 0, 0, true, "Muddy low-mids", fmt ("Build-up between 120-500 Hz (+%.0f dB).", dev[1]), "AI chain cuts the mud band.");
             if (dev[2] > 4.0f)  add (IssueType::Boxy, Severity::Minor, 0, 0, true, "Boxy / nasal", fmt ("Build-up between 0.5-1.5 kHz (+%.0f dB).", dev[2]), "AI chain moves the mid cut up to the boxy region. Small untreated rooms cause this - hang a duvet behind the mic.");
             if (dev[3] > 5.0f)  add (IssueType::Harsh, Severity::Minor, 0, 0, true, "Harsh upper mids", fmt ("Too much 1.5-5 kHz (+%.0f dB).", dev[3]), "AI chain softens the presence band.");
             if (dev[3] < -5.0f) add (IssueType::Thin, Severity::Minor, 0, 0, true, "Lacks clarity", fmt ("Not enough 1.5-5 kHz (%.0f dB).", dev[3]), "AI chain lifts presence so the words cut through.");
-            if (dev[5] < -6.0f) add (IssueType::Dull, Severity::Info, 0, 0, true, "Dark top end", fmt ("Little air above 10 kHz (%.0f dB) - typical for dynamic mics like the SM7B.", dev[5]), "AI chain adds an air shelf.");
+            if (dev[5] < -6.0f) add (IssueType::Dull, Severity::Info, 0, 0, true, "Dark top end", fmt (vocalish ? "Little air above 10 kHz (%.0f dB) - typical for dynamic mics like the SM7B." : "Little air above 10 kHz (%.0f dB).", dev[5]), "AI chain adds an air shelf.");
         }
     }
 
