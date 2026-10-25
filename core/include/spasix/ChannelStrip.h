@@ -2,6 +2,7 @@
 
 #include "Dynamics.h"
 #include "Effects.h"
+#include "Modules.h"
 #include "Session.h"
 
 #include <string>
@@ -47,6 +48,14 @@ struct ChannelSettings
     float       reverbSend = 0.0f;  // 0..1
     ReverbParams reverb;
 
+    float exciter = 0.0f;   // 0..1 rebuilds "air" on dull / band-limited recordings
+    float doubler = 0.0f;   // 0..1 stereo double for width
+
+    /** Optional insert rack (e.g. an imported Cubase vocal chain). When not empty it replaces the
+        built-in EQ / de-esser / compressor / warmth stages. */
+    std::vector<ModuleSettings> inserts;
+    std::string chainName;
+
     float pan = 0.0f;       // -1..1
     float faderDb = 0.0f;
     bool  mute = false;
@@ -80,6 +89,12 @@ public:
     /** Processes `in` (mono, untouched) and ADDS the stereo result into outL/outR. */
     void process (const float* in, float* outL, float* outR, int n) noexcept;
 
+    /** Tempo for synced delays in inserts. */
+    void setBpm (double b) { bpm = b; }
+
+    /** Bypass every effect (dry A/B listening): only gain, pan and fader stay. */
+    void setBypassed (bool b) { bypassed = b; }
+
     float getPeak() const noexcept               { return peak; }
     float getGainReductionDb() const noexcept    { return grDb; }
     float getDeEssReductionDb() const noexcept   { return deEsser.getReductionDb(); }
@@ -89,7 +104,11 @@ private:
 
     ChannelSettings settings;
     double fs = 48000.0;
-    std::vector<float> dry, wetL, wetR, send;
+    std::vector<float> dry, wetL, wetR, send, stL, stR;
+    FxChain chain, extras;   // inserts; exciter + doubler
+    int maxBlock = 512;
+    double bpm = 0.0;
+    bool bypassed = false;
 
     Biquad hpf1, hpf2, low, mud, presence, air;
     NoiseGate gate;

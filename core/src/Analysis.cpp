@@ -545,6 +545,37 @@ TakeReport analyzeTake (const float* x, int n, double fs, SourceType source, con
                      "Punch in these bars, or let SpasiX follow your feel instead of the click when building the arrangement.");
     }
 
+    // ---------------- bandwidth: phone / Bluetooth-headset quality detection
+    if (! active.empty())
+    {
+        const double edges[] = { 300, 3000, 5000, 7000, 9500, 12500, 16000 };
+        double e[6] = {};
+        for (int b = 0; b < 6; ++b)
+        {
+            if (edges[b + 1] > fs * 0.45) break;
+            const auto y = bandFilter (x, n, fs, edges[b], edges[b + 1]);
+            for (size_t f = 0; f < activeMask.size(); ++f)
+            {
+                if (! activeMask[f]) continue;
+                const size_t s0 = f * (size_t) h25;
+                for (size_t i = s0; i < s0 + (size_t) f50 && i < y.size(); ++i) e[b] += (double) y[i] * y[i];
+            }
+        }
+        r.bandwidthHz = 3000.0f;
+        for (int b = 1; b < 6; ++b)
+            if (e[0] > 0 && powerToDb (e[b] / e[0]) > -42.0f) r.bandwidthHz = (float) edges[b + 1];
+
+        if (r.bandwidthHz <= 7000.0f)
+            add (IssueType::LowBandwidth, Severity::Major, 0, 0, true, "Phone-quality sound",
+                 fmt ("Almost nothing above %.0f kHz was recorded - typical of a Bluetooth headset mic, or Windows using the headphones in 'Hands-Free' mode.", r.bandwidthHz / 1000.0),
+                 "In Setup, record from the laptop's 'Microphone' (or the Scarlett), and listen on the headphones' 'Stereo' device, not 'Hands-Free'. "
+                 "The AI chain adds an exciter to rebuild some air, but a full-range recording sounds far better.");
+        else if (r.bandwidthHz <= 12500.0f && vocalish)
+            add (IssueType::LowBandwidth, Severity::Info, 0, 0, true, "Limited top end",
+                 fmt ("Content stops around %.1f kHz (typical for laptop mics).", r.bandwidthHz / 1000.0),
+                 "The AI chain adds an exciter for extra air and presence.");
+    }
+
     // ---------------- tonal balance
     float targets[6];
     if (toneTargets (source, targets))
@@ -744,11 +775,152 @@ ChainSuggestion suggestChain (const TakeReport& r, const ChannelSettings& base)
         note (fmt ("Gate at %.0f dB cleans the noise between phrases.", s.gate.thresholdDb));
     }
 
+    // dull / band-limited recordings: rebuild air with an exciter instead of just boosting EQ
+    if (r.bandwidthHz <= 12500.0f && hasTone)
+    {
+        s.exciter = r.bandwidthHz <= 7000.0f ? 0.8f : 0.5f;
+        note (fmt ("Exciter %.0f%% - rebuilds the air your mic didn't capture.", s.exciter * 100.0));
+    }
+
+    // a finished vocal is wide and has space; a dry mono vocal sounds like a demo
+    if (r.source == SourceType::Vocal || r.source == SourceType::OneMicCombined || r.source == SourceType::PhoneOrLaptopMic)
+    {
+        if (s.doubler < 0.25f) { s.doubler = 0.3f; note ("Subtle stereo double for width."); }
+        if (s.reverbSend < 0.16f) { s.reverbSend = 0.2f; note ("Reverb raised to 20% so the vocal sits in a space."); }
+        if (s.delaySend < 0.08f) { s.delaySend = 0.1f; note ("Tempo delay throws added for depth."); }
+    }
+
     if (r.pitchAccuracyCents > 20.0f)
         note (fmt ("Pitch is %.0f cents off on average - natural-sounding pitch correction is on the roadmap.", r.pitchAccuracyCents));
 
     if (out.changes.empty()) note ("Your take already fits this preset - no changes needed.");
     out.settings = s;
+    return out;
+}
+
+// ================================================================== chain ranking
+
+std::vector<ChainMatch> rankChains (const float* x, int n, double fs, const TakeReport& report, const std::vector<ChainCandidate>& candidates)
+{
+    std::vector<ChainMatch> out;
+    if (n < (int) fs) return out;
+
+    // the loudest ~15 s: where the voice really works
+    const int win = std::min (n, (int) (15.0 * fs));
+    int bestStart = 0;
+    {
+        double best = -1;
+        const int hop = (int) fs;
+        for (int st = 0; st + win <= n; st += hop)
+        {
+            double e = 0;
+            for (int i = st; i < st + win; i += 16) e += (double) x[i] * x[i];
+            if (e > best) { best = e; bestStart = st; }
+        }
+    }
+    const float* seg = x + bestStart;
+
+    const float activeLevel = report.loudnessLufs > -70.0f ? report.loudnessLufs : report.peakDb - 15.0f;
+    const float stageGain = std::clamp (-18.0f - activeLevel, -12.0f, 18.0f);
+    float targets[6];
+    const bool haveTargets = toneTargets (SourceType::Vocal, targets);
+
+    for (const auto& cand : candidates)
+    {
+        if (cand.isEffect) continue;
+        ChannelSettings cs = cand.settings;
+        cs.inputGainDb = stageGain;
+
+        ChannelStrip strip;
+        const int block = 1024;
+        strip.prepare (fs, block);
+        strip.setSettings (cs);
+        std::vector<float> mono ((size_t) win, 0.0f), l ((size_t) block), r ((size_t) block);
+        for (int pos = 0; pos < win; pos += block)
+        {
+            const int m = std::min (block, win - pos);
+            std::fill (l.begin(), l.end(), 0.0f); std::fill (r.begin(), r.end(), 0.0f);
+            strip.process (seg + pos, l.data(), r.data(), m);
+            for (int i = 0; i < m; ++i) mono[(size_t) (pos + i)] = 0.5f * (l[(size_t) i] + r[(size_t) i]);
+        }
+
+        // tonal balance against a finished-vocal curve
+        const int f50 = (int) (0.05 * fs), h25 = (int) (0.025 * fs);
+        const auto lv = frameLevels (mono.data(), win, f50, h25);
+        const float floorDb = percentile (lv, 0.05);
+        std::vector<bool> act (lv.size());
+        std::vector<float> activeLv;
+        for (size_t i = 0; i < lv.size(); ++i) { act[i] = lv[i] > floorDb + 12.0f && lv[i] > -60.0f; if (act[i]) activeLv.push_back (lv[i]); }
+
+        double toneErr = 0;
+        std::string worst;
+        float worstDev = 0;
+        if (haveTargets)
+        {
+            const double edges[7] = { 40, 120, 500, 1500, 5000, 10000, std::min (16000.0, fs * 0.45) };
+            const char* names[6] = { "boomy", "muddy", "boxy", "harsh", "sibilant", "airy" };
+            double e[6] = {}, total = 0;
+            for (int b = 0; b < 6; ++b)
+            {
+                const auto y = bandFilter (mono.data(), win, fs, edges[b], edges[b + 1]);
+                for (size_t f = 0; f < act.size(); ++f)
+                {
+                    if (! act[f]) continue;
+                    const size_t s0 = f * (size_t) h25;
+                    for (size_t i = s0; i < s0 + (size_t) f50 && i < y.size(); ++i) e[b] += (double) y[i] * y[i];
+                }
+                total += e[b];
+            }
+            if (total > 0)
+                for (int b = 0; b < 6; ++b)
+                {
+                    const float dev = powerToDb (e[b] / total) - powerToDb (targets[b]);
+                    // a clean low end and extra air are fine; too much boom or too little air is not
+                    float err = std::abs (dev);
+                    if (b == 0 && dev < 0) err = 0.0f;
+                    if (b == 5 && dev > 0) err *= 0.5f;
+                    const double w = (b == 1 || b == 3) ? 1.3 : 1.0;   // mud and presence matter most for vocals
+                    toneErr += w * std::min (10.0f, err);
+                    if (b == 0 && dev < 0) continue;
+                    if (std::abs (dev) > std::abs (worstDev)) { worstDev = dev; { const char* low[6] = { "thin", "thin", "hollow", "lacking presence", "dull", "dull" }; worst = dev > 0 ? names[b] : low[b]; } }
+                }
+        }
+
+        // controlled, but alive: 6-10 dB of short-term movement
+        const float dyn = activeLv.size() > 4 ? percentile (activeLv, 0.95) - percentile (activeLv, 0.10) : 8.0f;
+        const float dynPenalty = dyn > 12.0f ? (dyn - 12.0f) * 2.0f : (dyn < 4.0f ? (4.0f - dyn) * 3.0f : 0.0f);
+
+        // harsh "s" frames
+        float sibPenalty = 0;
+        {
+            const int f10 = (int) (0.01 * fs);
+            const auto sib = bandFilter (mono.data(), win, fs, 5000, 10000);
+            const auto sLv = frameLevels (sib.data(), win, f10, f10);
+            const auto fLv = frameLevels (mono.data(), win, f10, f10);
+            int harsh = 0, cnt = 0;
+            for (size_t i = 0; i < sLv.size() && i < fLv.size(); ++i)
+            {
+                if (fLv[i] < floorDb + 15.0f) continue;
+                ++cnt;
+                if (sLv[i] - fLv[i] > -3.0f) ++harsh;
+            }
+            sibPenalty = cnt > 0 ? std::min (20.0f, 400.0f * (float) harsh / (float) cnt) : 0.0f;
+        }
+
+        ChainMatch m;
+        m.name = cand.name;
+        m.settings = cand.settings;
+        m.score = std::clamp ((int) std::lround (100.0 - toneErr * 2.2 - dynPenalty - sibPenalty), 0, 100);
+        m.why = "Balanced on your voice";
+        if (! worst.empty() && std::abs (worstDev) >= 3.0f)
+        {
+            char buf[128];
+            std::snprintf (buf, sizeof (buf), "Slightly %s on your voice (%+.0f dB)", worst.c_str(), (double) worstDev);
+            m.why = buf;
+        }
+        out.push_back (std::move (m));
+    }
+    std::sort (out.begin(), out.end(), [] (const ChainMatch& a, const ChainMatch& b) { return a.score > b.score; });
     return out;
 }
 

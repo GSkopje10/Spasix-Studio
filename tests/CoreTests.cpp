@@ -5,6 +5,10 @@
 #include "spasix/ChannelStrip.h"
 #include "spasix/Loudness.h"
 #include "spasix/Mastering.h"
+#include "spasix/Arranger.h"
+#include "spasix/Music.h"
+#include "spasix/PresetImport.h"
+#include <cstring>
 
 #include <cmath>
 #include <cstdio>
@@ -291,6 +295,161 @@ int main()
         for (int m = 0; m <= (int) RecordingMode::GuitarOnly; ++m)
             CHECK (! SessionSetup::defaultsFor ((RecordingMode) m).tracks.empty());
         CHECK (presetForStyle (SourceType::Vocal, SoundStyle::Rock)->name == "Rock Grit");
+    });
+
+    test ("every insert module processes cleanly", []
+    {
+        for (int t = 0; t <= (int) ModuleType::Filter; ++t)
+        {
+            ModuleSettings m; m.type = (ModuleType) t; m.mix = 0.5f; m.delayBeats = 0.5f;
+            m.bands[0] = { true, EqBand::LowCut, 120, 0, 0.7f };
+            FxChain chain; chain.set ({ m }, fs, 512);
+            auto in = sine (440, 1.0, 0.3f);
+            std::vector<float> l (in), r (in);
+            for (size_t p = 0; p + 512 <= l.size(); p += 512) chain.process (l.data() + p, r.data() + p, 512, 100.0);
+            bool finite = true; float pk = 0;
+            for (size_t i = 0; i < l.size(); ++i) { finite &= std::isfinite (l[i]) && std::isfinite (r[i]); pk = std::max (pk, std::abs (l[i])); }
+            CHECK (finite);
+            CHECK (pk > 0.01f && pk < 4.0f);
+        }
+        ModuleSettings eqm; eqm.type = ModuleType::EQ; eqm.bands[0] = { true, EqBand::LowCut, 1000, 0, 0.7f };
+        FxChain c; c.set ({ eqm }, fs, 512);
+        auto lo = sine (100, 0.5, 0.5f); auto lo2 = lo;
+        for (size_t p = 0; p < lo.size(); p += 512) c.process (lo.data() + p, lo2.data() + p, (int) std::min<size_t> (512, lo.size() - p), 0);
+        CHECK (rmsDb (lo, 4800) < -30.0f);
+    });
+
+    test ("Cubase track preset import", []
+    {
+        // build a StudioEQ + Compressor state block the way Cubase stores it
+        auto block = [] (std::vector<std::pair<std::string, double>> params)
+        {
+            std::string hex = "00000000";
+            char buf[3];
+            for (size_t k = 0; k < params.size(); ++k)
+            {
+                unsigned char rec[140] = {};
+                std::memcpy (rec, params[k].first.c_str(), params[k].first.size());
+                const int idx = (int) k; std::memcpy (rec + 128, &idx, 4);
+                std::memcpy (rec + 132, &params[k].second, 8);
+                for (unsigned char b : rec) { std::snprintf (buf, sizeof (buf), "%02X", b); hex += buf; }
+            }
+            return hex;
+        };
+        std::string xml = "<?xml version=\"1.0\"?><trackpreset><member name=\"InsertFolder\">"
+            "<string name=\"Plugin Name\" value=\"StudioEQ\" wide=\"true\"/><bin name=\"audioComponent\">"
+            + block ({ { "on1l", 1 }, { "freqlfl", 90 }, { "gainlfl", 0 }, { "qlfl", 1 }, { "lftype", 3 }, { "on3l", 1 }, { "freqp2l", 4000 }, { "gainp2l", 4 }, { "qp2l", 1 } })
+            + "</bin><string name=\"Plugin Name\" value=\"Compressor\" wide=\"true\"/><bin name=\"audioComponent\">"
+            + block ({ { "threshold", -22 }, { "ratio", 4 }, { "attack", 5 }, { "release", 200 }, { "makeUp", 6 } })
+            + "</bin><string name=\"Plugin Name\" value=\"SuperSecretPlugin\" wide=\"true\"/></member></trackpreset>";
+        const auto c = importCubaseTrackPreset (xml, "Test Vocal");
+        CHECK (c.error.empty());
+        CHECK (c.modules.size() == 2);
+        CHECK (c.skipped.size() == 1);
+        if (c.modules.size() == 2)
+        {
+            CHECK (c.modules[0].type == ModuleType::EQ);
+            CHECK (c.modules[0].bands[0].kind == EqBand::LowCut);
+            CHECK_NEAR (c.modules[0].bands[0].freq, 90.0, 0.01);
+            CHECK_NEAR (c.modules[0].bands[2].gainDb, 4.0, 0.01);
+            CHECK (c.modules[1].type == ModuleType::Compressor);
+            CHECK_NEAR (c.modules[1].comp.thresholdDb, -22.0, 0.01);
+            CHECK_NEAR (c.modules[1].comp.ratio, 4.0, 0.01);
+        }
+        CHECK (! importCubaseTrackPreset ("hello", "x").error.empty());
+    });
+
+    test ("song analysis finds tempo, key and chords", []
+    {
+        // 100 bpm, C - G - Am - F, strummed triads + kick on every beat
+        const double bpm = 100, beatSec = 60.0 / bpm;
+        const int bars = 16;
+        const int n = (int) (bars * 4 * beatSec * fs);
+        std::vector<float> x ((size_t) n, 0.0f);
+        const int prog[4][3] = { { 60, 64, 67 }, { 55, 59, 62 }, { 57, 60, 64 }, { 53, 57, 60 } };
+        for (int b = 0; b < bars; ++b)
+            for (int q = 0; q < 4; ++q)
+            {
+                const size_t st = (size_t) ((b * 4 + q) * beatSec * fs);
+                for (size_t i = 0; i < (size_t) (beatSec * fs) && st + i < x.size(); ++i)
+                {
+                    const double t = (double) i / fs;
+                    float v = 0;
+                    for (int k = 0; k < 3; ++k) v += 0.1f * (float) std::sin (2 * kPi * 440.0 * std::pow (2.0, (prog[b % 4][k] - 69) / 12.0) * t);
+                    v *= (float) std::exp (-t * 3.0);
+                    v += (float) (0.5 * std::sin (2 * kPi * 60 * t) * std::exp (-t * 30.0));
+                    x[st + i] += v;
+                }
+            }
+        const float* tr[1] = { x.data() };
+        const auto s = analyseSong ({ tr[0] }, n, fs);
+        std::printf ("    %.1f bpm, %s, chords:", s.bpm, s.keyName().c_str());
+        for (size_t i = 0; i < std::min<size_t> (8, s.chords.size()); ++i) std::printf (" %s", s.chords[i].name().c_str());
+        std::printf ("\n");
+        const double ratio = s.bpm / bpm;
+        CHECK (std::abs (ratio - 1.0) < 0.03 || std::abs (ratio - 2.0) < 0.06 || std::abs (ratio - 0.5) < 0.02);
+        CHECK ((s.keyRoot == 0 && ! s.keyMinor) || (s.keyRoot == 9 && s.keyMinor));   // C major or its relative A minor
+        int correct = 0;
+        const char* expect[4] = { "C", "G", "Am", "F" };
+        for (size_t i = 0; i < s.chords.size() && i < 8; ++i) if (s.chords[i].name() == expect[i % 4]) ++correct;
+        CHECK (correct >= 6);
+    });
+
+    test ("PSOLA shifts pitch, keeps length", []
+    {
+        auto v = singNotes ({ 57 }, 1.5, 0.0, 0.3f);
+        std::vector<float> semis (200, 4.0f);
+        const auto y = shiftVoice (v.data(), (int) v.size(), fs, semis, 0.01);
+        CHECK (y.size() == v.size());
+        const auto frames = trackPitch (y.data(), (int) y.size(), fs);
+        int voiced = 0; double sum = 0;
+        for (auto& f : frames) if (f.hz > 0 && f.timeSec > 0.2 && f.timeSec < 1.2) { ++voiced; sum += f.hz; }
+        const double expect = 220.0 * std::pow (2.0, 4.0 / 12.0);
+        CHECK (voiced > 50);
+        CHECK_NEAR (sum / std::max (1, voiced), expect, 6.0);
+    });
+
+    test ("backing vocals and arrangement render", []
+    {
+        auto v = singNotes ({ 60, 62, 64, 65, 67, 65, 64, 62 }, 0.6, 0.2, 0.3f);
+        SongAnalysis s; s.bpm = 100; s.keyRoot = 0; s.keyMinor = false; s.durationSec = v.size() / fs;
+        for (int b = 0; b < 3; ++b) { Chord c; c.root = b == 1 ? 7 : 0; s.chords.push_back (c); s.barEnergy.push_back (b == 2 ? 1.0f : 0.2f); }
+        BackingVocalOptions bo; bo.loudPartsOnly = false; bo.harmonyBelow = true;
+        const auto bv = makeBackingVocals (v.data(), (int) v.size(), fs, s, bo);
+        CHECK (bv.size() == 4);
+        for (auto& st : bv)
+        {
+            bool fin = true; double e = 0;
+            for (float x : st.audio) { fin &= std::isfinite (x); e += (double) x * x; }
+            CHECK (fin);
+            CHECK (e > 1.0);
+        }
+        for (int style = 0; style <= (int) SoundStyle::LoFi; ++style)
+        {
+            ArrangeOptions ao; ao.style = (SoundStyle) style;
+            const auto stems = arrangeSong (s, fs, (int) v.size(), ao);
+            CHECK (stems.size() == 4);
+            for (auto& st : stems)
+            {
+                bool fin = true; float pk = 0;
+                for (size_t i = 0; i < st.left.size(); ++i) { fin &= std::isfinite (st.left[i]) && std::isfinite (st.right[i]); pk = std::max (pk, std::abs (st.left[i])); }
+                CHECK (fin);
+                CHECK (pk > 0.001f && pk < 2.0f);
+            }
+        }
+    });
+
+    test ("AI ranks chains for a voice", []
+    {
+        auto v = singNotes ({ 60, 62, 64, 65, 67, 65, 64, 62, 60 }, 0.6, 0.2, 0.3f);
+        const auto rep = analyzeTake (v.data(), (int) v.size(), fs, SourceType::Vocal);
+        std::vector<ChainCandidate> cands;
+        for (auto* p : presetsFor (SourceType::Vocal)) cands.push_back ({ p->name, p->settings, false });
+        cands.push_back ({ "Telephone FX", ChannelSettings(), true });
+        const auto ranked = rankChains (v.data(), (int) v.size(), fs, rep, cands);
+        CHECK (ranked.size() == presetsFor (SourceType::Vocal).size());
+        for (size_t i = 1; i < ranked.size(); ++i) CHECK (ranked[i - 1].score >= ranked[i].score);
+        if (! ranked.empty()) std::printf ("    best: %s (%d) - %s\n", ranked[0].name.c_str(), ranked[0].score, ranked[0].why.c_str());
     });
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);

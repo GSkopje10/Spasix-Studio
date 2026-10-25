@@ -12,6 +12,9 @@ void ChannelStrip::prepare (double sampleRate, int maxBlockSize)
     wetL.assign ((size_t) maxBlockSize, 0.0f);
     wetR.assign ((size_t) maxBlockSize, 0.0f);
     send.assign ((size_t) maxBlockSize, 0.0f);
+    stL.assign ((size_t) maxBlockSize, 0.0f);
+    stR.assign ((size_t) maxBlockSize, 0.0f);
+    maxBlock = maxBlockSize;
 
     gate.prepare (fs);
     ampSim.prepare (fs);
@@ -47,6 +50,20 @@ void ChannelStrip::setSettings (const ChannelSettings& s)
     saturator.setAmount (s.warmth);
     delay.setParams (s.delay);
     reverb.setParams (s.reverb);
+
+    chain.set (s.inserts, fs, maxBlock);
+    std::vector<ModuleSettings> ex;
+    if (s.exciter > 0.0f)
+    {
+        ModuleSettings m; m.type = ModuleType::Exciter; m.drive = s.exciter * 0.5f; m.freqHz = 3200.0f;
+        ex.push_back (m);
+    }
+    if (s.doubler > 0.0f)
+    {
+        ModuleSettings m; m.type = ModuleType::Doubler; m.mix = s.doubler * 0.6f;
+        ex.push_back (m);
+    }
+    extras.set (ex, fs, maxBlock);
 }
 
 void ChannelStrip::updateFilters()
@@ -66,55 +83,70 @@ void ChannelStrip::process (const float* in, float* outL, float* outR, int n) no
 
     const ChannelSettings& s = settings;
     const float inGain = dbToGain (s.inputGainDb);
+    const bool rack = ! s.inserts.empty();
     float blockPeak = 0.0f;
 
     for (int i = 0; i < n; ++i)
     {
         float x = in[i] * inGain;
-        if (s.hpfOn)  x = hpf2.process (hpf1.process (x));
-        if (s.gateOn) x = gate.processSample (x);
-        if (s.amp != AmpModel::Off) x = ampSim.processSample (x);
-        if (s.acousticBody > 0.0f)  x = acoustic.processSample (x);
-        x = air.process (presence.process (mud.process (low.process (x))));
-        if (s.deEssOn) x = deEsser.processSample (x);
-        if (s.compOn)  x = comp.processSample (x);
-        if (s.comp2On) x = comp2.processSample (x);
-        x = saturator.processSample (x);
+        if (! bypassed)
+        {
+            if (s.hpfOn)  x = hpf2.process (hpf1.process (x));
+            if (s.gateOn) x = gate.processSample (x);
+            if (s.amp != AmpModel::Off) x = ampSim.processSample (x);
+            if (s.acousticBody > 0.0f)  x = acoustic.processSample (x);
+            if (! rack)
+            {
+                x = air.process (presence.process (mud.process (low.process (x))));
+                if (s.deEssOn) x = deEsser.processSample (x);
+                if (s.compOn)  x = comp.processSample (x);
+                if (s.comp2On) x = comp2.processSample (x);
+                x = saturator.processSample (x);
+            }
+        }
         dry[(size_t) i] = x;
     }
 
     const float fader = s.mute ? 0.0f : dbToGain (s.faderDb);
     // constant-power pan law
     const float angle = (std::clamp (s.pan, -1.0f, 1.0f) + 1.0f) * 0.25f * (float) kPi;
-    const float gl = std::cos (angle) * fader * 1.41421356f;
-    const float gr = std::sin (angle) * fader * 1.41421356f;
+    const float gl = std::cos (angle) * 1.41421356f;
+    const float gr = std::sin (angle) * 1.41421356f;
+
+    // stereo stage: inserts (imported chains), exciter, doubler
+    for (int i = 0; i < n; ++i) { stL[(size_t) i] = dry[(size_t) i] * gl; stR[(size_t) i] = dry[(size_t) i] * gr; }
+    if (! bypassed)
+    {
+        if (rack) chain.process (stL.data(), stR.data(), n, bpm);
+        extras.process (stL.data(), stR.data(), n, bpm);
+    }
 
     std::fill (wetL.begin(), wetL.begin() + n, 0.0f);
     std::fill (wetR.begin(), wetR.begin() + n, 0.0f);
 
-    // sends are post-fader
-    if (s.delaySend > 0.0f)
+    // sends are post-fader, fed from the processed signal
+    if (! bypassed && s.delaySend > 0.0f)
     {
-        for (int i = 0; i < n; ++i) send[(size_t) i] = dry[(size_t) i] * s.delaySend * fader;
+        for (int i = 0; i < n; ++i) send[(size_t) i] = 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.delaySend * fader;
         delay.process (send.data(), wetL.data(), wetR.data(), n);
     }
-    if (s.reverbSend > 0.0f)
+    if (! bypassed && s.reverbSend > 0.0f)
     {
-        for (int i = 0; i < n; ++i) send[(size_t) i] = dry[(size_t) i] * s.reverbSend * fader;
+        for (int i = 0; i < n; ++i) send[(size_t) i] = 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.reverbSend * fader;
         reverb.process (send.data(), wetL.data(), wetR.data(), n);
     }
 
     for (int i = 0; i < n; ++i)
     {
-        const float l = dry[(size_t) i] * gl + wetL[(size_t) i];
-        const float r = dry[(size_t) i] * gr + wetR[(size_t) i];
+        const float l = stL[(size_t) i] * fader + wetL[(size_t) i];
+        const float r = stR[(size_t) i] * fader + wetR[(size_t) i];
         outL[i] += l;
         outR[i] += r;
         blockPeak = std::max (blockPeak, std::max (std::abs (l), std::abs (r)));
     }
 
     peak = blockPeak;
-    grDb = (s.compOn ? comp.getGainReductionDb() : 0.0f) + (s.comp2On ? comp2.getGainReductionDb() : 0.0f);
+    grDb = rack ? 0.0f : (s.compOn ? comp.getGainReductionDb() : 0.0f) + (s.comp2On ? comp2.getGainReductionDb() : 0.0f);
 }
 
 } // namespace spasix

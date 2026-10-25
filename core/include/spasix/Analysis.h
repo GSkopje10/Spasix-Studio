@@ -28,7 +28,7 @@ enum class IssueType
 {
     Clipping, TooHot, TooQuiet, NoisyRoom, Plosive, Sibilance,
     PitchFlat, PitchSharp, Rushing, Dragging,
-    Muddy, Boomy, Thin, Harsh, Dull, Boxy
+    Muddy, Boomy, Thin, Harsh, Dull, Boxy, LowBandwidth
 };
 
 enum class Severity { Info, Minor, Major, Critical };
@@ -68,6 +68,7 @@ struct TakeReport
     float  loudnessLufs = -70;
     float  noiseFloorDb = -120;
     float  dynamicRangeDb = 0;      // loud vs quiet passages (95th - 10th percentile of active frames)
+    float  bandwidthHz = 20000;     // highest frequency with real content (phone / Bluetooth mics stop near 4-8 kHz)
     float  sibilanceHz = 0;         // centre of strongest sibilance, 0 if none
     float  sibilanceAmount = 0;     // 0..1
     float  tuningOffsetCents = 0;   // singer's/instrument's overall reference vs A440
@@ -110,5 +111,25 @@ struct ChainSuggestion
 /** Builds a processing chain from the analysis: EQ from the tone profile, de-esser tuned to the
     measured sibilance, compression from the dynamics, gate from the noise floor, gain staging. */
 ChainSuggestion suggestChain (const TakeReport& report, const ChannelSettings& base);
+
+struct ChainCandidate
+{
+    std::string name;
+    ChannelSettings settings;
+    bool isEffect = false;   // creative effects (telephone, lo-fi...) are never auto-picked
+};
+
+struct ChainMatch
+{
+    std::string name;
+    int score = 0;           // 0..100
+    std::string why;
+    ChannelSettings settings;
+};
+
+/** "Which chain suits THIS voice?" - renders a section of the take through every candidate chain
+    and measures the result against a finished-vocal target (tonal balance, sibilance, dynamics).
+    Best match first. */
+std::vector<ChainMatch> rankChains (const float* x, int n, double fs, const TakeReport& report, const std::vector<ChainCandidate>& candidates);
 
 } // namespace spasix
