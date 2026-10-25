@@ -1,0 +1,56 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace spasix
+{
+
+/** What kind of sound a track carries - drives presets, analysis targets and advice. */
+enum class SourceType
+{
+    Vocal,              // dedicated vocal mic (e.g. SM7B, SM58, condenser)
+    ElectricGuitarDI,   // electric guitar straight into an instrument input
+    AcousticGuitarDI,   // acoustic guitar with a pickup into an instrument input
+    AcousticGuitarMic,  // acoustic guitar captured with a microphone
+    OneMicCombined,     // vocals + guitar captured together through one mic
+    PhoneOrLaptopMic,   // quick sketch through a built-in mic
+    Generic
+};
+
+const char* toString (SourceType t);
+bool isVocal (SourceType t);
+bool isGuitar (SourceType t);
+
+/** The three ways of working in SpasiX Studio. */
+enum class RecordingMode
+{
+    SplitRig,     // Mic for vocals + guitar on its own line input. Separate tracks, bleed cancelling.
+    OneMic,       // One studio mic captures the whole performance (vocal + guitar together).
+    QuickSketch   // Phone / laptop mic, for capturing ideas fast.
+};
+
+const char* toString (RecordingMode m);
+const char* describe (RecordingMode m);
+
+struct TrackSetup
+{
+    std::string name;
+    int         inputChannel = 0;     // physical input index on the interface (0-based)
+    SourceType  source = SourceType::Vocal;
+    bool        isBleedReference = false;   // the guitar line used to clean the vocal mic
+};
+
+struct SessionSetup
+{
+    RecordingMode mode = RecordingMode::SplitRig;
+    std::vector<TrackSetup> tracks;
+    double bpm = 0.0;           // 0 = free time (no click)
+    int    beatsPerBar = 4;
+    bool   bleedCancel = true;  // Split Rig only
+
+    /** Sensible defaults per mode, assuming a 2+ input interface such as a Scarlett 4i4. */
+    static SessionSetup defaultsFor (RecordingMode mode, SourceType guitarType = SourceType::AcousticGuitarDI);
+};
+
+} // namespace spasix
