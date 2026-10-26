@@ -1,4 +1,5 @@
 #include "Timeline.h"
+#include "MixSummary.h"
 
 namespace
 {
@@ -62,6 +63,15 @@ std::vector<Timeline::Row> Timeline::buildRows() const
         {
             r.name = juce::String (s.tracks[(size_t) t].name);
             r.sub = spasix::toString (s.tracks[(size_t) t].source);
+        }
+        if (showTake)
+        {
+            // which preset is on this track, right in the lane
+            const auto ts = engine.getTrackSettings (t);
+            const auto rack = ts.inserts.empty() ? spasix::toRack (ts).inserts : ts.inserts;
+            const bool on = std::any_of (rack.begin(), rack.end(), [] (const spasix::ModuleSettings& m) { return MixSummary::audible (m); });
+            r.fx = on ? 1 : 0;
+            r.sub = on ? (ts.chainName.empty() ? juce::String ("effects on") : juce::String (ts.chainName)) : juce::String ("dry - no effects");
         }
         r.colour = trackColour (t);
         r.track = t;
@@ -217,9 +227,9 @@ void Timeline::paint (juce::Graphics& g)
         g.drawText (r.name, text.removeFromTop (juce::jmin (20.0f, text.getHeight() * 0.55f)), juce::Justification::centredLeft);
         if (text.getHeight() > 10)
         {
-            g.setColour (Theme::textDim);
-            g.setFont (Theme::font (11.0f));
-            g.drawText (r.sub, text, juce::Justification::topLeft);
+            g.setColour (r.fx == 1 ? Theme::gold : Theme::textDim);
+            g.setFont (Theme::font (11.0f, r.fx == 1));
+            g.drawText (r.fx == 1 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f ")) + r.sub : r.sub, text, juce::Justification::topLeft, true);
         }
 
         // M / S toggles

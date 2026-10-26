@@ -99,10 +99,18 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
 
     result.setFont (Theme::font (15.0f));
     result.setJustificationType (juce::Justification::topLeft);
-    result.setText ("1. Pick where it's going (Spotify, Apple Music, YouTube...).\n"
-                    "2. Press AI master - it listens to your whole mix and sets the master for you.\n"
-                    "3. Press Play to hear it (Preview master is switched on), adjust any knob if you like.\n"
-                    "4. Master & Export: 24-bit WAV + FLAC (+ MP3, + the video if you imported one).", juce::dontSendNotification);
+    result.setText ("MASTERING = the final polish on the whole song: loudness for Spotify / YouTube, glue, tone, width.\n\n"
+                    "1.  AI MASTER listens to your whole mix and sets the mastering knobs - nothing is saved yet.\n"
+                    "     Press Play: you hear it mastered. Switch 'Hear the mastering' off and on to compare.\n"
+                    "2.  EXPORT THE FINAL SONG writes the files (24-bit WAV + FLAC, + MP3, + the video if you imported one)\n"
+                    "     with the name you typed, into the Exports folder.", juce::dontSendNotification);
+    exportName.setFont (Theme::font (15.0f, true));
+    exportName.setTextToShowWhenEmpty ("e.g. Morning Sun (final)", Theme::textDim);
+    exportName.setTooltip ("The file name of your exported song. Leave it empty for '<song> - Take N - Master'.");
+    nameLabel.setFont (Theme::font (11.0f, true));
+    nameLabel.setColour (juce::Label::textColourId, Theme::textDim);
+    addAndMakeVisible (exportName);
+    addAndMakeVisible (nameLabel);
 
     for (auto* c : std::initializer_list<juce::Component*> { &target, &preview, &exportButton, &openFolder, &aiButton, &mp3, &meter, &progressBar, &result })
         addAndMakeVisible (c);
@@ -111,6 +119,8 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     summary.setColour (juce::Label::textColourId, Theme::text);
     summary.setJustificationType (juce::Justification::topLeft);
     addAndMakeVisible (summary);
+    addAndMakeVisible (mixer);
+    mixer.onLayoutChange = [this] { resized(); repaint(); };
     progressBar.setVisible (false);
     startTimerHz (2);
     push();
@@ -153,7 +163,8 @@ void MasterPage::aiMaster()
             safe->engine.setMasterSettings (m);
             safe->syncKnobs();
             safe->preview.setToggleState (true, juce::sendNotification);
-            juce::String t = "AI MASTER SET - press Play to hear it (Preview is on), then Master & Export.\n\n";
+            juce::String t = "AI MASTER IS SET (not saved yet). Press Play: you're hearing it mastered.\n"
+                             "Switch 'Hear the mastering' off / on to compare. Happy? Press 2. Export the final song.\n\n";
             for (auto& w : why) t << "- " << juce::String (w) << "\n";
             safe->result.setText (t, juce::dontSendNotification);
         });
@@ -176,6 +187,17 @@ void MasterPage::push()
 void MasterPage::timerCallback()
 {
     {
+        const int sel = engine.getSelectedTake();
+        if (sel != namedTake && sel >= 0 && sel < engine.getTakes().size())
+        {
+            namedTake = sel;
+            const auto& tk = engine.getTakes().getReference (sel);
+            juce::String n = engine.getSongName() + " - Take " + juce::String (tk.number);
+            for (auto& st : tk.stems) if (tk.trackFiles.isEmpty() && (st.group == "song" || st.group == "import")) { n = st.name + " - SpasiX Master"; break; }
+            exportName.setText (n, false);
+        }
+    }
+    {
         const auto t = MixSummary::text (engine);
         if (t != summary.getText()) summary.setText (t, juce::dontSendNotification);
     }
@@ -194,7 +216,8 @@ void MasterPage::exportMaster()
         return;
     }
     const auto video = engine.getTakes()[take].video;
-    runJob ([eng = &engine, take] (std::function<bool (float)> p) { return eng->masterAndExport (take, p); },
+    const auto name = exportName.getText();
+    runJob ([eng = &engine, take, name] (std::function<bool (float)> p) { return eng->masterAndExport (take, p, name); },
             withVideo.isVisible() && withVideo.getToggleState() && video.existsAsFile() ? video : juce::File());
 }
 
@@ -222,7 +245,7 @@ void MasterPage::songLoaded (const juce::File& file)
     preview.setToggleState (true, juce::sendNotification);
     result.setText (file.getFileNameWithoutExtension() + " IS LOADED\n\n"
                     "1.  Press Play (or Space) - you're hearing it through the mastering chain (Preview master is on).\n"
-                    "2.  Press B / FX ON to compare with the original.\n"
+                    "2.  Press B (or BEFORE / AFTER) to compare with the original.\n"
                     "3.  Pick the destination and turn the knobs until it feels right.\n"
                     "4.  Press Master & Export."
                     + juce::String (VideoTools::isVideo (file) ? "  The video comes back with the new sound." : ""),
@@ -296,6 +319,7 @@ void MasterPage::paint (juce::Graphics& g)
     Theme::drawPanel (g, left.toFloat(), "Mastering chain", Theme::gold);
     Theme::drawPanel (g, right.toFloat(), "Loudness", Theme::violet);
     if (summaryBox.getHeight() > 70) Theme::drawPanel (g, summaryBox.toFloat(), "What's on your song", Theme::green);
+    Theme::drawPanel (g, mixerBox.toFloat(), "Vocal & guitar - separately", Theme::gold);
 }
 
 void MasterPage::resized()
@@ -308,16 +332,19 @@ void MasterPage::resized()
     l.removeFromTop (34);
     target.setBounds (l.removeFromTop (36).removeFromLeft (360));
     l.removeFromTop (10);
-    aiButton.setBounds (l.removeFromTop (40).removeFromLeft (220));
+    aiButton.setBounds (l.removeFromTop (40).removeFromLeft (320));
     l.removeFromTop (10);
     auto knobs = l.removeFromTop (130);
     const int kw = knobs.getWidth() / 5;
     for (auto* k : { &glue, &warmth, &bright, &lowEnd, &width }) k->setBounds (knobs.removeFromLeft (kw));
     l.removeFromTop (10);
     preview.setBounds (l.removeFromTop (30));
-    l.removeFromTop (14);
+    l.removeFromTop (10);
+    nameLabel.setBounds (l.removeFromTop (16));
+    exportName.setBounds (l.removeFromTop (34).removeFromLeft (520));
+    l.removeFromTop (10);
     auto btns = l.removeFromTop (44);
-    exportButton.setBounds (btns.removeFromLeft (300));
+    exportButton.setBounds (btns.removeFromLeft (320));
     btns.removeFromLeft (10);
     openFolder.setBounds (btns.removeFromLeft (200));
     l.removeFromTop (8);
@@ -328,11 +355,18 @@ void MasterPage::resized()
     progressBar.setBounds (l.removeFromTop (8));
     l.removeFromTop (16);
     summaryBox = l.expanded (14, 0).withTrimmedBottom (-6);
-    summary.setBounds (l.withTrimmedTop (30));
+    summary.setBounds (l.withTrimmedTop (38));
 
     auto rr = right.reduced (20, 14);
     rr.removeFromTop (34);
-    meter.setBounds (rr.removeFromTop (juce::jmin (320, rr.getHeight() / 2)));
+    meter.setBounds (rr.removeFromTop (juce::jmin (220, rr.getHeight() / 3)));
     rr.removeFromTop (14);
+    {
+        // vocal and guitar, separately: volume, reverb, tone
+        const int h = juce::jmin (mixer.preferredHeight(), rr.getHeight() / 2);
+        mixerBox = rr.removeFromTop (h + 34).expanded (14, 0);
+        mixer.setBounds (rr.getX(), mixerBox.getY() + 32, rr.getWidth(), h);
+        rr.removeFromTop (12);
+    }
     result.setBounds (rr);
 }

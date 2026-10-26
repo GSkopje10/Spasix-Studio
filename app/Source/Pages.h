@@ -1,5 +1,7 @@
 #pragma once
 
+#include "TrackMixer.h"
+
 #include "AudioEngine.h"
 #include "StudioTheme.h"
 #include "Timeline.h"
@@ -82,8 +84,9 @@ private:
     juce::Label inputLabel { {}, "RECORD FROM" }, outputLabel { {}, "LISTEN ON" }, inputInfo, outputInfo, deviceStatus;
     juce::ComboBox inputDevice, outputDevice;
     juce::OwnedArray<Row> rows;
-    juce::ToggleButton bleedToggle { "Clean guitar bleed out of the vocal mic (optional - turn off if your voice sounds thin)" };
-    juce::TextButton swapButton { "Swap: vocal <-> guitar input" };
+    juce::ToggleButton bleedToggle { "Remove the guitar from the vocal mic (set the inputs right first - Find my vocal input)" };
+    juce::TextButton swapButton { "Swap: vocal <-> guitar input" }, detectButton { "Find my vocal input" };
+    bool detecting = false;
     void swapInputs();
     juce::TextButton addButton { "+ Add instrument line" }, soundCheckButton { "Sound Check (6 s)" };
     juce::TextEditor checkResults, tips;
@@ -150,14 +153,17 @@ private:
     juce::Label songLabel { {}, "SONG" };
     juce::TextEditor songName;
     Knob bpm { "Tempo", 40, 220, 90, " bpm", 1 };
-    juce::ToggleButton clickToggle { "Click" }, countInToggle { "1-bar count-in" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Monitor with effects" };
+    juce::ToggleButton clickToggle { "Click" }, countInToggle { "1-bar count-in" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Hear reverb while recording (stays dry)" },
+                       autoPresetToggle { "AI adds the best preset after each take" };
     RecordButton recButton;
     juce::TextButton playButton { "Play" }, stopButton { "Stop" };
     juce::Label timeLabel, stateLabel;
     Timeline timeline { engine };
-    juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Delete take" };
+    juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Delete take" }, swapTake { "Swap vocal <-> guitar on this take" };
 public:
     void importAudio();
+    /** Sing over a song: pick the instrumental (audio or video), hear it with your own voice, record. */
+    void chooseBackingTrack (bool singOver);
     std::vector<int> recordedTakes() const;
     void visibilityChanged() override;
     void checkInputs();
@@ -404,16 +410,20 @@ private:
     juce::ComboBox target;
     Knob glue { "Glue", 0, 100, 50, " %", 1 }, warmth { "Tape Warmth", 0, 100, 20, " %", 1 }, bright { "Brightness", -100, 100, 0, "", 1 },
          lowEnd { "Low End", -100, 100, 0, "", 1 }, width { "Width", 0, 200, 110, " %", 1 };
-    juce::ToggleButton preview { "Preview master on playback" };
-    juce::TextButton exportButton { "Master & Export  (WAV + FLAC)" }, openFolder { "Open export folder" },
+    juce::ToggleButton preview { "Hear the mastering (switch off = the mix without mastering - compare!)" };
+    juce::TextButton exportButton { "2.  Export the final song  (WAV + FLAC)" }, openFolder { "Open export folder" },
                      outsideButton { "Master a finished song or video..." };
     juce::ToggleButton withVideo { "Also export the video with the new sound" }, mp3 { "Also save an MP3 (320 kbps) for sharing" };
-    juce::TextButton aiButton { "AI master" };
+    juce::TextButton aiButton { "1.  AI master - set it up & listen" };
+    juce::Label nameLabel { {}, "NAME OF THE EXPORTED SONG" };
+    juce::TextEditor exportName;
+    int namedTake = -1;
     std::unique_ptr<juce::FileChooser> chooser;
     LoudnessView meter;
     double progress = 0;
     juce::ProgressBar progressBar { progress };
     juce::Label result, summary;
-    juce::Rectangle<int> left, right, summaryBox;
+    TrackMixer mixer { engine };
+    juce::Rectangle<int> left, right, summaryBox, mixerBox;
     bool busy = false;
 };

@@ -35,11 +35,11 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { hover = -1; }
     void mouseUp (const juce::MouseEvent&) override;
-    std::function<void (bool importMode)> onChoose;
+    std::function<void (int choice)> onChoose;   // 0 record, 1 sing over a song, 2 import
 
 private:
     void timerCallback() override { t += 1.0f / 30.0f; repaint(); }
-    juce::Rectangle<float> cards[2];
+    juce::Rectangle<float> cards[3];
     int hover = -1;
     float t = 0;
 };
@@ -50,6 +50,9 @@ public:
     enum class Mode { Home, Record, Import };
     MainComponent();
     ~MainComponent() override;
+    /** Closing: asks to save the song if it has changes (Save / Don't save / Cancel), then calls quit. */
+    void requestQuit (std::function<void()> quit);
+    void saveProject();
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
@@ -57,6 +60,8 @@ public:
 
 private:
     void updateNextStep();
+    int seenTakes = 0;
+    juce::String autoNote;
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void showPage (int i);
@@ -87,11 +92,11 @@ private:
 
     juce::ApplicationProperties appProps;
     std::unique_ptr<GuideOverlay> guide;
-    juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" };
+    juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" };
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;
-    juce::TextButton nextButton, fxButton { "YOU HEAR: EFFECTS" };
+    juce::TextButton nextButton, fxButton { "HEARING: AFTER" };
     std::function<void()> nextAction;
     Timeline overview { engine };
     juce::Rectangle<int> nextBar;

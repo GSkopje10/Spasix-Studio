@@ -4,6 +4,7 @@
 
 #include "spasix/Analysis.h"
 #include "spasix/BleedCanceller.h"
+#include "Balancer.h"
 #include "spasix/ChannelStrip.h"
 #include "spasix/Loudness.h"
 #include "spasix/Mastering.h"
@@ -137,7 +138,9 @@ public:
     void setMonitorFx (bool on)         { monitorFx = on; }
     void setClick (bool on)             { clickOn = on; }
     void setCountIn (bool on)           { countInOn = on; }
-    void setMasterPreview (bool on)     { masterPreview = on; }
+    void setMasterPreview (bool on)     { masterPreview = on; if (on) updatePreviewLoudness(); }
+    /** Works out (in the background) the same loudness push the export applies, so the mastered preview is as loud as the file. */
+    void updatePreviewLoudness();
     bool isMonitoring() const           { return monitorOn; }
     bool isMonitorFx() const            { return monitorFx; }
     bool isClickOn() const              { return clickOn; }
@@ -162,10 +165,15 @@ public:
     void deleteStem (int takeIndex, int stem);
     /** After a take where only one input had sound: keep that track as `name` / `source`, drop the silent ones. */
     void keepOnlyTrack (int takeIndex, int track, spasix::SourceType source, const juce::String& name);
+    /** The vocal and guitar tracks of a take came out the wrong way round: swap their names, kinds and chains
+        (the audio stays) and record the right way from now on. Returns the vocal's input (0-based), or -1. */
+    int swapVocalGuitar (int takeIndex);
 
     /** Set after a recording when some inputs were silent and others weren't (the UI asks what was plugged in). */
     struct InputCheck { bool pending = false; int take = -1; std::vector<int> silent, active, thin, quiet; };
     InputCheck takeInputCheck() { auto c = inputCheck; inputCheck = {}; return c; }
+    /** Goes up by one every time a take is saved. */
+    int getFinishedTakeCount() const { return finishedTakes; }
 
     /** What you hear: output volume (dB) with a safety limiter so speakers never get a harsh, clipped sound. */
     void setOutputVolumeDb (float db)   { outputGain = juce::Decibels::decibelsToGain (db); }
@@ -179,9 +187,18 @@ public:
     // ------------------------------------------------ import / persistence
     /** Creates a take from audio files; roles: "Lead Vocal", "Guitar", "Instrument", "Backing / beat". */
     juce::String importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles);
-    void saveMix();
-    void loadMix();
+    void saveMix();                  // Save: writes the song (mix.json) - like Cubase's Save
+    void loadMix();                  // opens the song; picks up unsaved changes left by a crash
+    void autosaveMix();              // every couple of seconds: a safety copy, the song isn't "saved" yet
+    void discardUnsaved();           // "Don't save": back to the last saved state next time
+    bool hasUnsavedChanges() const   { return unsavedChanges; }
     bool consumeMixDirty()                    { return mixDirty.exchange (false); }
+    bool isMixDirty() const                   { return mixDirty.load(); }
+    /** AI balance: vocal rider + the guitar dips a little while you sing (on by default, saved with the song). */
+    void setBalanceOn (bool on)               { balanceOn = on; mixDirty = true; }
+    bool isBalanceOn() const                  { return balanceOn.load(); }
+    /** Clean the guitar out of the vocal mic (and the voice out of a mic'd guitar). Playback / export only - recordings stay as they are. */
+    void setBleedCancel (bool on)             { { const juce::ScopedLock sl (lock); session.bleedCancel = on; bleed.reset(); bleed2.reset(); } mixDirty = true; sendChangeMessage(); }
     static spasix::ChannelSettings backingVocalSettings (float gainDb, float pan);
 
     bool startRecording();
@@ -208,7 +225,7 @@ public:
 
     /** Renders, masters and writes WAV + FLAC files into <song>/Exports. */
     struct ExportResult { bool ok = false; juce::String message; juce::File wav, flac; spasix::MasterResult master; };
-    ExportResult masterAndExport (int takeIndex, std::function<bool (float)> progress = {});
+    ExportResult masterAndExport (int takeIndex, std::function<bool (float)> progress = {}, const juce::String& fileName = {});
     /** Masters any stereo file (e.g. a finished mix from another studio). */
     ExportResult masterExternalFile (const juce::File& file, std::function<bool (float)> progress = {});
 
@@ -251,11 +268,19 @@ private:
 
     std::array<spasix::ChannelStrip, maxTracks> strips;
     std::array<spasix::ChannelSettings, maxTracks> settings;
-    spasix::BleedCanceller bleed;
+    spasix::BleedCanceller bleed, bleed2;   // guitar out of the vocal mic; voice out of a mic'd guitar
+    bool liveGuitarMic = false;
     spasix::MasteringChain master;
     spasix::Limiter safety;
     std::atomic<float> outputGain { 0.5f };   // -6 dB: comfortable on laptop speakers
     InputCheck inputCheck;
+    int finishedTakes = 0;
+    std::atomic<bool> balanceOn { true };
+    std::array<int, maxTracks> liveRoles {};
+    Balancer balancer;
+    std::array<int, maxTracks> rolesFor (const Take& t) const;
+    bool unsavedChanges = false;
+    void writeMix (const juce::File& f);
     spasix::MasterSettings masterSettings;
     spasix::MomentaryLoudness meterLufs;
 
@@ -323,6 +348,9 @@ private:
     std::array<std::atomic<int>, maxTracks> historyPos {};
     std::array<float, maxTracks> historyAccum {};
     int historyCounter = 0;
+
+    std::atomic<int> previewGen { 0 };
+    juce::ThreadPool previewPool { 1 };   // last member: its jobs stop before anything else goes away
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)
 };

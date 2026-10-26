@@ -68,9 +68,22 @@ MainComponent::MainComponent()
     for (auto* p : pages) addChildComponent (p);
     addAndMakeVisible (tabs);
     tabs.onChange = [this] (int i) { showPage (i); };
-    home.onChoose = [this] (bool importMode)
+    home.onChoose = [this] (int choice)
     {
+        const bool importMode = choice == 2;
         setMode (importMode ? Mode::Import : Mode::Record);
+        if (choice == 1)
+        {
+            if (engine.getSession().mode != spasix::RecordingMode::VocalOnly)
+            {
+                auto s = spasix::SessionSetup::defaultsFor (spasix::RecordingMode::VocalOnly, spasix::SourceType::AcousticGuitarDI, Theme::vocalInput());
+                s.bpm = engine.getSession().bpm;
+                engine.setSession (s);
+            }
+            goTo (&record);
+            record.chooseBackingTrack (true);
+            return;
+        }
         if (importMode && engine.getTakes().isEmpty()) sound.importSong();
         else if (importMode)
         {
@@ -80,10 +93,15 @@ MainComponent::MainComponent()
         }
     };
     sound.onAICheck = [this] { openCoach(); };
+    sound.onAutoPicked = [this] (const juce::String& msg) { autoNote = msg; updateNextStep(); };
     homeButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
     homeButton.setTooltip ("Back to the start: record, or import a song / video");
     homeButton.onClick = [this] { engine.stop(); setMode (Mode::Home); };
     addAndMakeVisible (homeButton);
+    saveButton.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.6f));
+    saveButton.setTooltip ("Save the song: presets, effects, volumes, mastering (Ctrl+S). SpasiX asks before closing if you didn't.");
+    saveButton.onClick = [this] { saveProject(); };
+    addAndMakeVisible (saveButton);
 
     recButton.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.3f));
     recButton.onClick = [this]
@@ -107,11 +125,11 @@ MainComponent::MainComponent()
     fxButton.setClickingTogglesState (true);
     fxButton.setToggleState (true, juce::dontSendNotification);
     fxButton.setColour (juce::TextButton::buttonOnColourId, Theme::goldDeep);
-    fxButton.setTooltip ("Click (or press B) to switch between DRY (exactly as recorded) and your EFFECTS - hear the difference.");
+    fxButton.setTooltip ("BEFORE = exactly as recorded (dry).  AFTER = with the presets / effects you added.  Click (or press B) to compare.");
     fxButton.onClick = [this]
     {
         engine.setFxBypass (! fxButton.getToggleState());
-        fxButton.setButtonText (fxButton.getToggleState() ? "YOU HEAR: EFFECTS" : "YOU HEAR: DRY");
+        fxButton.setButtonText (fxButton.getToggleState() ? "HEARING: AFTER" : "HEARING: BEFORE");
     };
     overview.setCompact (true);
     nextText.setFont (Theme::font (15.0f, true));
@@ -131,14 +149,21 @@ MainComponent::MainComponent()
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
     engine.setMonitoring (false);   // never start by playing the mic back
-    engine.setOutputVolumeDb ((float) props().getDoubleValue ("outputVolumeDb", -6.0));
+    // 0 dB = you hear exactly what gets exported (the safety limiter still protects your ears);
+    // the old -6 dB default made the app sound quieter than the exported master
+    if (! props().containsKey ("volumeV2"))
+    {
+        if (std::abs (props().getDoubleValue ("outputVolumeDb", -6.0) + 6.0) < 0.01) props().setValue ("outputVolumeDb", 0.0);
+        props().setValue ("volumeV2", true);
+    }
+    engine.setOutputVolumeDb ((float) props().getDoubleValue ("outputVolumeDb", 0.0));
     volume.setSliderStyle (juce::Slider::LinearHorizontal);
     volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 20);
     volume.setRange (-40.0, 6.0, 0.5);
     volume.setTextValueSuffix (" dB");
-    volume.setDoubleClickReturnValue (true, -6.0);
+    volume.setDoubleClickReturnValue (true, 0.0);
     volume.setValue (engine.getOutputVolumeDb(), juce::dontSendNotification);
-    volume.setTooltip ("How loud you hear it (speakers / headphones). Doesn't change your recordings or exports.");
+    volume.setTooltip ("How loud you hear it. At 0 dB, AFTER + MASTER sounds exactly as loud as the exported file. Doesn't change recordings or exports. Double-click = 0 dB.");
     volume.onValueChange = [this] { engine.setOutputVolumeDb ((float) volume.getValue()); props().setValue ("outputVolumeDb", volume.getValue()); };
     volumeLabel.setFont (Theme::font (11.0f, true));
     volumeLabel.setColour (juce::Label::textColourId, Theme::textDim);
@@ -182,10 +207,37 @@ void MainComponent::saveSettings()
 
 MainComponent::~MainComponent()
 {
-    saveSettings();
-    engine.saveMix();
+    saveSettings();   // the song itself is saved (or not) by the quit question; a safety copy stays either way
+    if (engine.consumeMixDirty()) engine.autosaveMix();
     engine.removeChangeListener (this);
     engine.getDeviceManager().removeChangeListener (this);
+}
+
+void MainComponent::requestQuit (std::function<void()> quit)
+{
+    if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
+    if (engine.consumeMixDirty()) engine.autosaveMix();
+    if (! engine.hasUnsavedChanges()) { Theme::confirm ("Quit SpasiX Studio?", "Everything is saved.", "Quit", quit); return; }
+    auto* w = new juce::AlertWindow ("Save changes to '" + engine.getSongName() + "'?",
+        "You changed presets, effects, volumes or mastering since you last saved.\n(Your recorded takes are always kept.)",
+        juce::MessageBoxIconType::QuestionIcon);
+    w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Don't save", 2);
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, quit] (int r)
+    {
+        if (r == 1) engine.saveMix();
+        else if (r == 2) engine.discardUnsaved();
+        else return;
+        quit();
+    }), true);
+}
+
+void MainComponent::saveProject()
+{
+    engine.saveMix();
+    autoNote.clear();
+    nextText.setText ("Saved '" + engine.getSongName() + "'.", juce::dontSendNotification);
 }
 
 void MainComponent::showPage (int i)
@@ -212,7 +264,7 @@ void MainComponent::setMode (Mode m)
     else if (m == Mode::Import) { modePages = { &sound, &master }; tabs.setNames ({ "Sound", "Master & Export" }); }
     else modePages.clear();
     for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
-                                                             &transportInfo, &meterL, &meterR, &homeButton, &volume, &volumeLabel })
+                                                             &transportInfo, &meterL, &meterR, &homeButton, &saveButton, &volume, &volumeLabel })
         c->setVisible (m != Mode::Home);
     recButton.setVisible (rec);
     guideButton.setVisible (rec);
@@ -254,6 +306,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     }
     if (k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') { recButton.triggerClick(); return true; }
     if (k.getTextCharacter() == 'b' || k.getTextCharacter() == 'B') { fxButton.triggerClick(); return true; }
+    if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveProject(); return true; }
     return false;
 }
 
@@ -285,12 +338,26 @@ void MainComponent::timerCallback()
     if (++saveCounter >= 60)   // every 2 s
     {
         saveCounter = 0;
-        if (engine.consumeMixDirty()) engine.saveMix();
+        if (engine.consumeMixDirty()) engine.autosaveMix();
     }
     if ((saveCounter % 8) == 0) updateNextStep();
     {
+        const juce::String saveText = engine.hasUnsavedChanges() || engine.isMixDirty() ? "Save *" : "Saved";
+        if (saveButton.getButtonText() != saveText) saveButton.setButtonText (saveText);
+    }
+    if (engine.getFinishedTakeCount() != seenTakes)
+    {
+        seenTakes = engine.getFinishedTakeCount();
+        autoNote.clear();
+        if (mode == Mode::Record)
+        {
+            if (props().getBoolValue ("autoPreset", true)) sound.autoPickTake();   // also sets the levels
+            else sound.autoLevel (true);                                         // every take starts at the standard level
+        }
+    }
+    {
         fxButton.setToggleState (! engine.isFxBypassed(), juce::dontSendNotification);
-        const juce::String t = engine.isFxBypassed() ? "YOU HEAR: DRY" : engine.isMasterPreview() ? "YOU HEAR: FX + MASTER" : "YOU HEAR: EFFECTS";
+        const juce::String t = engine.isFxBypassed() ? "HEARING: BEFORE" : engine.isMasterPreview() ? "HEARING: AFTER + MASTER" : "HEARING: AFTER";
         if (fxButton.getButtonText() != t) fxButton.setButtonText (t);
     }
 }
@@ -309,13 +376,13 @@ void MainComponent::updateNextStep()
     {
         if (page == &sound)
         {
-            text = "1. Press Play.  2. Drag a preset or effect onto your song (or click one).  3. Compare ORIGINAL / IMPROVED.  4. Master & Export.";
+            text = "1. Press Play.  2. Drag a preset or effect onto your song (or click one).  3. Compare BEFORE / AFTER.  4. Master & Export.";
             button = "Next: Master & Export";
             nextAction = [this] { goTo (&master); };
         }
         else
         {
-            text = "Press AI master, listen with Preview, then Master & Export. Your files land in the Exports folder.";
+            text = "1. AI master (sets it up - press Play to hear it).  2. Name your song and Export the final song. Files land in the Exports folder.";
             button = "Back to Sound";
             nextAction = [this] { goTo (&sound); };
         }
@@ -336,19 +403,20 @@ void MainComponent::updateNextStep()
         }
         else if (page == &record)
         {
-            text = haveTake ? "Got a take you like? Make it sound great on the Sound tab." : "Press the big REC button (or R) and perform.";
+            text = haveTake ? (autoNote.isNotEmpty() ? autoNote : juce::String ("Got a take you like? Make it sound great on the Sound tab."))
+                            : "Press the big REC button (or R) and perform.";
             button = haveTake ? "Next: Sound" : "";
             if (haveTake) nextAction = [this] { goTo (&sound); };
         }
         else if (page == &sound)
         {
-            text = "Drag a preset onto each track (or press AI: best sound), compare ORIGINAL / IMPROVED, then master.";
+            text = "Drag a preset onto each track (or press AI: best sound), compare BEFORE / AFTER, then master.";
             button = "Next: Master & Export";
             nextAction = [this] { goTo (&master); };
         }
         else
         {
-            text = "Press AI master, listen with Preview, then Master & Export.";
+            text = "1. AI master (sets it up - press Play to hear it).  2. Name your song and Export the final song.";
             button = "Back to Sound";
             nextAction = [this] { goTo (&sound); };
         }
@@ -458,7 +526,8 @@ void MainComponent::resized()
     auto h = header.reduced (20, 0);
     guideButton.setBounds (h.removeFromRight (150).withSizeKeepingCentre (150, 34).translated (-30, 0));
     homeButton.setBounds (guideButton.getBounds().translated (guideButton.isVisible() ? -162 : 0, 0).withWidth (110).translated (guideButton.isVisible() ? 40 : 40, 0));
-    h.removeFromRight (162);
+    saveButton.setBounds (homeButton.getBounds().translated (-122, 0));
+    h.removeFromRight (162 + 122);
     deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
 
     auto t2 = transport.reduced (16, 10);
@@ -489,11 +558,10 @@ void HomeScreen::resized()
     auto r = getLocalBounds().toFloat().reduced (60, 40);
     r.removeFromTop (r.getHeight() * 0.22f);
     auto row = r.removeFromTop (juce::jmin (340.0f, r.getHeight() * 0.8f));
-    const float w = juce::jmin (480.0f, (row.getWidth() - 40.0f) / 2.0f);
-    auto both = row.withSizeKeepingCentre (w * 2 + 40, row.getHeight());
-    cards[0] = both.removeFromLeft (w);
-    both.removeFromLeft (40);
-    cards[1] = both.removeFromLeft (w);
+    const float gap = 30.0f;
+    const float w = juce::jmin (420.0f, (row.getWidth() - 2 * gap) / 3.0f);
+    auto all = row.withSizeKeepingCentre (w * 3 + 2 * gap, row.getHeight());
+    for (int i = 0; i < 3; ++i) { cards[i] = all.removeFromLeft (w); all.removeFromLeft (gap); }
 }
 
 void HomeScreen::paint (juce::Graphics& g)
@@ -507,11 +575,12 @@ void HomeScreen::paint (juce::Graphics& g)
     g.setFont (Theme::font (16.0f));
     g.drawText ("Pick one - SpasiX shows only what you need for it.", title, juce::Justification::centredTop);
 
-    const char* titles[2] = { "Record", "Import a song or video" };
-    const char* subs[2] = { "Sing and play through your Scarlett.\nRecord, shape the sound with presets, master and export.",
+    const char* titles[3] = { "Record", "Sing over a song", "Import a song or video" };
+    const char* subs[3] = { "Sing and play through your Scarlett.\nRecord, shape the sound with presets, master and export.",
+                            "Pick an instrumental / karaoke track (audio or video).\nHear it and your voice, record your vocal over it.",
                             "Work on a finished song or a video you already have.\nAdd presets and effects, AI-master it, export it." };
-    const juce::Colour cols[2] = { Theme::red, Theme::gold };
-    for (int i = 0; i < 2; ++i)
+    const juce::Colour cols[3] = { Theme::red, Theme::magenta, Theme::gold };
+    for (int i = 0; i < 3; ++i)
     {
         auto c = cards[i];
         const bool on = hover == i;
@@ -526,7 +595,18 @@ void HomeScreen::paint (juce::Graphics& g)
         g.setColour (cols[i].withAlpha (0.18f));
         g.fillEllipse (icon);
         g.setColour (cols[i]);
-        if (i == 0)
+        if (i == 1)
+        {
+            // sing over: a music note
+            auto a = icon.reduced (32);
+            g.fillEllipse (juce::Rectangle<float> (a.getX(), a.getBottom() - 16, 20, 16));
+            g.fillRect (juce::Rectangle<float> (a.getX() + 16, a.getY(), 5, a.getHeight() - 8));
+            juce::Path flag;
+            flag.startNewSubPath (a.getX() + 18, a.getY() + 2);
+            flag.quadraticTo (a.getRight(), a.getY() + 8, a.getRight() - 4, a.getY() + 26);
+            g.strokePath (flag, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else if (i == 0)
         {
             // record: a bold dot
             const float pulse = on ? 4.0f * std::sin (t * 4.0f) : 0.0f;
@@ -561,11 +641,11 @@ void HomeScreen::paint (juce::Graphics& g)
 void HomeScreen::mouseMove (const juce::MouseEvent& e)
 {
     int h = -1;
-    for (int i = 0; i < 2; ++i) if (cards[i].contains (e.position)) h = i;
+    for (int i = 0; i < 3; ++i) if (cards[i].contains (e.position)) h = i;
     if (h != hover) { hover = h; setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); }
 }
 
 void HomeScreen::mouseUp (const juce::MouseEvent& e)
 {
-    for (int i = 0; i < 2; ++i) if (cards[i].contains (e.position) && onChoose) { onChoose (i == 1); return; }
+    for (int i = 0; i < 3; ++i) if (cards[i].contains (e.position) && onChoose) { onChoose (i); return; }
 }

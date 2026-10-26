@@ -177,6 +177,10 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     };
     monitorFxToggle.setToggleState (engine.isMonitorFx(), juce::dontSendNotification);
     monitorFxToggle.onClick = [this] { engine.setMonitorFx (monitorFxToggle.getToggleState()); };
+    autoPresetToggle.setToggleState (Theme::settings() == nullptr || Theme::settings()->getBoolValue ("autoPreset", true), juce::dontSendNotification);
+    autoPresetToggle.setTooltip ("After you stop recording, the AI listens to each track and adds the preset that suits it (natural reverb). "
+                                 "The recording itself stays dry - compare with BEFORE / AFTER, change it on the Sound tab.");
+    autoPresetToggle.onClick = [this] { if (auto* p = Theme::settings()) p->setValue ("autoPreset", autoPresetToggle.getToggleState()); };
 
     recButton.onClick = [this]
     {
@@ -201,18 +205,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     stateLabel.setJustificationType (juce::Justification::centred);
 
     loadBacking.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
-    loadBacking.onClick = [this]
-    {
-        chooser = std::make_unique<juce::FileChooser> ("Choose a backing track", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
-                                                       "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
-        {
-            const auto f = fc.getResult();
-            if (f == juce::File()) return;
-            const auto err = engine.loadBackingTrack (f);
-            if (err.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Backing track", err);
-        });
-    };
+    loadBacking.onClick = [this] { chooseBackingTrack (false); };
     clearBacking.onClick = [this] { engine.clearBackingTrack(); };
     backingLabel.setFont (Theme::font (13.0f));
     backingVolume.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -228,6 +221,18 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     importButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     importButton.onClick = [this] { importAudio(); };
     deleteButton.onClick = [this] { deleteTake(); };
+    swapTake.setTooltip ("Your voice ended up on the Guitar track (and the guitar on Lead Vocal)? One click puts the names, kinds and presets right - and records the right way from now on.");
+    swapTake.onClick = [this]
+    {
+        const int sel = engine.getSelectedTake();
+        const int vocalIn = engine.swapVocalGuitar (sel);
+        if (vocalIn < 0) return;
+        if (auto* p = Theme::settings()) p->setValue ("vocalInput", vocalIn == 1 ? 1 : 0);
+        rebuildLanes();
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Swapped",
+            "Done - the vocal and guitar tracks are the right way round now.\nFrom now on SpasiX records your vocal from input " + juce::String (vocalIn + 1) + ".");
+    };
+    addAndMakeVisible (swapTake);
     addAndMakeVisible (importButton);
     addAndMakeVisible (deleteButton);
 
@@ -236,7 +241,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     takeList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
 
     for (auto* c : std::initializer_list<juce::Component*> { &songLabel, &songName, &bpm, &clickToggle, &countInToggle, &monitorToggle,
-                                                             &monitorFxToggle, &recButton, &playButton, &stopButton, &timeLabel, &stateLabel, &takeList })
+                                                             &monitorFxToggle, &autoPresetToggle, &recButton, &playButton, &stopButton, &timeLabel, &stateLabel, &takeList })
         addAndMakeVisible (c);
 
     engine.addChangeListener (this);
@@ -341,6 +346,7 @@ void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
     backingVolume.setVisible (engine.hasBackingTrack());
     backingVolume.setValue (engine.getBackingGainDb(), juce::dontSendNotification);
     takeList.updateContent();
+    resized();   // the swap button shows only for takes with a vocal and a guitar
     {
         const auto rows = recordedTakes();
         const auto it = std::find (rows.begin(), rows.end(), engine.getSelectedTake());
@@ -348,6 +354,41 @@ void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
         else takeList.deselectAllRows();
     }
     takeList.repaint();
+}
+
+void RecordPage::chooseBackingTrack (bool singOver)
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose the instrumental / backing track (audio or video)",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;" + VideoTools::videoWildcard());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this, singOver] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File()) return;
+        if (VideoTools::isVideo (f))
+        {
+            // the video's sound becomes the backing track
+            const auto wav = engine.getSongFolder().getChildFile ("Backing").getChildFile (f.getFileNameWithoutExtension() + ".wav");
+            wav.getParentDirectory().createDirectory();
+            const auto err = VideoTools::extractAudio (f, wav);
+            if (err.isNotEmpty()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Backing track", err); return; }
+            f = wav;
+        }
+        const auto err = engine.loadBackingTrack (f);
+        if (err.isNotEmpty()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Backing track", err); return; }
+        if (singOver && ! engine.isMonitoring())
+        {
+            monitorToggle.setToggleState (true, juce::dontSendNotification);
+            monitorToggle.onClick();   // hear your voice with the song (asks first on Bluetooth)
+        }
+        if (singOver)
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Ready to sing over " + fc.getResult().getFileNameWithoutExtension(),
+                "The song plays in your headphones while you record, and you hear your own voice with it ('Hear myself').\n\n"
+                "1.  Press Play once to check the song's volume (slider next to 'Remove').\n"
+                "2.  Press REC and sing. Only your voice is recorded - clean - the song is mixed in when you export.\n"
+                "3.  Too much delay on your voice? Bluetooth headphones are always a bit late: plug the headphones' cable into the "
+                "Scarlett's PHONES socket for zero delay.");
+    });
 }
 
 void RecordPage::checkInputs()
@@ -516,28 +557,34 @@ void RecordPage::resized()
     lanePanel = mainArea;
 
     {
+        // left: song + backing track  |  your options  |  tempo  |  REC  |  time and play / stop
         auto c = controlPanel.reduced (20, 14);
         c.removeFromTop (30);
-        auto backingRow = c.removeFromBottom (32);
-        loadBacking.setBounds (backingRow.removeFromLeft (190));
-        backingRow.removeFromLeft (10);
-        clearBacking.setBounds (backingRow.removeFromLeft (90));
-        backingRow.removeFromLeft (10);
-        backingLabel.setBounds (backingRow.removeFromLeft (300));
-        backingVolume.setBounds (backingRow.removeFromLeft (260));
-        c.removeFromBottom (6);
-        auto left = c.removeFromLeft (300);
+        auto left = c.removeFromLeft (280);
         songLabel.setBounds (left.removeFromTop (18));
         songName.setBounds (left.removeFromTop (36));
-        left.removeFromTop (10);
-        auto toggles = left;
-        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle })
-            t->setBounds (toggles.removeFromTop (28));
+        left.removeFromTop (14);
+        auto br = left.removeFromTop (32);
+        loadBacking.setBounds (br.removeFromLeft (180));
+        br.removeFromLeft (8);
+        clearBacking.setBounds (br);
+        left.removeFromTop (4);
+        backingLabel.setBounds (left.removeFromTop (22));
+        backingVolume.setBounds (left.removeFromTop (24));
+        c.removeFromLeft (20);
+
+        auto toggles = c.removeFromLeft (340);
+        toggles.removeFromTop (4);
+        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle, &autoPresetToggle })
+        {
+            t->setBounds (toggles.removeFromTop (30));
+            toggles.removeFromTop (4);
+        }
         bpm.setBounds (c.removeFromLeft (120).withSizeKeepingCentre (110, 120));
 
         auto transport = c;
-        auto recArea = transport.removeFromLeft (170);
-        recButton.setBounds (recArea.withSizeKeepingCentre (160, 160));
+        auto recArea = transport.removeFromLeft (180);
+        recButton.setBounds (recArea.withSizeKeepingCentre (170, 170));
         auto right = transport.reduced (10, 10);
         timeLabel.setBounds (right.removeFromTop (60));
         stateLabel.setBounds (right.removeFromTop (24));
@@ -555,6 +602,18 @@ void RecordPage::resized()
     auto tp = takePanel.reduced (12, 14).withTrimmedTop (34);
     deleteButton.setBounds (tp.removeFromBottom (34));
     tp.removeFromBottom (8);
+    {
+        bool both = false;
+        const int sel = engine.getSelectedTake();
+        if (sel >= 0 && sel < engine.getTakes().size())
+        {
+            bool v = false, g = false;
+            for (auto src : engine.getTakes()[sel].sources) { v |= src == (int) spasix::SourceType::Vocal; g |= src == (int) spasix::SourceType::AcousticGuitarDI || src == (int) spasix::SourceType::AcousticGuitarMic || src == (int) spasix::SourceType::ElectricGuitarDI; }
+            both = v && g;
+        }
+        swapTake.setVisible (both);
+        if (both) { swapTake.setBounds (tp.removeFromBottom (34)); tp.removeFromBottom (8); }
+    }
     importButton.setBounds (tp.removeFromBottom (34));
     tp.removeFromBottom (8);
     takeList.setBounds (tp);

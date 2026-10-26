@@ -41,6 +41,8 @@ AudioEngine::AudioEngine()
 
 AudioEngine::~AudioEngine()
 {
+    ++previewGen;
+    previewPool.removeAllJobs (true, 10000);
     stop();
     bridge.close();
     deviceManager.removeAudioCallback (this);
@@ -501,8 +503,10 @@ void AudioEngine::prepareProcessors()
         strips[(size_t) t].setBypassed (fxBypass.load());
     }
     bleed.prepare (sampleRate);
+    bleed2.prepare (sampleRate);
     master.prepare (sampleRate, maxBlock);
     safety.prepare (sampleRate, 2, 1.5f);
+    balancer.prepare (sampleRate);
     safety.setCeilingDb (-1.0f);
     safety.setReleaseMs (80.0f);
     stemTmpL.assign ((size_t) juce::jmax (8192, maxBlock), 0.0f);
@@ -590,6 +594,27 @@ void AudioEngine::setMasterSettings (const MasterSettings& s)
     masterSettings = s;
     master.setSettings (s);
     mixDirty = true;
+    if (masterPreview) updatePreviewLoudness();
+}
+
+void AudioEngine::updatePreviewLoudness()
+{
+    const int ti = selectedTake;
+    if (ti < 0 || ti >= takes.size()) return;
+    const int gen = ++previewGen;
+    previewPool.addJob ([this, ti, gen]
+    {
+        juce::Thread::sleep (300);                        // let knob turns settle
+        if (gen != previewGen.load()) return;
+        auto mix = renderMix (ti);
+        if (mix.getNumSamples() == 0 || gen != previewGen.load()) return;
+        std::vector<float> l (mix.getReadPointer (0), mix.getReadPointer (0) + mix.getNumSamples());
+        std::vector<float> r (mix.getReadPointer (1), mix.getReadPointer (1) + mix.getNumSamples());
+        const auto res = masterOffline (l, r, sampleRate, getMasterSettings());
+        if (gen != previewGen.load()) return;
+        const juce::ScopedLock sl (lock);
+        master.setInputGainDb (res.gainAppliedDb);
+    });
 }
 
 // ============================================================== transport
@@ -709,6 +734,7 @@ void AudioEngine::finishRecording()
     pendingTake.reports.resize ((size_t) pendingTake.trackFiles.size());
     takes.add (pendingTake);
     selectTake (takes.size() - 1);
+    ++finishedTakes;
 
     // which inputs actually got sound? (a guitar in the vocal input leaves the other track silent)
     InputCheck c;
@@ -775,6 +801,48 @@ void AudioEngine::deleteStem (int takeIndex, int stem)
     writeTakeMeta (t);
     scanTakesOnDisk();
     for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
+}
+
+int AudioEngine::swapVocalGuitar (int takeIndex)
+{
+    if (state != State::Stopped) stop();
+    if (takeIndex < 0 || takeIndex >= takes.size()) return -1;
+    auto t = takes[takeIndex];
+    auto isGtr = [] (SourceType s) { return s == SourceType::AcousticGuitarMic || s == SourceType::AcousticGuitarDI || s == SourceType::ElectricGuitarDI; };
+    int v = -1, g = -1;
+    for (int i = 0; i < t.sources.size() && i < t.trackNames.size(); ++i)
+    {
+        if ((SourceType) t.sources[i] == SourceType::Vocal && v < 0) v = i;
+        else if (isGtr ((SourceType) t.sources[i]) && g < 0) g = i;
+    }
+    if (v < 0 || g < 0) return -1;
+    t.trackNames.getReference (v).swapWith (t.trackNames.getReference (g));
+    t.sources.swap (v, g);
+    writeTakeMeta (t);
+    {
+        const juce::ScopedLock sl (lock);
+        if (v < maxTracks && g < maxTracks)
+        {
+            std::swap (settings[(size_t) v], settings[(size_t) g]);
+            strips[(size_t) v].setSettings (settings[(size_t) v]);
+            strips[(size_t) g].setSettings (settings[(size_t) g]);
+        }
+    }
+    // the next takes: the vocal is in the input the guitar track was recorded from
+    auto s = session;
+    int vocalIn = -1;
+    if (v < (int) s.tracks.size() && g < (int) s.tracks.size())
+    {
+        std::swap (s.tracks[(size_t) v].inputChannel, s.tracks[(size_t) g].inputChannel);
+        for (auto& tr : s.tracks) if (tr.source == SourceType::Vocal) vocalIn = tr.inputChannel;
+        session.tracks = s.tracks;   // same sources, so the chains are kept
+    }
+    mixDirty = true;
+    const int number = t.number;
+    scanTakesOnDisk();
+    for (int i = 0; i < takes.size(); ++i) if (takes[i].number == number) { selectTake (i); break; }
+    sendChangeMessage();
+    return vocalIn;
 }
 
 void AudioEngine::keepOnlyTrack (int takeIndex, int track, SourceType source, const juce::String& name)
@@ -939,6 +1007,12 @@ bool AudioEngine::selectTake (int index)
     loadedLength = juce::jmax (len, (long long) backing.getNumSamples());
     for (auto& st : loadedStems) loadedLength = juce::jmax (loadedLength, (long long) st->buffer.getNumSamples());
     selectedTake = index;
+    liveRoles = rolesFor (takes[index]);
+    liveGuitarMic = false;
+    for (int i = 0; i < maxTracks && i < takes[index].sources.size(); ++i)
+        if (liveRoles[(size_t) i] == Balancer::Guitar && (SourceType) takes[index].sources[i] == SourceType::AcousticGuitarMic) liveGuitarMic = true;
+    bleed.reset(); bleed2.reset();
+    balancer.reset();
     position = 0;
     sendChangeMessage();
     return true;
@@ -951,6 +1025,20 @@ const juce::AudioBuffer<float>* AudioEngine::getLoadedTrack (int track) const
 }
 
 // ============================================================== offline rendering
+
+std::array<int, AudioEngine::maxTracks> AudioEngine::rolesFor (const Take& t) const
+{
+    std::array<int, maxTracks> roles {};
+    for (int i = 0; i < maxTracks; ++i)
+    {
+        const auto src = i < t.sources.size() ? (SourceType) t.sources[i]
+                       : i < (int) session.tracks.size() ? session.tracks[(size_t) i].source : SourceType::Generic;
+        roles[(size_t) i] = src == SourceType::Vocal ? Balancer::Vocal
+                          : (src == SourceType::AcousticGuitarDI || src == SourceType::AcousticGuitarMic || src == SourceType::ElectricGuitarDI) ? Balancer::Guitar
+                          : Balancer::Other;
+    }
+    return roles;
+}
 
 juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress)
 {
@@ -1004,38 +1092,55 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
         for (int i = 0; i < maxTracks; ++i) { offline[(size_t) i].prepare (fs, block); offline[(size_t) i].setSettings (settings[(size_t) i]); }
     }
 
+    // bleed cleaning follows what each track of THIS take is (not the current setup)
+    const auto roles = rolesFor (t);
     int refTrack = -1, micTrack = -1;
-    if (s.mode == RecordingMode::SplitRig && s.bleedCancel)
-        for (int i = 0; i < (int) s.tracks.size() && i < maxTracks; ++i)
+    if (s.bleedCancel)
+        for (int i = 0; i < (int) tracks.size() && i < maxTracks; ++i)
         {
-            if (s.tracks[(size_t) i].isBleedReference && refTrack < 0) refTrack = i;
-            else if (s.tracks[(size_t) i].source == SourceType::Vocal && micTrack < 0) micTrack = i;
+            if (roles[(size_t) i] == Balancer::Guitar && refTrack < 0) refTrack = i;
+            else if (roles[(size_t) i] == Balancer::Vocal && micTrack < 0) micTrack = i;
         }
+    const bool guitarMic = refTrack >= 0 && refTrack < t.sources.size() && (SourceType) t.sources[refTrack] == SourceType::AcousticGuitarMic;
+    BleedCanceller vocalOutOfGuitar;
+    vocalOutOfGuitar.prepare (fs);
+    std::vector<float> guitarRaw ((size_t) block, 0.0f);
 
     bool anySolo = false;
     for (int i = 0; i < maxTracks; ++i) anySolo |= trackSolo[(size_t) i].load();
     for (auto& st : t.stems) anySolo |= st.solo;
 
-    std::vector<float> zeros ((size_t) block, 0.0f), work ((size_t) block, 0.0f);
+    const bool balance = balanceOn.load();
+    Balancer offlineBalancer;
+    offlineBalancer.prepare (fs);
+    const int numT = juce::jmin ((int) tracks.size(), (int) maxTracks);
+    std::vector<std::vector<float>> works ((size_t) numT, std::vector<float> ((size_t) block, 0.0f));
     for (int pos = 0; pos < len + tail; pos += block)
     {
         const int n = juce::jmin (block, len + tail - pos);
-        for (int i = 0; i < (int) tracks.size() && i < maxTracks; ++i)
+        std::array<float*, maxTracks> ins {};
+        for (int i = 0; i < numT; ++i)
         {
-            if (anySolo && ! trackSolo[(size_t) i].load()) continue;
+            auto& w = works[(size_t) i];
+            std::fill (w.begin(), w.end(), 0.0f);
             const auto& b = tracks[(size_t) i];
             const int avail = juce::jlimit (0, n, b.getNumSamples() - pos);
-            std::fill (work.begin(), work.end(), 0.0f);
-            if (avail > 0) std::copy (b.getReadPointer (0) + pos, b.getReadPointer (0) + pos + avail, work.begin());
-
-            if (i == micTrack && refTrack >= 0 && refTrack < (int) tracks.size())
-            {
-                const auto& rb = tracks[(size_t) refTrack];
-                const int ra = juce::jlimit (0, n, rb.getNumSamples() - pos);
-                std::vector<float> ref ((size_t) n, 0.0f);
-                if (ra > 0) std::copy (rb.getReadPointer (0) + pos, rb.getReadPointer (0) + pos + ra, ref.begin());
-                offlineBleed.process (work.data(), ref.data(), n);
-            }
+            if (avail > 0) std::copy (b.getReadPointer (0) + pos, b.getReadPointer (0) + pos + avail, w.begin());
+            ins[(size_t) i] = w.data();
+        }
+        if (micTrack >= 0 && refTrack >= 0 && micTrack < numT && refTrack < numT)
+        {
+            // guitar out of the vocal mic (the guitar line is the reference) ...
+            std::copy (works[(size_t) refTrack].begin(), works[(size_t) refTrack].begin() + n, guitarRaw.begin());
+            offlineBleed.process (works[(size_t) micTrack].data(), guitarRaw.data(), n);
+            // ... and, for a mic'd guitar, the voice out of the guitar mic (the cleaned vocal is the reference)
+            if (guitarMic) vocalOutOfGuitar.process (works[(size_t) refTrack].data(), works[(size_t) micTrack].data(), n);
+        }
+        if (balance) offlineBalancer.process (ins.data(), roles.data(), numT, n);
+        for (int i = 0; i < numT; ++i)
+        {
+            if (anySolo && ! trackSolo[(size_t) i].load()) continue;
+            auto& work = works[(size_t) i];
             offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
         }
         if (progress && ! progress ((float) pos / (float) (len + tail))) return {};
@@ -1094,7 +1199,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     return out;
 }
 
-AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::function<bool (float)> progress)
+AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::function<bool (float)> progress, const juce::String& fileName)
 {
     ExportResult res;
     if (takeIndex < 0 || takeIndex >= takes.size()) { res.message = "Select a take first."; return res; }
@@ -1113,6 +1218,7 @@ AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::func
     juce::String base = songName + " - Take " + juce::String (takes[takeIndex].number) + " - Master";
     for (auto& st : takes[takeIndex].stems)
         if (takes[takeIndex].trackFiles.isEmpty() && (st.group == "song" || st.group == "import")) { base = st.name + " - SpasiX Master"; break; }
+    if (juce::File::createLegalFileName (fileName.trim()).isNotEmpty()) base = juce::File::createLegalFileName (fileName.trim());
     res = writeMaster (l, r, fs, base, progress);
     if (res.ok) markTake (takeIndex, takes[takeIndex].chainApplied, takes[takeIndex].bandDone, true);
     return res;
@@ -1461,7 +1567,7 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
     return {};
 }
 
-void AudioEngine::saveMix()
+void AudioEngine::writeMix (const juce::File& file)
 {
     auto o = SettingsIO::obj();
     SettingsIO::set (o, "session", SettingsIO::toVar (session));
@@ -1474,15 +1580,39 @@ void AudioEngine::saveMix()
     SettingsIO::set (o, "master", SettingsIO::toVar (masterSettings));
     SettingsIO::set (o, "cleanDefaults", true);
     SettingsIO::set (o, "bleedOptIn", true);
-    auto folder = getSongFolder();
-    folder.createDirectory();
-    folder.getChildFile ("mix.json").replaceWithText (juce::JSON::toString (o));
+    SettingsIO::set (o, "balance", balanceOn.load());
+    file.getParentDirectory().createDirectory();
+    file.replaceWithText (juce::JSON::toString (o));
+}
+
+void AudioEngine::saveMix()
+{
+    writeMix (getSongFolder().getChildFile ("mix.json"));
+    getSongFolder().getChildFile ("mix.autosave.json").deleteFile();
     mixDirty = false;
+    unsavedChanges = false;
+}
+
+void AudioEngine::autosaveMix()
+{
+    writeMix (getSongFolder().getChildFile ("mix.autosave.json"));
+    mixDirty = false;
+    unsavedChanges = true;
+}
+
+void AudioEngine::discardUnsaved()
+{
+    getSongFolder().getChildFile ("mix.autosave.json").deleteFile();
+    mixDirty = false;
+    unsavedChanges = false;
 }
 
 void AudioEngine::loadMix()
 {
-    const auto f = getSongFolder().getChildFile ("mix.json");
+    // unsaved changes from last time (SpasiX closed without asking - crash, Windows update) come back
+    const auto autosave = getSongFolder().getChildFile ("mix.autosave.json");
+    unsavedChanges = autosave.existsAsFile();
+    const auto f = unsavedChanges ? autosave : getSongFolder().getChildFile ("mix.json");
     if (! f.existsAsFile()) return;
     const auto o = juce::JSON::parse (f);
     if (! o.isObject()) return;
@@ -1494,6 +1624,7 @@ void AudioEngine::loadMix()
         session = s;
         // the bleed cleaner used to be on by default and can make a voice thin; it's opt-in now
         if (! o.hasProperty ("bleedOptIn")) session.bleedCancel = false;
+        balanceOn = o.hasProperty ("balance") ? (bool) o["balance"] : true;
         if (auto* arr = o["tracks"].getArray())
             for (int i = 0; i < juce::jmin (maxTracks, arr->size()); ++i)
             {
@@ -1729,19 +1860,32 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     if (playing || live)
     {
         // Split Rig: subtract guitar bleed from the vocal mic using the guitar line as reference
-        if (session.mode == RecordingMode::SplitRig && session.bleedCancel && numTracks >= 2 && (playing || monitorFx))
+        if (session.bleedCancel && numTracks >= 2 && (playing || monitorFx) && ! fxBypass.load())
         {
+            // playback follows the take's own tracks; live monitoring follows the setup
             int ref = -1, mic = -1;
             for (int t = 0; t < numTracks; ++t)
             {
-                if (session.tracks[(size_t) t].isBleedReference && ref < 0) ref = t;
-                else if (session.tracks[(size_t) t].source == SourceType::Vocal && mic < 0) mic = t;
+                const int role = playing ? liveRoles[(size_t) t]
+                               : session.tracks[(size_t) t].source == SourceType::Vocal ? (int) Balancer::Vocal
+                               : session.tracks[(size_t) t].isBleedReference ? (int) Balancer::Guitar : (int) Balancer::Other;
+                if (role == Balancer::Guitar && ref < 0) ref = t;
+                else if (role == Balancer::Vocal && mic < 0) mic = t;
             }
-            if (ref >= 0 && mic >= 0)
+            if (ref >= 0 && mic >= 0 && numSamples <= (int) stemTmpL.size())
             {
-                bleed.process (scratch.getWritePointer (mic), scratch.getReadPointer (ref), numSamples);
+                std::copy (scratch.getReadPointer (ref), scratch.getReadPointer (ref) + numSamples, stemTmpL.begin());
+                bleed.process (scratch.getWritePointer (mic), stemTmpL.data(), numSamples);
                 bleedReduction = bleed.getApproxReductionDb();
+                if (playing && liveGuitarMic) bleed2.process (scratch.getWritePointer (ref), scratch.getReadPointer (mic), numSamples);
             }
+        }
+        // AI balance after the bleed cleaning (the cleaner needs the guitar line untouched)
+        if (playing && balanceOn.load() && ! fxBypass.load())
+        {
+            std::array<float*, maxTracks> ins {};
+            for (int t = 0; t < maxTracks; ++t) ins[(size_t) t] = scratch.getWritePointer (t);
+            balancer.process (ins.data(), liveRoles.data(), maxTracks, numSamples);
         }
 
         bool anySolo = false;

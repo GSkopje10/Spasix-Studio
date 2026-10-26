@@ -327,9 +327,10 @@ namespace
                 .insert (eqs ({ { true, K::Peak, 220, -2.5f, 1.8f }, { true, K::LowShelf, 100, 2.5f, 0.7f }, { true, K::Peak, 4000, 1.5f, 1.2f }, { true, K::HighShelf, 12000, 2.5f, 0.7f } }, "Guitar EQ"))
                 .insert (compModule (-22, 2.0f, 25, 180, 2.0f, "Leveler"))
                 .reverb (0.18f, 0.7f, 0.6f, 35)));
-        v.push_back (mine ("Pickup To Real Acoustic", "Your guitar's pickup (DI) made to sound like a mic'd acoustic: no quack, real body.", S::AcousticGuitarDI,
+        v.push_back (mine ("Pickup To Real Acoustic", "Your guitar's pickup (DI) made to sound like a mic'd acoustic: no quack, no brittle fizz, real body.", S::AcousticGuitarDI,
             Builder().hpf (70).body (0.75f).chain ("Pickup To Real Acoustic")
-                .insert (eqs ({ { true, K::Peak, 1000, -2.5f, 1.2f }, { true, K::Peak, 2500, -1.5f, 2.0f }, { true, K::LowShelf, 120, 1.5f, 0.7f }, { true, K::HighShelf, 11000, 2.0f, 0.7f } }, "Anti-quack EQ"))
+                .insert (eqs ({ { true, K::Peak, 1000, -2.5f, 1.2f }, { true, K::Peak, 2500, -1.5f, 2.0f }, { true, K::LowShelf, 120, 1.5f, 0.7f }, { true, K::HighCut, 10000, 0, 0.7f } }, "Anti-quack EQ"))
+                .insert (eqs ({ { true, K::HighShelf, 6500, -2.5f, 0.7f } }, "Piezo fizz tamer"))
                 .insert (compModule (-20, 3.0f, 15, 140, 2.5f, "Leveler"))
                 .reverb (0.16f, 0.6f, 0.55f, 25).fader (-2)));
         v.push_back (mine ("Warm Acoustic Body", "Round, warm guitar with a full body and soft top - for ballads behind the voice.", S::AcousticGuitarMic,
@@ -344,12 +345,14 @@ namespace
                 .reverb (0.12f, 0.5f, 0.5f, 20).fader (-3)));
         v.push_back (mine ("Deep Ballad Guitar (pickup)", "Pickup guitar made deep and wide for slow songs: warm lows, no quack, long soft hall.", S::AcousticGuitarDI,
             Builder().hpf (60).body (0.85f).chain ("Deep Ballad Guitar")
-                .insert (eqs ({ { true, K::Peak, 1000, -3.0f, 1.2f }, { true, K::LowShelf, 110, 2.5f, 0.7f }, { true, K::Peak, 2600, -1.5f, 2.0f }, { true, K::HighShelf, 10000, 1.5f, 0.7f } }, "Deep EQ"))
+                .insert (eqs ({ { true, K::Peak, 1000, -3.0f, 1.2f }, { true, K::LowShelf, 110, 2.5f, 0.7f }, { true, K::Peak, 2600, -1.5f, 2.0f }, { true, K::HighCut, 9500, 0, 0.7f } }, "Deep EQ"))
+                .insert (eqs ({ { true, K::HighShelf, 6000, -3.0f, 0.7f } }, "Piezo fizz tamer"))
                 .insert (compModule (-20, 2.5f, 20, 180, 2.5f, "Leveler"))
                 .warmth (0.2f).reverb (0.2f, 0.85f, 0.65f, 40).fader (-2)));
         v.push_back (mine ("Fingerpick Intimate (pickup)", "Pickup guitar for fingerpicking: detailed, close and natural with a small room.", S::AcousticGuitarDI,
             Builder().hpf (70).body (0.7f).chain ("Fingerpick Intimate")
-                .insert (eqs ({ { true, K::Peak, 1100, -2.0f, 1.2f }, { true, K::Peak, 4500, 1.5f, 1.2f }, { true, K::LowShelf, 130, 1.5f, 0.7f }, { true, K::HighShelf, 12000, 2.0f, 0.7f } }, "Detail EQ"))
+                .insert (eqs ({ { true, K::Peak, 1100, -2.0f, 1.2f }, { true, K::Peak, 4500, 1.5f, 1.2f }, { true, K::LowShelf, 130, 1.5f, 0.7f }, { true, K::HighCut, 11000, 0, 0.7f } }, "Detail EQ"))
+                .insert (eqs ({ { true, K::HighShelf, 7000, -2.0f, 0.7f } }, "Piezo fizz tamer"))
                 .insert (compModule (-22, 2.0f, 25, 160, 2.0f, "Leveler"))
                 .reverb (0.13f, 0.45f, 0.5f, 15).fader (-2)));
 

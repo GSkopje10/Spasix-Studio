@@ -53,6 +53,11 @@ namespace PresetLibrary
         juce::StringArray problems, approximated;
         for (auto& f : files)
         {
+            if (f.hasFileExtension ("vstpreset"))
+            {
+                problems.add (f.getFileName() + ": a single plug-in preset - in Cubase, right-click the track > Save Track Preset, then import that.");
+                continue;
+            }
             const auto chain = spasix::importCubaseTrackPreset (f.loadFileAsString().toStdString(), f.getFileNameWithoutExtension().toStdString());
             if (! chain.error.empty()) { problems.add (f.getFileName() + ": " + juce::String (chain.error)); continue; }
             f.copyFileTo (folder().getChildFile (f.getFileName()));
@@ -68,9 +73,32 @@ namespace PresetLibrary
         return msg;
     }
 
-    bool acceptsImportedChains (spasix::SourceType s)
+    juce::Array<juce::File> cubaseFolders()
     {
-        return s == spasix::SourceType::Vocal || s == spasix::SourceType::OneMicCombined || s == spasix::SourceType::PhoneOrLaptopMic;
+        juce::Array<juce::File> dirs;
+        const auto appData = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);   // ...\AppData\Roaming
+        const auto docs = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        for (auto d : { appData.getChildFile ("Steinberg").getChildFile ("Track Presets"),
+                        appData.getChildFile ("Steinberg"),
+                        docs.getChildFile ("Steinberg"),
+                        docs.getChildFile ("Cubase Projects"),
+                        juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Downloads") })
+            if (d.isDirectory()) dirs.addIfNotAlreadyThere (d);
+        return dirs;
+    }
+
+    juce::Array<juce::File> findCubasePresets()
+    {
+        juce::Array<juce::File> found;
+        for (auto& d : cubaseFolders())
+            for (auto& f : d.findChildFiles (juce::File::findFiles, true, "*.trackpreset"))
+                if (! f.isAChildOf (folder())) found.addIfNotAlreadyThere (f);
+        return found;
+    }
+
+    bool acceptsImportedChains (spasix::SourceType)
+    {
+        return true;   // your Cubase chains are offered on every track - vocal, guitar or the whole song
     }
 
     std::vector<Entry> forSource (spasix::SourceType source)
@@ -165,14 +193,15 @@ namespace PresetLibrary
         // the track's own kind first, then its neighbour (mic <-> pickup, vocal <-> one mic)
         auto rank = [&] (SourceType s) { return s == source ? 0 : 1; };
 
-        std::vector<std::pair<int, Entry>> mineList, spasixList;
+        std::vector<std::pair<int, Entry>> mineList, spasixList, signature;
         std::vector<Entry> song, cubase;
         for (auto& p : presetLibrary())
         {
             if (! fits (p.source)) continue;
             const bool mine = ! p.family.empty();
-            Entry e { juce::String (p.name), mine ? juce::String (p.family) : familyOf (p.source), juce::String (p.description), p.settings, false };
-            (mine ? mineList : spasixList).push_back ({ rank (p.source), e });
+            const bool sig = juce::String (p.name).startsWith ("Signature");
+            Entry e { juce::String (p.name), sig ? juce::String ("Your signature") : mine ? juce::String (p.family) : familyOf (p.source), juce::String (p.description), p.settings, false };
+            (sig ? signature : mine ? mineList : spasixList).push_back ({ rank (p.source), e });
         }
         auto sorted = [] (std::vector<std::pair<int, Entry>>& v)
         {
@@ -196,6 +225,7 @@ namespace PresetLibrary
         if (forSong || acceptsImportedChains (source)) for (auto& e : imported()) cubase.push_back (e);
 
         std::vector<Entry> out;
+        for (auto& e : sorted (signature)) out.push_back (e);
         for (auto& e : sorted (mineList)) out.push_back (e);
         for (auto* v : { &song, &spasix, &cubase }) out.insert (out.end(), v->begin(), v->end());
         out.insert (out.end(), effects().begin(), effects().end());

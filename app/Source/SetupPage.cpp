@@ -274,6 +274,14 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
     swapButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     swapButton.setTooltip ("Your vocal mic and guitar are in the other inputs? One click swaps them - SpasiX remembers it.");
     swapButton.onClick = [this] { swapInputs(); };
+    detectButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.3f));
+    detectButton.setTooltip ("Sing for 4 seconds WITHOUT playing - SpasiX hears which input your mic is in and sets the tracks the right way round.");
+    detectButton.onClick = [this]
+    {
+        detecting = true;
+        engine.startSoundCheck (4.0);
+        checkResults.setText ("FINDING YOUR VOCAL INPUT...\nSing (or talk) into your mic now - don't play the guitar. 4 seconds.", false);
+    };
     soundCheckButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.3f));
     soundCheckButton.onClick = [this]
     {
@@ -293,7 +301,7 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
     }
 
     for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &inputLabel, &outputLabel, &inputInfo,
-                                                             &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton, &swapButton,
+                                                             &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton, &swapButton, &detectButton,
                                                              &soundCheckButton, &checkResults, &tips, &useScarlett, &searchAgain, &getDriver })
         addAndMakeVisible (c);
     tips.setFont (Theme::font (15.0f));
@@ -492,6 +500,7 @@ void SetupPage::rebuildRows()
         else if (isGuitar (tr.source) && guitarIn < 0) guitarIn = tr.inputChannel;
     }
     swapButton.setVisible (vocalIn >= 0 && guitarIn >= 0);
+    detectButton.setVisible (swapButton.isVisible());
     swapButton.setButtonText ("Vocal in input " + juce::String (vocalIn + 1) + ", guitar in " + juce::String (guitarIn + 1) + "   -   SWAP");
     resized();
     repaint();
@@ -589,6 +598,41 @@ void SetupPage::changeListenerCallback (juce::ChangeBroadcaster* src)
 void SetupPage::showSoundCheckResults()
 {
     const auto results = engine.getSoundCheckResults();
+    if (detecting)
+    {
+        detecting = false;
+        const auto& s = engine.getSession();
+        int v = -1, g = -1;
+        for (int i = 0; i < (int) s.tracks.size(); ++i)
+        {
+            if (s.tracks[(size_t) i].source == SourceType::Vocal && v < 0) v = i;
+            else if (isGuitar (s.tracks[(size_t) i].source) && g < 0) g = i;
+        }
+        if (v < 0 || g < 0 || v >= (int) results.size() || g >= (int) results.size()) return;
+        const float pv = results[(size_t) v].peakDb, pg = results[(size_t) g].peakDb;
+        juce::String text;
+        if (juce::jmax (pv, pg) < -50.0f)
+            text = "I didn't hear anything on either input. Check the mic cable, 48V (condensers only) and turn the GAIN up, then try again.";
+        else if (pg > pv + 6.0f)
+        {
+            swapInputs();
+            const auto& now = engine.getSession();
+            text = "Your voice came in on input " + juce::String (now.tracks[(size_t) v].inputChannel + 1) + " - fixed: Lead Vocal is input "
+                 + juce::String (now.tracks[(size_t) v].inputChannel + 1) + ", Guitar is input " + juce::String (now.tracks[(size_t) g].inputChannel + 1)
+                 + ". SpasiX remembers this.";
+        }
+        else if (pv > pg + 6.0f)
+            text = "All good: your voice is on input " + juce::String (s.tracks[(size_t) v].inputChannel + 1) + " - the tracks are the right way round.";
+        if (pv > pg + 6.0f || pg > pv + 6.0f)
+        {
+            engine.setBleedCancel (true);   // inputs confirmed: the guitar line can now clean the vocal mic
+            text << "\nGuitar bleed cleaning is ON: the guitar is taken back out of the vocal mic when you play back and export.";
+        }
+        else
+            text = "Both inputs were about as loud, so I couldn't tell. Sing again without playing the guitar - or press SWAP yourself.";
+        checkResults.setText ("FIND MY VOCAL INPUT\n" + text, false);
+        return;
+    }
     juce::String text;
     const auto& s = engine.getSession();
     for (size_t t = 0; t < results.size(); ++t)
@@ -735,7 +779,8 @@ void SetupPage::resized()
         if (addButton.isVisible()) { addButton.setBounds (actions.removeFromLeft (200)); actions.removeFromLeft (10); }
         soundCheckButton.setBounds (actions.removeFromLeft (180));
         actions.removeFromLeft (10);
-        if (swapButton.isVisible()) swapButton.setBounds (actions.removeFromLeft (juce::jmin (330, actions.getWidth())));
+        if (swapButton.isVisible()) { swapButton.setBounds (actions.removeFromLeft (juce::jmin (300, actions.getWidth()))); actions.removeFromLeft (10); }
+        if (detectButton.isVisible()) detectButton.setBounds (actions.removeFromLeft (juce::jmin (190, actions.getWidth())));
         p.removeFromTop (6);
         if (bleedToggle.isVisible()) bleedToggle.setBounds (p.removeFromTop (26));
         p.removeFromTop (4);

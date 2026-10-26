@@ -47,8 +47,8 @@ namespace MixSummary
 
     inline juce::String hearing (AudioEngine& e)
     {
-        if (e.isFxBypassed()) return "DRY - exactly as recorded, no effects";
-        return e.isMasterPreview() ? "EFFECTS + MASTERING - as it will be exported" : "EFFECTS - your presets and effects, not mastered yet";
+        if (e.isFxBypassed()) return "BEFORE - exactly as recorded, no effects";
+        return e.isMasterPreview() ? "AFTER + MASTER - as it will be exported" : "AFTER - your presets and effects, not mastered yet";
     }
 
     inline juce::String text (AudioEngine& e)
@@ -71,7 +71,7 @@ namespace MixSummary
         }
         lines.add ("AI backing vocals:  " + (bv > 0 ? juce::String (bv) + " parts" : juce::String ("none")));
         const auto m = e.getMasterSettings();
-        lines.add ("Mastering:  " + juce::String (spasix::toString (m.target)) + (e.isMasterPreview() ? "  - ON, you're hearing it" : "  - added when you export (switch MASTERED on to hear it)"));
+        lines.add ("Mastering:  " + juce::String (spasix::toString (m.target)) + (e.isMasterPreview() ? "  - ON, you're hearing it" : "  - added when you export (press AFTER + MASTER to hear it)"));
         lines.add ("You hear:  " + hearing (e));
         return lines.joinIntoString ("\n");
     }

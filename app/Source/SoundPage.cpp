@@ -71,7 +71,7 @@ namespace
 
 // ======================================================================= track card
 
-class SoundPage::TrackCard : public juce::Component, public juce::DragAndDropTarget
+class SoundPage::TrackCard : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient
 {
 public:
     TrackCard (SoundPage& p, TrackRef r) : ref (r), page (p)
@@ -89,6 +89,27 @@ public:
         mute.onClick = [this] { page.setMuted (ref, mute.getToggleState()); };
         addAndMakeVisible (volume);
         addAndMakeVisible (mute);
+        reverb.setSliderStyle (juce::Slider::LinearHorizontal);
+        reverb.setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 20);
+        reverb.setRange (0.0, 40.0, 1.0);
+        reverb.setTextValueSuffix (" %");
+        reverb.setColour (juce::Slider::trackColourId, Theme::violet);
+        reverb.setTooltip ("How much reverb on this track. 0 = dry, 8-14 % = natural studio, 20 %+ = big and dreamy.");
+        reverb.onValueChange = [this] { page.setReverbAmount (ref, (float) reverb.getValue() / 100.0f); };
+        for (auto* l : { &volLabel, &revLabel })
+        {
+            l->setFont (Theme::font (11.0f, true));
+            l->setColour (juce::Label::textColourId, Theme::textDim);
+            addAndMakeVisible (l);
+        }
+        addAndMakeVisible (reverb);
+        fxOn.setClickingTogglesState (true);
+        fxOn.setColour (juce::TextButton::buttonOnColourId, Theme::green.darker (0.35f));
+        fxOn.setColour (juce::TextButton::buttonColourId, Theme::bg1);
+        fxOn.setTooltip ("One click: this track's preset ON (AFTER) or OFF (BEFORE, dry) - hear what it does while it plays.");
+        fxOn.onClick = [this] { page.setFxOn (ref, fxOn.getToggleState()); refresh(); };
+        addAndMakeVisible (fxOn);
+        refresh();
     }
 
     void paint (juce::Graphics& g) override
@@ -101,13 +122,36 @@ public:
         g.drawRoundedRectangle (r, 10.0f, hover ? 2.5f : 1.2f);
 
         auto inner = r.reduced (14, 8);
-        auto top = inner.removeFromTop (22);
+        auto top = inner.removeFromTop (26);
+        top.removeFromRight (fxOn.isVisible() ? 140.0f : 0.0f);
         g.setColour (Theme::text);
-        g.setFont (Theme::font (15.0f, true));
-        g.drawText (page.nameOf (ref), top.removeFromLeft (top.getWidth() * 0.55f), juce::Justification::centredLeft, true);
-        g.setColour (Theme::textDim);
-        g.setFont (Theme::font (12.0f));
-        g.drawText (page.subtitleOf (ref), top, juce::Justification::centredRight, true);
+        g.setFont (Theme::font (16.0f, true));
+        const auto name = page.nameOf (ref);
+        const float nameW = juce::jmin (top.getWidth() * 0.35f, 30.0f + (float) name.length() * 9.5f);
+        g.drawText (name, top.removeFromLeft (nameW), juce::Justification::centredLeft, true);
+        if (page.editable (ref))
+        {
+            // the preset in use, big and obvious
+            const auto preset = page.rackNameOf (ref);
+            const bool has = ! page.rackOf (ref).empty();
+            const bool on = has && page.fxOnOf (ref);
+            auto pill = top.withTrimmedLeft (6).withTrimmedRight (6);
+            const auto text = ! has ? juce::String ("NO PRESET  -  dry, as recorded")
+                                    : (on ? juce::String ("PRESET:  ") : juce::String ("PRESET OFF:  ")) + (preset.isNotEmpty() ? preset : juce::String ("Custom effects"));
+            pill = pill.withWidth (juce::jmin (pill.getWidth(), 40.0f + (float) text.length() * 8.2f));
+            g.setColour ((! has ? Theme::textDim : on ? Theme::gold : Theme::textDim).withAlpha (on ? 0.22f : 0.1f));
+            g.fillRoundedRectangle (pill, 8.0f);
+            g.setColour (! has ? Theme::textDim : on ? Theme::gold : Theme::textDim);
+            g.drawRoundedRectangle (pill, 8.0f, on ? 1.6f : 1.0f);
+            g.setFont (Theme::font (14.0f, true));
+            g.drawText (text, pill.reduced (10, 0), juce::Justification::centredLeft, true);
+        }
+        else
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (12.0f));
+            g.drawText (page.subtitleOf (ref), top, juce::Justification::centredLeft, true);
+        }
 
         inner.removeFromTop (4);
         auto chips = inner.removeFromTop (22);
@@ -121,6 +165,7 @@ public:
                 g.drawText (hover ? "Drop here" : "No effects - drag a preset or effect here", chips, juce::Justification::centredLeft);
             }
             float x = chips.getX();
+            chipRects.clear();
             for (auto& m : rack)
             {
                 const auto t = moduleTitle (m);
@@ -132,6 +177,12 @@ public:
                 g.setColour (m.bypass ? Theme::textDim : Theme::text);
                 g.setFont (Theme::font (11.5f, true));
                 g.drawText (t, c, juce::Justification::centred, true);
+                if (m.bypass)
+                {
+                    g.setColour (Theme::red.withAlpha (0.7f));
+                    g.drawLine (c.getX() + 6, c.getCentreY(), c.getRight() - 6, c.getCentreY(), 1.5f);
+                }
+                chipRects.push_back (c);
                 x += w + 5;
             }
         }
@@ -146,13 +197,37 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (14, 8);
+        fxOn.setBounds (r.getRight() - 130, r.getY() + 1, 130, 26);
         auto bottom = r.removeFromBottom (26);
         mute.setBounds (bottom.removeFromRight (34));
         bottom.removeFromRight (8);
+        const bool fx = page.editable (ref);
+        reverb.setVisible (fx); revLabel.setVisible (fx);
+        if (fx)
+        {
+            auto rv = bottom.removeFromRight (bottom.getWidth() * 2 / 5);
+            revLabel.setBounds (rv.removeFromLeft (58));
+            reverb.setBounds (rv);
+            bottom.removeFromRight (12);
+        }
+        volLabel.setBounds (bottom.removeFromLeft (58));
         volume.setBounds (bottom);
     }
 
-    void mouseDown (const juce::MouseEvent&) override { page.select (ref); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        page.select (ref);
+        for (size_t i = 0; i < chipRects.size(); ++i)
+            if (chipRects[i].contains (e.position)) { page.toggleModule (ref, (int) i); break; }   // click a chip: that effect on / off
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        bool overChip = false;
+        for (auto& c : chipRects) overChip |= c.contains (e.position);
+        setMouseCursor (overChip ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        setTooltip (overChip ? "Click to switch this effect on / off" : juce::String());
+    }
 
     bool isInterestedInDragSource (const SourceDetails& d) override { return page.editable (ref) && page.entryFromDrag (d.description) != nullptr; }
     void itemDragEnter (const SourceDetails&) override { hover = true; repaint(); }
@@ -173,6 +248,12 @@ public:
     {
         volume.setValue (page.volumeOf (ref), juce::dontSendNotification);
         mute.setToggleState (page.mutedOf (ref), juce::dontSendNotification);
+        if (page.editable (ref) && ! reverb.isMouseButtonDown())
+            reverb.setValue (juce::roundToInt (page.reverbAmountOf (ref) * 100.0f), juce::dontSendNotification);
+        const bool has = page.editable (ref) && ! page.rackOf (ref).empty();
+        fxOn.setVisible (has);
+        fxOn.setToggleState (has && page.fxOnOf (ref), juce::dontSendNotification);
+        fxOn.setButtonText (fxOn.getToggleState() ? "PRESET ON" : "PRESET OFF");
         repaint();
     }
 
@@ -180,8 +261,10 @@ public:
 
 private:
     SoundPage& page;
-    juce::Slider volume;
-    juce::TextButton mute { "M" };
+    juce::Slider volume, reverb;
+    juce::Label volLabel { {}, "VOLUME" }, revLabel { {}, "REVERB" };
+    juce::TextButton mute { "M" }, fxOn { "PRESET ON" };
+    std::vector<juce::Rectangle<float>> chipRects;
     bool hover = false;
 };
 
@@ -205,6 +288,7 @@ public:
     {
         on.setToggleState (! m.bypass, juce::dontSendNotification);
         on.onClick = [this] { value.bypass = ! on.getToggleState(); commit (value); repaint(); };
+        on.setTooltip ("Switch just this effect on / off while the song plays - hear exactly what it does.");
         removeButton.onClick = [this] { if (remove) remove(); };
         removeButton.setTooltip ("Remove this effect");
         addAndMakeVisible (on);
@@ -230,15 +314,16 @@ public:
         g.fillRoundedRectangle (r, 10.0f);
         g.setColour (moduleColour (value.type).withAlpha (value.bypass ? 0.3f : 0.9f));
         g.fillRoundedRectangle (r.withHeight (4.0f), 2.0f);
+        auto titleRow = r.reduced (12, 6).removeFromTop (22).withTrimmedLeft (34).withTrimmedRight (30);
+        auto badge = titleRow.removeFromRight (44).reduced (0, 2);
         g.setColour (value.bypass ? Theme::textDim : Theme::text);
         g.setFont (Theme::font (13.5f, true));
-        g.drawText (moduleTitle (value), r.reduced (12, 6).removeFromTop (22).withTrimmedLeft (34).withTrimmedRight (30), juce::Justification::centredLeft, true);
-        if (value.bypass)
-        {
-            g.setColour (Theme::textDim);
-            g.setFont (Theme::font (11.0f));
-            g.drawText ("OFF", r.reduced (12, 6).removeFromBottom (14), juce::Justification::centredRight);
-        }
+        g.drawText (moduleTitle (value), titleRow, juce::Justification::centredLeft, true);
+        g.setColour ((value.bypass ? Theme::red : Theme::green).withAlpha (0.25f));
+        g.fillRoundedRectangle (badge, 5.0f);
+        g.setColour (value.bypass ? Theme::red.brighter (0.3f) : Theme::green);
+        g.setFont (Theme::font (11.0f, true));
+        g.drawText (value.bypass ? "OFF" : "ON", badge, juce::Justification::centred);
     }
 
     void resized() override
@@ -341,9 +426,9 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     original.onClick = [this] { setListen (Listen::Original); };
     improved.onClick = [this] { setListen (Listen::Improved); };
     mastered.onClick = [this] { setListen (Listen::Mastered); };
-    original.setTooltip ("Exactly as recorded / imported - no effects.");
-    improved.setTooltip ("With your effects and presets.");
-    mastered.setTooltip ("With effects and mastering - how the export will sound.");
+    original.setTooltip ("BEFORE: exactly as recorded / imported - no presets, no effects.");
+    improved.setTooltip ("AFTER: with the presets and effects on your tracks.");
+    mastered.setTooltip ("AFTER + MASTER: presets, effects and mastering - exactly how the export will sound.");
 
     for (auto* l : { &listenInfo, &status, &rackTitle, &emptyText, &browserHint })
     {
@@ -361,6 +446,14 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     summary.setFont (Theme::font (13.0f));
     summary.setJustificationType (juce::Justification::topLeft);
     summary.setMinimumHorizontalScale (0.85f);
+    bleedToggle.setTooltip ("Your vocal mic also hears the guitar. SpasiX uses the guitar line to take it back out, so the vocal track is just your voice "
+                            "and the guitar track is just the guitar. Recordings stay untouched - BEFORE always plays them as recorded.");
+    bleedToggle.onClick = [this]
+    {
+        engine.setBleedCancel (bleedToggle.getToggleState());
+        setStatus (bleedToggle.getToggleState() ? "Guitar removed from the vocal mic - press Play and compare with BEFORE." : "Bleed cleaning off: the vocal mic plays as recorded.",
+                   bleedToggle.getToggleState() ? Theme::green : Theme::amber);
+    };
     emptyText.setJustificationType (juce::Justification::centred);
     emptyText.setFont (Theme::font (16.0f));
     emptyText.setColour (juce::Label::textColourId, Theme::textDim);
@@ -368,6 +461,9 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     bvButton.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.4f));
     bvButton.setTooltip ("AI sings backing vocals from your own voice, on the parts where they fit (choruses first).");
     bvButton.onClick = [this] { aiBackingVocals(); };
+    levelButton.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.6f));
+    levelButton.setTooltip ("Sets every track to the studio-standard level: vocal in front (-18 dB average), guitar just under it (-21 dB). Change any fader after.");
+    levelButton.onClick = [this] { autoLevel (false); };
     checkButton.setTooltip ("The AI listens to your take: pitch, timing, level, noise - and tells you what to redo.");
     checkButton.onClick = [this] { if (onAICheck) onAICheck(); };
     importButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
@@ -391,22 +487,11 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     browser.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     aiButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     aiButton.onClick = [this] { aiBest(); };
-    cubaseButton.onClick = [this]
-    {
-        chooser = std::make_unique<juce::FileChooser> ("Import Cubase track presets", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.trackpreset");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
-                              [this] (const juce::FileChooser& fc)
-        {
-            if (fc.getResults().isEmpty()) return;
-            const auto msg = PresetLibrary::importFiles (fc.getResults());
-            rebuildBrowser();
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Cubase presets", msg);
-        });
-    };
+    cubaseButton.onClick = [this] { importCubase(); };
 
     for (auto* c : std::initializer_list<juce::Component*> { &timeline, &playButton, &stopButton, &original, &improved, &mastered, &listenInfo, &status,
-                                                             &bvButton, &checkButton, &importButton, &trackView, &rackTitle, &moduleView, &addEffect, &clearRack,
-                                                             &browser, &aiButton, &cubaseButton, &browserHint, &emptyText, &summary })
+                                                             &levelButton, &bvButton, &checkButton, &importButton, &trackView, &rackTitle, &moduleView, &addEffect, &clearRack,
+                                                             &browser, &aiButton, &cubaseButton, &browserHint, &emptyText, &summary, &bleedToggle })
         addAndMakeVisible (c);
     engine.addChangeListener (this);
     startTimerHz (10);
@@ -495,6 +580,57 @@ juce::String SoundPage::rackNameOf (TrackRef r) const
     return r.stem >= 0 && r.stem < (int) stems.size() ? stems[(size_t) r.stem].rackName : juce::String();
 }
 
+void SoundPage::toggleModule (TrackRef r, int index)
+{
+    auto rack = rackOf (r);
+    if (index < 0 || index >= (int) rack.size()) return;
+    auto& m = rack[(size_t) index];
+    m.bypass = ! m.bypass;
+    setRack (r, rack, rackNameOf (r));
+    setStatus (moduleTitle (m) + (m.bypass ? " OFF on " : " ON on ") + nameOf (r) + " - listen to the difference.", m.bypass ? Theme::amber : Theme::green);
+}
+
+bool SoundPage::fxOnOf (TrackRef r) const
+{
+    const auto rack = rackOf (r);
+    return std::any_of (rack.begin(), rack.end(), [] (const ModuleSettings& m) { return ! m.bypass; });
+}
+
+void SoundPage::setFxOn (TrackRef r, bool on)
+{
+    auto rack = rackOf (r);
+    if (rack.empty()) return;
+    for (auto& m : rack) m.bypass = ! on;
+    setRack (r, rack, rackNameOf (r));
+    setStatus (nameOf (r) + (on ? ":  preset ON - " + MixSummary::chain (rack, rackNameOf (r)) : juce::String (":  preset OFF - you hear this track dry")), on ? Theme::green : Theme::amber);
+}
+
+float SoundPage::reverbAmountOf (TrackRef r) const
+{
+    for (auto& m : rackOf (r)) if (m.type == ModuleType::Reverb && ! m.bypass) return m.mix;
+    return 0.0f;
+}
+
+void SoundPage::setReverbAmount (TrackRef r, float mix)
+{
+    if (! editable (r)) return;
+    auto rack = rackOf (r);
+    auto it = std::find_if (rack.begin(), rack.end(), [] (const ModuleSettings& m) { return m.type == ModuleType::Reverb; });
+    if (it == rack.end())
+    {
+        if (mix <= 0.001f) return;
+        ModuleSettings m;   // the Vocal Plate
+        m.type = ModuleType::Reverb; m.label = "Reverb";
+        m.reverb.roomSize = 0.72f; m.reverb.damping = 0.6f; m.reverb.preDelayMs = 50;
+        rack.push_back (m);
+        it = rack.end() - 1;
+    }
+    it->bypass = mix <= 0.001f;
+    it->mix = juce::jlimit (0.0f, 0.6f, mix);
+    it->outputDb = -20.0f * std::log10 (1.0f - it->mix);   // the dry voice stays as loud
+    setRack (r, rack, rackNameOf (r).isEmpty() ? juce::String ("Custom") : rackNameOf (r));
+}
+
 void SoundPage::setRack (TrackRef r, const std::vector<ModuleSettings>& rack, const juce::String& name)
 {
     if (r.track >= 0)
@@ -557,7 +693,7 @@ void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
     if (e.isEffect)
     {
         rack.insert (rack.end(), e.settings.inserts.begin(), e.settings.inserts.end());
-        setRack (r, rack, rackNameOf (r).isEmpty() ? juce::String ("Custom") : rackNameOf (r) + " +");
+        setRack (r, rack, rackNameOf (r).isEmpty() ? juce::String ("Custom") : rackNameOf (r));
         setStatus (e.name + " added to " + nameOf (r) + ".  Now on it:  " + MixSummary::chain (rack, {}), Theme::green);
         return;
     }
@@ -578,7 +714,7 @@ void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
         const bool clears = e.group == "For the whole song" && e.settings.inserts.empty();
         setRack (r, clears ? std::vector<ModuleSettings> {} : toStereoRack (e.settings), clears ? juce::String() : e.name);
     }
-    setStatus ("Added to " + nameOf (r) + ":  " + MixSummary::chain (rackOf (r), e.name) + ".  Press ORIGINAL to hear it dry, IMPROVED to hear it back.", Theme::green);
+    setStatus ("Added to " + nameOf (r) + ":  " + MixSummary::chain (rackOf (r), e.name) + ".  Press BEFORE / AFTER to compare.", Theme::green);
 }
 
 void SoundPage::select (TrackRef r)
@@ -624,7 +760,7 @@ void SoundPage::rebuildBrowser()
     for (int i = 0; i < (int) entries.size(); ++i)
     {
         const auto& e = entries[(size_t) i];
-        const juce::String g = e.group == "Cubase" ? "Your Cubase presets" : e.group == "SpasiX" ? "SpasiX presets" : e.group == "Your sound" ? "Your sound (made for you)" : e.group;
+        const juce::String g = e.group == "Cubase" ? "Your Cubase presets" : e.group == "SpasiX" ? "SpasiX presets" : e.group == "Your sound" ? "Your sound (made for you)" : e.group == "Your signature" ? "Your signature (built from your cover)" : e.group;
         if (g != group) { rows.push_back ({ true, g.toUpperCase(), -1 }); group = g; }
         rows.push_back ({ false, e.name, i });
     }
@@ -713,7 +849,7 @@ void SoundPage::setListen (Listen l)
         b->setColour (juce::TextButton::buttonColourId, on ? (which == Listen::Original ? Theme::cyan.darker (0.5f) : which == Listen::Improved ? Theme::violet : Theme::goldDeep) : Theme::bg1);
         b->setColour (juce::TextButton::textColourOffId, on ? Theme::text : Theme::textDim);
     }
-    listenInfo.setText (l == Listen::Original ? "Hearing: ORIGINAL - nothing added" : l == Listen::Improved ? "Hearing: IMPROVED - your effects" : "Hearing: MASTERED - as exported",
+    listenInfo.setText (l == Listen::Original ? "BEFORE - as recorded, nothing added" : l == Listen::Improved ? "AFTER - with your presets" : "AFTER + MASTER - as exported",
                         juce::dontSendNotification);
 }
 
@@ -726,6 +862,7 @@ void SoundPage::setStatus (const juce::String& text, juce::Colour c)
 void SoundPage::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     rebuildTracks();
+    if (bleedToggle.isVisible() != (engine.getSelectedTake() >= 0)) resized();
     if (engine.isFxBypassed() && listen != Listen::Original) setListen (Listen::Original);
     else if (! engine.isFxBypassed() && listen == Listen::Original) setListen (Listen::Improved);
 }
@@ -753,10 +890,11 @@ void SoundPage::timerCallback()
     if (busy) { spin += 0.15f; repaint (status.getBounds().expanded (40, 4)); }
     playButton.setButtonText (engine.getState() == AudioEngine::State::Playing ? "Playing..." : "Play");
     const bool have = hasMaterial();
-    for (auto* b : { &playButton, &original, &improved, &mastered, &bvButton, &aiButton }) b->setEnabled (have && ! busy);
+    for (auto* b : { &playButton, &original, &improved, &mastered, &bvButton, &aiButton, &levelButton }) b->setEnabled (have && ! busy);
     checkButton.setEnabled (have && ! busy);
     if (++summaryTick % 4 == 0)
     {
+        bleedToggle.setToggleState (engine.getSession().bleedCancel, juce::dontSendNotification);
         const auto t = MixSummary::text (engine);
         if (t != summary.getText()) summary.setText (t, juce::dontSendNotification);
     }
@@ -780,7 +918,7 @@ void SoundPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool
     auto box = juce::Rectangle<float> (2, 2, (float) w - 4, (float) h - 4);
     g.setColour (current ? Theme::violet.withAlpha (0.35f) : Theme::bg1);
     g.fillRoundedRectangle (box, 6.0f);
-    g.setColour (e.isEffect ? Theme::cyan : e.group == "Your sound" ? Theme::gold : e.group == "Cubase" ? Theme::green : Theme::violet);
+    g.setColour (e.isEffect ? Theme::cyan : e.group == "Your sound" || e.group == "Your signature" ? Theme::gold : e.group == "Cubase" ? Theme::green : Theme::violet);
     g.fillRoundedRectangle (box.withWidth (3.0f), 1.5f);
     g.setColour (Theme::text);
     g.setFont (Theme::font (13.0f, current));
@@ -839,42 +977,30 @@ void SoundPage::showSong (const juce::File& file)
 
 // ---------------------------------------------------------------- AI
 
-void SoundPage::aiBest()
+namespace
 {
-    if (! selected.valid() || ! editable (selected) || busy) return;
-    const int ti = engine.getSelectedTake();
-    if (ti < 0) return;
-    const auto take = engine.getTakes()[ti];
-    const auto ref = selected;
-    const auto source = sourceOf (ref);
-    auto cands = entries;
-    busy = true;
-    setStatus ("The AI is listening to " + nameOf (ref) + "...", Theme::cyan);
-    juce::Component::SafePointer<SoundPage> safe (this);
-    juce::Thread::launch ([safe, take, ref, source, cands]
+    /** Reads a track (or the song) and picks the best entry from the candidates. Runs on a background thread. */
+    PresetLibrary::Entry pickBest (const juce::File& file, bool song, SourceType source, const std::vector<PresetLibrary::Entry>& cands, juce::String& why)
     {
+        PresetLibrary::Entry pick;
         juce::AudioFormatManager fm; fm.registerBasicFormats();
-        juce::File file;
-        if (ref.track >= 0 && ref.track < take.trackFiles.size()) file = take.trackFiles[ref.track];
-        else for (auto& st : take.stems) if (isSongStem (st)) file = st.file;
         std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (file) };
-        if (rd == nullptr) { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->busy = false; }); return; }
+        if (rd == nullptr) return pick;
         juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
         rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
         if (rd->numChannels == 1) b.copyFrom (1, 0, b, 0, 0, b.getNumSamples());
         const double fs = rd->sampleRate;
         const int n = b.getNumSamples();
+        if (n < (int) fs) return pick;
 
-        PresetLibrary::Entry pick;
-        juce::String why;
-        if (ref.track < 0)
+        if (song)
         {
             std::vector<std::string> notes;
             const auto p = suggestSongPolish (b.getReadPointer (0), b.getReadPointer (1), n, fs, notes);
             pick.name = "AI suggestion"; pick.group = "For the whole song";
             pick.settings.hpfOn = false;
             pick.settings.inserts = buildSongChain (p);
-            juce::StringArray w; for (auto& s : notes) w.add (juce::String (s));
+            juce::StringArray w; for (auto& x : notes) w.add (juce::String (x));
             why = w.joinIntoString ("  ");
         }
         else if (source == SourceType::AcousticGuitarMic || source == SourceType::AcousticGuitarDI)
@@ -912,6 +1038,89 @@ void SoundPage::aiBest()
                 why = (top.isEmpty() ? juce::String() : "Best matches: " + top.joinIntoString (",  ") + ".  ") + juce::String (ranked[0].why);
             }
         }
+        return pick;
+    }
+
+    juce::File fileOf (const Take& take, SoundPage::TrackRef ref)
+    {
+        if (ref.track >= 0 && ref.track < take.trackFiles.size()) return take.trackFiles[ref.track];
+        for (auto& st : take.stems) if (isSongStem (st)) return st.file;
+        return {};
+    }
+}
+
+void SoundPage::importCubase()
+{
+    auto chooseFiles = [this]
+    {
+        auto start = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Steinberg").getChildFile ("Track Presets");
+        if (! start.isDirectory()) start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        chooser = std::make_unique<juce::FileChooser> ("Choose Cubase track presets (.trackpreset)", start, "*.trackpreset;*.vstpreset");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc)
+        {
+            if (fc.getResults().isEmpty()) return;
+            const auto msg = PresetLibrary::importFiles (fc.getResults());
+            rebuildBrowser();
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Cubase presets", msg);
+        });
+    };
+
+    const auto found = PresetLibrary::findCubasePresets();
+    juce::StringArray where;
+    for (auto& d : PresetLibrary::cubaseFolders()) where.add ("  " + d.getFullPathName());
+    const juce::String how =
+        "Cubase's own factory presets are locked inside Cubase - no other app can open them. To bring any preset over:\n"
+        "  1. In Cubase, load the preset on a track (or set up your vocal chain).\n"
+        "  2. Right-click the track name > 'Save Track Preset...' and give it a name.\n"
+        "  3. Come back here and press 'Import Cubase presets' - SpasiX finds it by itself.\n"
+        "(Single plug-in presets (.vstpreset) can't be read - save the whole track as a Track Preset.)";
+
+    if (found.isEmpty())
+    {
+        auto* w = new juce::AlertWindow ("No Cubase track presets found yet",
+            "SpasiX looked in:\n" + (where.isEmpty() ? juce::String ("  (no Steinberg folders on this computer)") : where.joinIntoString ("\n")) + "\n\n" + how,
+            juce::MessageBoxIconType::InfoIcon);
+        w->addButton ("Choose files myself...", 1);
+        w->addButton ("OK", 0, juce::KeyPress (juce::KeyPress::returnKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([chooseFiles] (int r) { if (r == 1) chooseFiles(); }), true);
+        return;
+    }
+    juce::StringArray names;
+    for (int i = 0; i < juce::jmin (12, found.size()); ++i) names.add ("  " + found[i].getFileNameWithoutExtension());
+    if (found.size() > 12) names.add ("  ... and " + juce::String (found.size() - 12) + " more");
+    auto* w = new juce::AlertWindow ("Found " + juce::String (found.size()) + " Cubase preset" + (found.size() == 1 ? "" : "s"),
+        names.joinIntoString ("\n") + "\n\nImport them all? They appear under YOUR CUBASE PRESETS - drag one onto a track.",
+        juce::MessageBoxIconType::QuestionIcon);
+    w->addButton ("Import all", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Choose files myself...", 2);
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, found, chooseFiles] (int r)
+    {
+        if (r == 2) { chooseFiles(); return; }
+        if (r != 1) return;
+        const auto msg = PresetLibrary::importFiles (found);
+        rebuildBrowser();
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Cubase presets", msg);
+    }), true);
+}
+
+void SoundPage::aiBest()
+{
+    if (! selected.valid() || ! editable (selected) || busy) return;
+    const int ti = engine.getSelectedTake();
+    if (ti < 0) return;
+    const auto take = engine.getTakes()[ti];
+    const auto ref = selected;
+    const auto source = sourceOf (ref);
+    auto cands = entries;
+    busy = true;
+    setStatus ("The AI is listening to " + nameOf (ref) + "...", Theme::cyan);
+    juce::Component::SafePointer<SoundPage> safe (this);
+    juce::Thread::launch ([safe, take, ref, source, cands]
+    {
+        juce::String why;
+        const auto pick = pickBest (fileOf (take, ref), ref.track < 0, source, cands, why);
         juce::MessageManager::callAsync ([safe, ref, pick, why]
         {
             if (safe == nullptr) return;
@@ -919,6 +1128,118 @@ void SoundPage::aiBest()
             if (pick.name.isEmpty()) { safe->setStatus ("The AI couldn't decide - try a preset by ear.", Theme::amber); return; }
             safe->applyEntry (ref, pick);
             safe->setStatus ("AI chose " + pick.name + ". " + why, Theme::green);
+        });
+    });
+}
+
+void SoundPage::autoLevel (bool quiet)
+{
+    const int ti = engine.getSelectedTake();
+    if (ti < 0 || ti >= engine.getTakes().size()) return;
+    const auto take = engine.getTakes()[ti];
+    struct Job { TrackRef ref; juce::File file; float target; juce::String name; };
+    std::vector<Job> jobs;
+    for (auto& r : trackList())
+    {
+        if (! editable (r) || r.track < 0) continue;   // a finished song keeps its own level
+        const auto src = sourceOf (r);
+        // standard levels (loudness of the singing / playing parts): vocal in front, instruments just under it
+        const float target = src == SourceType::Vocal || src == SourceType::OneMicCombined ? -18.0f : -21.0f;
+        jobs.push_back ({ r, fileOf (take, r), target, nameOf (r) });
+    }
+    if (jobs.empty()) { if (! quiet) setStatus ("Levels are for recorded tracks - a finished song keeps its own level (use AI master).", Theme::amber); return; }
+    if (! quiet) setStatus ("The AI is measuring every track...", Theme::cyan);
+    const int number = take.number;
+    juce::Component::SafePointer<SoundPage> safe (this);
+    juce::Thread::launch ([safe, jobs, number, quiet]
+    {
+        std::vector<std::pair<TrackRef, float>> out;
+        juce::StringArray lines;
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        for (auto& j : jobs)
+        {
+            std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (j.file) };
+            if (rd == nullptr) continue;
+            juce::AudioBuffer<float> b ((int) rd->numChannels, (int) rd->lengthInSamples);
+            rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+            const int block = juce::jmax (1, (int) (rd->sampleRate * 0.05));
+            std::vector<double> powers;
+            for (int start = 0; start + block <= b.getNumSamples(); start += block)
+            {
+                double p = 0;
+                for (int c = 0; c < b.getNumChannels(); ++c)
+                    for (int i = 0; i < block; ++i) { const float x = b.getSample (c, start + i); p += (double) x * x; }
+                powers.push_back (p / (block * b.getNumChannels()));
+            }
+            if (powers.empty()) continue;
+            const double peak = *std::max_element (powers.begin(), powers.end());
+            double sum = 0; int n = 0;
+            for (auto p : powers) if (p > peak * 0.001) { sum += p; ++n; }   // only the parts you sing / play (gate 30 dB under the loudest)
+            if (n == 0 || sum <= 0) continue;
+            const float rmsDb = (float) (10.0 * std::log10 (sum / n));
+            const float fader = juce::jlimit (-12.0f, 12.0f, std::round ((j.target - rmsDb) * 2.0f) / 2.0f);
+            out.push_back ({ j.ref, fader });
+            lines.add (j.name + " " + (fader >= 0 ? "+" : "") + juce::String (fader, 1) + " dB");
+        }
+        juce::MessageManager::callAsync ([safe, out, lines, number, quiet]
+        {
+            if (safe == nullptr) return;
+            const int sel = safe->engine.getSelectedTake();
+            if (sel < 0 || safe->engine.getTakes()[sel].number != number) return;
+            for (auto& [r, db] : out) safe->setVolume (r, db);
+            for (auto* c : safe->cards) c->refresh();
+            if (! quiet && ! lines.isEmpty())
+                safe->setStatus ("Levels set to the studio standard: " + lines.joinIntoString (",  ") + ".  Vocal in front, guitar just under it.", Theme::green);
+        });
+    });
+}
+
+void SoundPage::autoPickTake()
+{
+    const int ti = engine.getSelectedTake();
+    if (ti < 0 || ti >= engine.getTakes().size()) return;
+    const auto take = engine.getTakes()[ti];
+    if (take.trackFiles.isEmpty()) return;
+    struct Job { TrackRef ref; SourceType source; juce::String name; std::vector<PresetLibrary::Entry> cands; };
+    std::vector<Job> jobs;
+    for (int t = 0; t < juce::jmin (AudioEngine::maxTracks, take.trackFiles.size()); ++t)
+    {
+        TrackRef r; r.track = t;
+        const auto src = sourceOf (r);
+        jobs.push_back ({ r, src, nameOf (r), PresetLibrary::browser (false, src) });
+    }
+    const int number = take.number;
+    juce::Component::SafePointer<SoundPage> safe (this);
+    juce::Thread::launch ([safe, take, jobs, number]
+    {
+        std::vector<std::pair<Job, PresetLibrary::Entry>> picks;
+        for (auto& j : jobs)
+        {
+            juce::String why;
+            auto pick = pickBest (fileOf (take, j.ref), false, j.source, j.cands, why);
+            if (pick.name.isEmpty()) continue;
+            // a starting point, not a cathedral: keep the reverb natural - turn it up on the track if you want more
+            for (auto& m : pick.settings.inserts) if (m.type == ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
+            pick.settings.reverbSend = juce::jmin (pick.settings.reverbSend, 0.32f);
+            picks.push_back ({ j, pick });
+        }
+        juce::MessageManager::callAsync ([safe, picks, number]
+        {
+            if (safe == nullptr) return;
+            const int sel = safe->engine.getSelectedTake();
+            if (sel < 0 || safe->engine.getTakes()[sel].number != number) return;   // you moved on to another take
+            juce::StringArray done;
+            for (auto& [j, pick] : picks)
+            {
+                if (! safe->rackOf (j.ref).empty()) continue;   // you already chose something yourself
+                safe->applyEntry (j.ref, pick);
+                done.add (j.name + ": " + pick.name);
+            }
+            safe->autoLevel (true);
+            if (done.isEmpty()) return;
+            const auto msg = "AI added the best preset - " + done.joinIntoString (",  ") + ".  Your recording stays dry: press BEFORE / AFTER to compare.";
+            safe->setStatus (msg, Theme::green);
+            if (safe->onAutoPicked) safe->onAutoPicked (msg + "  Levels set to the studio standard.");
         });
     });
 }
@@ -1026,6 +1347,8 @@ void SoundPage::resized()
         else { checkButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
         bvButton.setBounds (h.removeFromRight (170).reduced (0, 3));
         h.removeFromRight (8);
+        levelButton.setVisible (! songMode);
+        if (! songMode) { levelButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
         listenInfo.setBounds (h);
     }
     status.setBounds (r.removeFromBottom (26).withTrimmedLeft (36));
@@ -1033,18 +1356,38 @@ void SoundPage::resized()
     r.removeFromTop (8);
 
     browserPanel = r.removeFromRight (juce::jlimit (260, 340, r.getWidth() / 4)).withTrimmedLeft (8);
-    timeline.setBounds (r.removeFromTop (juce::jmax (110, r.getHeight() * 22 / 100)));
+    // lanes big enough to see each track's waveform: ~70 px per lane
+    const int lanes = juce::jmax (1, (int) trackList().size());
+    timeline.setBounds (r.removeFromTop (juce::jlimit (120, juce::jmax (120, r.getHeight() * 32 / 100), 34 + lanes * 72)));
     r.removeFromTop (8);
-    rackPanel = r.removeFromBottom (juce::jmax (230, r.getHeight() * 52 / 100)).withTrimmedTop (4);
+    rackPanel = r.removeFromBottom (juce::jmax (220, r.getHeight() * 44 / 100)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
     summaryPanel = tracksPanel.removeFromRight (juce::jlimit (280, 440, tracksPanel.getWidth() * 42 / 100));
     summaryPanel.removeFromLeft (8);
-    summary.setBounds (summaryPanel.reduced (14, 10).withTrimmedTop (28));
+    {
+        auto sp = summaryPanel.reduced (14, 10).withTrimmedTop (28);
+        bool both = false;
+        const int sel = engine.getSelectedTake();
+        if (! songMode && sel >= 0 && sel < engine.getTakes().size())
+        {
+            bool v = false, g = false;
+            for (auto src : engine.getTakes()[sel].sources)
+            {
+                v |= src == (int) SourceType::Vocal;
+                g |= src == (int) SourceType::AcousticGuitarDI || src == (int) SourceType::AcousticGuitarMic || src == (int) SourceType::ElectricGuitarDI;
+            }
+            both = v && g;
+        }
+        bleedToggle.setVisible (both);
+        if (both) bleedToggle.setBounds (sp.removeFromBottom (24));
+        summary.setBounds (sp);
+    }
 
     {
         auto p = tracksPanel.reduced (12, 10).withTrimmedTop (30);
         trackView.setBounds (p);
-        const int cardH = 88;
+        // every track visible at once (no scrolling for vocal + guitar): cards shrink to fit, down to a compact 96 px
+        const int cardH = juce::jlimit (96, 104, cards.isEmpty() ? 100 : (p.getHeight() - 6 * (cards.size() - 1)) / cards.size());
         trackHolder.setSize (p.getWidth() - (cards.size() * (cardH + 6) > p.getHeight() ? trackView.getScrollBarThickness() : 0),
                              juce::jmax (p.getHeight(), cards.size() * (cardH + 6)));
         for (int i = 0; i < cards.size(); ++i) cards[i]->setBounds (0, i * (cardH + 6), trackHolder.getWidth(), cardH);

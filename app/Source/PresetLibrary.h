@@ -30,6 +30,11 @@ namespace PresetLibrary
 
     bool acceptsImportedChains (spasix::SourceType source);
 
+    /** Where Cubase keeps your own track presets (AppData\Roaming\Steinberg\Track Presets, Documents\Steinberg...). */
+    juce::Array<juce::File> cubaseFolders();
+    /** Every .trackpreset in those folders that isn't in SpasiX yet. */
+    juce::Array<juce::File> findCubasePresets();
+
     /** Single studio effects to drop onto a track (plate, hall, delay, compressor, de-esser, tape...). */
     const std::vector<Entry>& effects();
 

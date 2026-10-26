@@ -715,6 +715,24 @@ namespace
                 });
             };
             clear.onClick = [this] { engine.clearBackingTrack(); refresh(); };
+            swap.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
+            swap.onClick = [this]
+            {
+                auto s = engine.getSession();
+                int v = -1, g = -1;
+                for (int i = 0; i < (int) s.tracks.size(); ++i)
+                {
+                    const auto src = s.tracks[(size_t) i].source;
+                    if (src == SourceType::Vocal && v < 0) v = i;
+                    else if ((src == SourceType::AcousticGuitarDI || src == SourceType::AcousticGuitarMic || src == SourceType::ElectricGuitarDI) && g < 0) g = i;
+                }
+                if (v < 0 || g < 0) return;
+                std::swap (s.tracks[(size_t) v].inputChannel, s.tracks[(size_t) g].inputChannel);
+                if (auto* p = Theme::settings()) p->setValue ("vocalInput", s.tracks[(size_t) v].inputChannel == 1 ? 1 : 0);
+                engine.setSession (s);
+                refresh();
+            };
+            addChildComponent (swap);
             backingName.setFont (Theme::font (14.0f, true));
             styleText (summary, 14.0f);
             for (auto* c : std::initializer_list<juce::Component*> { &songCaption, &songName, &clickToggle, &tempo, &backingCaption, &load, &clear, &backingName, &summary })
@@ -751,10 +769,20 @@ namespace
             juce::String txt;
             txt << "Mode: " << toString (s.mode) << "\nTracks:\n";
             for (auto& t : s.tracks) txt << "   " << juce::String (t.name) << "  (" << toString (t.source) << ", input " << (t.inputChannel + 1) << ")\n";
+            int v = -1, g = -1;
+            for (int i = 0; i < (int) s.tracks.size(); ++i)
+            {
+                const auto src = s.tracks[(size_t) i].source;
+                if (src == SourceType::Vocal && v < 0) v = i;
+                else if ((src == SourceType::AcousticGuitarDI || src == SourceType::AcousticGuitarMic || src == SourceType::ElectricGuitarDI) && g < 0) g = i;
+            }
+            swap.setVisible (v >= 0 && g >= 0);
             txt << "Listening on: " << engine.getOutputDeviceName() << (engine.isBluetoothOutput() ? "  (Bluetooth - delay compensated)" : "") << "\n";
-            txt << "\nPress Start: SpasiX opens the Record tab. Hit the big REC button (or the R key) when you're ready.\n"
-                   "After each take, the AI Producer tells you if it's a keeper.";
+            txt << "\nNothing records yet. 'Done - go to Record' only opens the Record tab;\n"
+                   "recording starts when YOU press the red REC button (or the R key).\n"
+                   "Every take is saved dry (the original is always kept) - presets and mastering come after.";
             summary.setText (txt, false);
+            resized();
         }
 
         void resized() override
@@ -775,6 +803,7 @@ namespace
             b.removeFromLeft (10);
             backingName.setBounds (b);
             r.removeFromTop (12);
+            if (swap.isVisible()) swap.setBounds (r.removeFromBottom (36).removeFromLeft (420));
             summary.setBounds (r);
         }
 
@@ -784,7 +813,7 @@ namespace
         juce::TextEditor songName, summary;
         juce::ToggleButton clickToggle { "Play a click (metronome)" };
         Knob tempo { "Tempo", 40, 220, 90, " bpm", 1 };
-        juce::TextButton load { "Load backing track..." }, clear { "Remove" };
+        juce::TextButton load { "Load backing track..." }, clear { "Remove" }, swap { "Vocal and guitar inputs the wrong way round? SWAP" };
         std::unique_ptr<juce::FileChooser> chooser;
     };
 
@@ -890,6 +919,6 @@ void GuideOverlay::resized()
     for (auto* s : steps) s->setBounds (r);
 
     back.setEnabled (current > 0);
-    next.setButtonText (current == steps.size() - 1 ? "Start recording" : "Next");
+    next.setButtonText (current == steps.size() - 1 ? "Done - go to Record" : "Next");
     next.setEnabled (steps[current]->canContinue());
 }

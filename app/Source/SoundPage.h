@@ -28,6 +28,10 @@ public:
     void showSong (const juce::File& file);
     std::function<void()> onAICheck;     // record mode: the AI coach for the take
     std::function<void()> onImported;    // song mode: a song was imported
+    std::function<void (const juce::String&)> onAutoPicked;
+
+    /** After a take: the AI picks and adds the best preset to every track that has none yet. */
+    void autoPickTake();
 
     struct TrackRef
     {
@@ -49,6 +53,13 @@ public:
     bool mutedOf (TrackRef) const;
     void setMuted (TrackRef, bool);
     void applyEntry (TrackRef, const PresetLibrary::Entry&);
+    void setReverbAmount (TrackRef, float mix);   // 0..0.6 wet - adds a plate if the track has no reverb
+    float reverbAmountOf (TrackRef) const;
+    void toggleModule (TrackRef, int index);       // one effect on / off
+    bool fxOnOf (TrackRef) const;                 // false when every effect on the track is switched off
+    void setFxOn (TrackRef, bool on);             // the track's one-click preset on / off
+    /** AI levels: every track to a standard loudness (vocal in front, guitar just under it). */
+    void autoLevel (bool quiet);
     void select (TrackRef);
     TrackRef selectedTrack() const { return selected; }
     const PresetLibrary::Entry* entryFromDrag (const juce::var& description) const;
@@ -73,6 +84,7 @@ private:
     void layoutModules();
     void setListen (Listen);
     void aiBest();
+    void importCubase();
     void aiBackingVocals();
     void addEffectMenu();
     void setStatus (const juce::String& text, juce::Colour c);
@@ -86,10 +98,11 @@ private:
     float spin = 0;
 
     Timeline timeline { engine };
-    juce::TextButton playButton { "Play" }, stopButton { "Stop" }, original { "ORIGINAL" }, improved { "IMPROVED" }, mastered { "MASTERED" };
+    juce::TextButton playButton { "Play" }, stopButton { "Stop" }, original { "BEFORE" }, improved { "AFTER" }, mastered { "AFTER + MASTER" };
     juce::Label listenInfo, status, rackTitle, emptyText, summary;
     int summaryTick = 0;
-    juce::TextButton bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
+    juce::ToggleButton bleedToggle { "Remove the guitar from the vocal mic" };
+    juce::TextButton levelButton { "AI: perfect levels" }, bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
 
     juce::Component trackHolder;
     juce::Viewport trackView;

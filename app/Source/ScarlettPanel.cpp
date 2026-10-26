@@ -279,8 +279,8 @@ void ScarlettPanel::paint (juce::Graphics& g)
     list.removeFromTop (6.0f);
     g.setColour (Theme::textDim);
     g.setFont (Theme::font (13.0f));
-    g.drawFittedText ("Set the glowing buttons on your Scarlett, then click each one here to tick it. Turn each GAIN knob while singing / "
-                      "playing your loudest part until its halo glows green, never red. (Focusrite doesn't let other apps flip the "
-                      "hardware switches, so you press them - SpasiX checks the levels.)",
+    g.drawFittedText ("This picture is a checklist, not a remote control: Focusrite doesn't let any app (SpasiX, Cubase...) read or flip "
+                      "INST / AIR / 48V. Press them on the Scarlett itself (or in Focusrite Control 2), then click them here to tick. "
+                      "Turn each GAIN knob while singing / playing your loudest part until its halo glows green, never red - SpasiX checks the levels.",
                       list.toNearestInt(), juce::Justification::topLeft, 4);
 }

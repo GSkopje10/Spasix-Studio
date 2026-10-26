@@ -13,7 +13,9 @@ public:
     void shutdown() override                            { window = nullptr; }
     void systemRequestedQuit() override
     {
-        Theme::confirm ("Quit SpasiX Studio?", "Your takes and mix are saved automatically.", "Quit", [this] { quit(); });
+        if (window != nullptr)
+            if (auto* mc = dynamic_cast<MainComponent*> (window->getContentComponent())) { mc->requestQuit ([this] { quit(); }); return; }
+        quit();
     }
 
     class MainWindow : public juce::DocumentWindow
