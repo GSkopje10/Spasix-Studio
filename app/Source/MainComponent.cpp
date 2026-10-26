@@ -64,7 +64,7 @@ MainComponent::MainComponent()
     : meterL ([this] { return engine.getMasterPeakL(); }, false),
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
-    pages = { &setup, &record, &coach, &band, &mix, &master };
+    pages = { &setup, &record, &song, &coach, &band, &mix, &master };
     for (auto* p : pages) addChildComponent (p);
     addAndMakeVisible (tabs);
     tabs.onChange = [this] (int i) { showPage (i); };
@@ -74,7 +74,7 @@ MainComponent::MainComponent()
     {
         const auto st = engine.getState();
         if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn) engine.stop();
-        else { engine.startRecording(); tabs.setCurrent (1); }
+        else { engine.startRecording(); tabs.setCurrent (tabRecord); }
     };
     playButton.onClick = [this] { engine.startPlayback(); };
     stopButton.onClick = [this] { engine.stop(); };
@@ -120,7 +120,7 @@ MainComponent::MainComponent()
     guide = std::make_unique<GuideOverlay> (engine,
         [this] { return props().getBoolValue ("showGuide", true); },
         [this] (bool b) { props().setValue ("showGuide", b); props().saveIfNeeded(); });
-    guide->onClose = [this] (bool toRecord) { if (toRecord) tabs.setCurrent (1); saveSettings(); };
+    guide->onClose = [this] (bool toRecord) { if (toRecord) tabs.setCurrent (tabRecord); saveSettings(); };
     addChildComponent (*guide);
 
     guideButton.onClick = [this] { guide->open(); };
@@ -128,11 +128,12 @@ MainComponent::MainComponent()
     importTrack.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
     importTrack.setTooltip ("Bring in a song, vocal, beat or video you already have - mix it, let the AI work on it, master it. No recording needed.");
     importTrack.onClick = [this] { chooseImport(); };
-    record.onImported = [this] (const juce::File& song)
+    song.onOpenBand = [this] { tabs.setCurrent (tabBand); };
+    record.onImported = [this] (const juce::File& songFile)
     {
-        if (song == juce::File()) return;   // separate tracks: stay on the timeline
-        tabs.setCurrent (5);
-        master.songLoaded (song);
+        if (songFile == juce::File()) return;   // separate tracks: stay on the timeline
+        tabs.setCurrent (tabSong);
+        song.showSong (songFile);
     };
     addAndMakeVisible (importTrack);
 
@@ -167,6 +168,7 @@ MainComponent::~MainComponent()
 void MainComponent::showPage (int i)
 {
     for (int p = 0; p < (int) pages.size(); ++p) pages[(size_t) p]->setVisible (p == i);
+    updateNextStep();
     repaint();
 }
 
@@ -232,17 +234,18 @@ void MainComponent::chooseImport()
 {
     auto* w = new juce::AlertWindow ("Import a track",
         "What do you want to do with it? (Audio: WAV, MP3, FLAC, M4A...  Video: MP4, MOV, MKV...)\n\n"
-        "MIX & MASTER - SpasiX loads your vocal / guitar / beat files as tracks. Then the AI Producer, AI Band, Mix and Master "
-        "all work on them, just like a recording.\n\n"
-        "JUST MASTER - a finished song (or video) goes straight through the mastering chain and comes out loud and polished.",
+        "A FINISHED SONG (or a video) - opens on the Song tab: compare original / improved / mastered, add reverb and presets, "
+        "let the AI produce it (backing vocals + band), then master and export.\n\n"
+        "SEPARATE TRACKS (vocal, guitar, beat as their own files) - load onto the Record timeline like a recording: "
+        "AI Producer, AI Band, Mix and Master work on each track.",
         juce::MessageBoxIconType::QuestionIcon);
-    w->addButton ("Mix & master it", 1);
-    w->addButton ("Just master it", 2);
+    w->addButton ("A finished song", 2);
+    w->addButton ("Separate tracks", 1);
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     w->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int r)
     {
-        if (r == 1) { tabs.setCurrent (1); record.importAudio(); }
-        else if (r == 2) { tabs.setCurrent (5); master.masterOutsideFile(); }
+        if (r == 1) { tabs.setCurrent (tabRecord); record.importAudio(); }
+        else if (r == 2) { tabs.setCurrent (tabSong); song.importSong(); }
     }), true);
 }
 
@@ -256,6 +259,8 @@ void MainComponent::updateNextStep()
 
     if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn)
         text = "Recording... sing / play now. Press Space or Stop when you're done.";
+    else if (tabs.getCurrent() == tabSong)
+        text = "Song tab: Play, compare ORIGINAL / IMPROVED / MASTERED, pick a preset or press AI produce, then Master & export.";
     else if (engine.getDeviceManager().getCurrentAudioDevice() == nullptr || engine.getInputDeviceName().isEmpty())
     {
         text = "Step 1 - Set up your gear: choose your mic / Scarlett and your headphones.";
@@ -275,10 +280,10 @@ void MainComponent::updateNextStep()
         {
             // a finished song (or a beat) on its own: nothing to analyse per track - straight to mastering
             text = tk.exported ? "Mastered! Export again after tweaking, or import / record something new."
-                               : "Your song is loaded - press Play to hear it, then master it. (Want to sing over it? Press REC.)";
-            button = tk.exported ? "Open exports" : "Go to Master";
+                               : "Your imported song is on the Song tab - compare, improve, let the AI produce it, then master.";
+            button = tk.exported ? "Open exports" : "Open the Song tab";
             if (tk.exported) nextAction = [this] { auto f = engine.getSongFolder().getChildFile ("Exports"); f.createDirectory(); f.startAsProcess(); };
-            else nextAction = [this] { tabs.setCurrent (5); };
+            else nextAction = [this] { tabs.setCurrent (tabSong); };
             nextText.setText (text, juce::dontSendNotification);
             nextButton.setButtonText (button);
             nextButton.setVisible (true);
@@ -290,25 +295,25 @@ void MainComponent::updateNextStep()
         {
             text = "Step 3 - Let the AI producer listen to Take " + juce::String (tk.number) + ".";
             button = "Analyse now";
-            nextAction = [this] { tabs.setCurrent (2); coach.analyseNow(); };
+            nextAction = [this] { tabs.setCurrent (tabProducer); coach.analyseNow(); };
         }
         else if (! tk.chainApplied)
         {
             text = "Step 4 - Make it sound finished: apply the AI chain or the best vocal preset for your voice.";
             button = "Open AI Producer";
-            nextAction = [this] { tabs.setCurrent (2); };
+            nextAction = [this] { tabs.setCurrent (tabProducer); };
         }
         else if (! tk.bandDone)
         {
             text = "Step 5 (optional) - Add AI backing vocals and a band that follows your chords.";
             button = "Open AI Band";
-            nextAction = [this] { tabs.setCurrent (3); };
+            nextAction = [this] { tabs.setCurrent (tabBand); };
         }
         else if (! tk.exported)
         {
             text = "Step 6 - Master & export: loud, clean and ready for Spotify, YouTube or Instagram.";
             button = "Go to Master";
-            nextAction = [this] { tabs.setCurrent (5); };
+            nextAction = [this] { tabs.setCurrent (tabMaster); };
         }
         else
         {
@@ -321,7 +326,7 @@ void MainComponent::updateNextStep()
     {
         text = "Pick a take in the Record tab (or record a new one).";
         button = "Go to Record";
-        nextAction = [this] { tabs.setCurrent (1); };
+        nextAction = [this] { tabs.setCurrent (tabRecord); };
     }
 
     nextText.setText (text, juce::dontSendNotification);
@@ -411,7 +416,7 @@ void MainComponent::resized()
     header = r.removeFromTop (64);
     transport = r.removeFromBottom (56);
     auto tabArea = r.removeFromTop (54);
-    tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (1050, tabArea.getWidth()), tabArea.getHeight()));
+    tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (1225, tabArea.getWidth()), tabArea.getHeight()));
     nextBar = r.removeFromTop (44).reduced (16, 4);
     {
         auto nb = nextBar;

@@ -38,6 +38,7 @@ target_sources (SpasiXStudio PRIVATE
     Source/ScarlettPanel.cpp
     Source/Timeline.cpp
     Source/BandPage.cpp
+    Source/SongPage.cpp
     Source/PresetLibrary.cpp
     Source/VideoTools.cpp)
 

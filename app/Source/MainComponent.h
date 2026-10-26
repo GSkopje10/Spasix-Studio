@@ -18,7 +18,7 @@ public:
 private:
     void timerCallback() override;
     juce::Rectangle<float> tabBounds (int i) const;
-    juce::StringArray names { "Setup", "Record", "AI Producer", "AI Band", "Mix", "Master" };
+    juce::StringArray names { "Setup", "Record", "Song", "AI Producer", "AI Band", "Mix", "Master" };
     int current = 0, hover = -1;
     float indicator = 0;
 };
@@ -26,6 +26,7 @@ private:
 class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener
 {
 public:
+    enum Tab { tabSetup, tabRecord, tabSong, tabProducer, tabBand, tabMix, tabMaster };
     MainComponent();
     ~MainComponent() override;
     void paint (juce::Graphics&) override;
@@ -52,11 +53,12 @@ private:
     TabStrip tabs;
     SetupPage setup { engine };
     RecordPage record { engine };
+    SongPage song { engine };
     CoachPage coach { engine };
     BandPage band { engine };
     MixPage mix { engine };
     MasterPage master { engine };
-    std::array<juce::Component*, 6> pages {};
+    std::array<juce::Component*, 7> pages {};
 
     juce::ApplicationProperties appProps;
     std::unique_ptr<GuideOverlay> guide;

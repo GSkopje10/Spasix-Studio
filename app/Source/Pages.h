@@ -149,6 +149,8 @@ private:
     juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Delete take" };
 public:
     void importAudio();
+    std::vector<int> recordedTakes() const;
+    void visibilityChanged() override;
     std::function<void (const juce::File& wholeSong)> onImported;   // after a successful import; the file when it was one finished song
 private:
     void deleteTake();
@@ -253,6 +255,7 @@ private:
     void setBusy (const juce::String& what);
     std::vector<std::vector<float>> readTracks (const Take& t, double& fs, int& n) const;
     int leadTrack (const Take& t) const;
+    static constexpr int songLead = -2;   // the lead is inside a finished stereo song
 
     AudioEngine& engine;
     spasix::SongAnalysis song;
@@ -367,6 +370,62 @@ private:
     AudioEngine& engine;
     float target = -14.0f, shown = -70.0f;
     std::vector<float> trail;
+};
+
+/** The home of an imported, finished song: load it, compare Original / Improved / Mastered,
+    improve it (presets, reverb, tone) and let the AI produce it (backing vocals + band), then master & export. */
+class SongPage : public juce::Component, private juce::ChangeListener, private juce::Timer, private juce::ListBoxModel
+{
+public:
+    explicit SongPage (AudioEngine&);
+    ~SongPage() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+    void importSong();
+    void showSong (const juce::File& file);   // after an import elsewhere
+    void visibilityChanged() override;
+    std::function<void()> onOpenBand;          // fine-tune AI parts on the AI Band tab
+
+private:
+    enum class Listen { Original, Improved, Mastered };
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+    int getNumRows() override;
+    void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
+    void listBoxItemClicked (int, const juce::MouseEvent&) override;
+
+    std::vector<int> songTakes() const;
+    int songStemIndex() const;                 // index of the song among the loaded stems
+    spasix::SongPolish currentPolish() const;
+    void applyPolish (const spasix::SongPolish& p);
+    void syncControls();
+    void setListen (Listen l);
+    void aiSuggest();
+    void aiProduce();
+    void exportSong();
+    void setBusy (const juce::String& what);
+
+    AudioEngine& engine;
+    Timeline timeline { engine };
+    juce::ListBox songList;
+    juce::TextButton importButton { "Import a song or video..." }, playButton { "Play" }, stopButton { "Stop" };
+    juce::TextButton original { "ORIGINAL" }, improved { "IMPROVED" }, mastered { "MASTERED" };
+    juce::Label listenInfo, fxInfo, whyLabel, status, masterResult;
+    juce::OwnedArray<juce::TextButton> presetButtons;
+    Knob reverb { "Reverb", 0, 100, 0, " %", 1 }, room { "Room size", 0, 100, 75, " %", 1 }, warmth { "Warmth", 0, 100, 0, " %", 1 },
+         bright { "Brightness", -100, 100, 0, "", 1 }, presence { "Vocal presence", -100, 100, 0, "", 1 }, low { "Low end", -100, 100, 0, "", 1 },
+         glue { "Glue", 0, 100, 0, " %", 1 };
+    juce::TextButton suggestButton { "AI suggest" }, resetButton { "Back to original" };
+    juce::ComboBox vibe, target;
+    juce::TextButton produceButton { "AI produce my song" }, bandLink { "Fine-tune on AI Band tab" };
+    juce::ToggleButton withVideo { "Also export the video with the new sound" };
+    juce::TextButton exportButton { "Master & export" }, openFolder { "Open exports" };
+    std::unique_ptr<juce::FileChooser> chooser;
+    Listen listen = Listen::Improved;
+    bool busy = false;
+    float spin = 0;
+    juce::Rectangle<int> listPanel, songPanel, improvePanel, masterPanel, steps;
 };
 
 class MasterPage : public juce::Component, private juce::Timer

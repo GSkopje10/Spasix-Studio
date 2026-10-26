@@ -340,7 +340,12 @@ void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
     backingVolume.setVisible (engine.hasBackingTrack());
     backingVolume.setValue (engine.getBackingGainDb(), juce::dontSendNotification);
     takeList.updateContent();
-    takeList.selectRow (engine.getSelectedTake(), true, true);
+    {
+        const auto rows = recordedTakes();
+        const auto it = std::find (rows.begin(), rows.end(), engine.getSelectedTake());
+        if (it != rows.end()) takeList.selectRow ((int) (it - rows.begin()), true, true);
+        else takeList.deselectAllRows();
+    }
     takeList.repaint();
 }
 
@@ -363,12 +368,21 @@ void RecordPage::timerCallback()
     stateLabel.setColour (juce::Label::textColourId, c);
 }
 
-int RecordPage::getNumRows() { return engine.getTakes().size(); }
+// imported finished songs live on the Song tab; Record lists recordings (and imported multitracks)
+std::vector<int> RecordPage::recordedTakes() const
+{
+    std::vector<int> out;
+    for (int i = 0; i < engine.getTakes().size(); ++i) if (! engine.getTakes()[i].trackFiles.isEmpty()) out.push_back (i);
+    return out;
+}
+
+int RecordPage::getNumRows() { return (int) recordedTakes().size(); }
 
 void RecordPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
 {
-    if (row < 0 || row >= engine.getTakes().size()) return;
-    const auto& t = engine.getTakes().getReference (row);
+    const auto rows = recordedTakes();
+    if (row < 0 || row >= (int) rows.size()) return;
+    const auto& t = engine.getTakes().getReference (rows[(size_t) row]);
     auto r = juce::Rectangle<float> (0, 0, (float) w, (float) h).reduced (4, 3);
     g.setColour (selected ? Theme::violet.withAlpha (0.28f) : Theme::bg1);
     g.fillRoundedRectangle (r, 8.0f);
@@ -394,14 +408,25 @@ void RecordPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, boo
     g.drawText (formatTime (t.lengthSec) + "   " + t.recorded.toString (true, true, false), inner, juce::Justification::centredLeft);
 }
 
+void RecordPage::visibilityChanged()
+{
+    // imported songs live on the Song tab: coming back here shows your latest recording
+    if (! isVisible() || engine.getState() != AudioEngine::State::Stopped) return;
+    const auto rows = recordedTakes();
+    const int sel = engine.getSelectedTake();
+    if (sel >= 0 && std::find (rows.begin(), rows.end(), sel) == rows.end() && ! rows.empty()) engine.selectTake (rows.back());
+}
+
 void RecordPage::listBoxItemClicked (int row, const juce::MouseEvent&)
 {
-    if (engine.getState() == AudioEngine::State::Stopped) engine.selectTake (row);
+    const auto rows = recordedTakes();
+    if (row >= 0 && row < (int) rows.size() && engine.getState() == AudioEngine::State::Stopped) engine.selectTake (rows[(size_t) row]);
 }
 
 void RecordPage::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 {
-    if (engine.selectTake (row)) engine.startPlayback();
+    const auto rows = recordedTakes();
+    if (row >= 0 && row < (int) rows.size() && engine.selectTake (rows[(size_t) row])) engine.startPlayback();
 }
 
 void RecordPage::paint (juce::Graphics& g)

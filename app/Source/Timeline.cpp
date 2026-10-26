@@ -36,6 +36,11 @@ std::vector<Timeline::Row> Timeline::buildRows() const
 {
     std::vector<Row> out;
     const auto& s = engine.getSession();
+    if (songsOnly)
+    {
+        const int sel = engine.getSelectedTake();
+        if (sel < 0 || sel >= engine.getTakes().size() || ! engine.getTakes()[sel].trackFiles.isEmpty()) return out;
+    }
     // a loaded take shows its own tracks (an imported song or a One Mic take may differ from today's setup)
     const int sel = engine.getSelectedTake();
     const bool showTake = sel >= 0 && sel < engine.getTakes().size() && engine.getState() != AudioEngine::State::Recording
@@ -192,7 +197,7 @@ void Timeline::paint (juce::Graphics& g)
     }
 
     // ---- lanes
-    const float rowH = rows.empty() ? 0.0f : juce::jlimit (24.0f, 120.0f, lanes.getHeight() / (float) rows.size());
+    const float rowH = rows.empty() ? 0.0f : juce::jlimit (14.0f, 120.0f, lanes.getHeight() / (float) rows.size());
     for (int i = 0; i < (int) rows.size(); ++i)
     {
         const auto& r = rows[(size_t) i];
@@ -286,7 +291,7 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     if (compact || e.position.x >= headerW) { seekFrom (e); return; }
 
     // header clicks: mute / solo boxes
-    const float rowH = rows.empty() ? 0.0f : juce::jlimit (24.0f, 120.0f, (getHeight() - rulerH) / (float) rows.size());
+    const float rowH = rows.empty() ? 0.0f : juce::jlimit (14.0f, 120.0f, (getHeight() - rulerH) / (float) rows.size());
     const int i = (int) ((e.position.y - rulerH) / juce::jmax (1.0f, rowH));
     if (i < 0 || i >= (int) rows.size()) return;
     const auto& r = rows[(size_t) i];

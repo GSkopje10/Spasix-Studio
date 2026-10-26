@@ -8,6 +8,7 @@
 #include "spasix/Loudness.h"
 #include "spasix/Mastering.h"
 #include "spasix/Session.h"
+#include "spasix/SongPolish.h"
 
 #include "OutputBridge.h"
 
@@ -23,6 +24,7 @@ struct Stem
     juce::String group;      // "vocals", "band", "import"
     float gainDb = 0.0f, pan = 0.0f;
     bool mute = false, solo = false, isVocal = false;
+    spasix::SongPolish polish;   // effects on a stereo stem (an imported song); all off = untouched
 };
 
 /** Audio handed to the engine to become stems. Mono when `right` is empty. */
@@ -267,12 +269,15 @@ private:
     {
         juce::AudioBuffer<float> buffer;          // mono for vocals, stereo for instruments
         std::unique_ptr<spasix::ChannelStrip> strip;
+        spasix::FxChain chain;                    // stereo stems: the song polish inserts
+        bool hasChain = false;
         Stem info;
     };
     std::vector<std::unique_ptr<LoadedStem>> loadedStems;
     std::atomic<bool> fxBypass { false }, mixDirty { false };
     std::array<std::atomic<bool>, maxTracks> trackSolo {};
     void loadStemsForTake (const Take& t);
+    std::vector<float> stemTmpL, stemTmpR;
     void writeTakeMeta (const Take& t);
     ExportResult writeMaster (std::vector<float>& l, std::vector<float>& r, double fs, const juce::String& baseName, std::function<bool (float)> progress);
 

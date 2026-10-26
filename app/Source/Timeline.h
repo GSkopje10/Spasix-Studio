@@ -16,6 +16,9 @@ public:
     /** Compact mode: just the overview waveform + playhead (for the transport bar). */
     void setCompact (bool c) { compact = c; repaint(); }
 
+    /** Song tab: only show an imported song (and its AI parts), nothing from the recording setup. */
+    void setSongsOnly (bool s) { songsOnly = s; repaint(); }
+
 private:
     struct Row
     {
@@ -33,7 +36,7 @@ private:
     void drawPeaks (juce::Graphics&, juce::Rectangle<float> r, const juce::AudioBuffer<float>& b, juce::Colour c, int cacheKey);
 
     AudioEngine& engine;
-    bool compact = false;
+    bool compact = false, songsOnly = false;
     std::vector<Row> rows;
     juce::Rectangle<float> laneArea;
     std::map<int, std::pair<const void*, std::vector<float>>> peakCache;

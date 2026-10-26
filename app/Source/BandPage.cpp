@@ -287,6 +287,9 @@ std::vector<std::vector<float>> BandPage::readTracks (const Take& t, double& fs,
 
 int BandPage::leadTrack (const Take& take) const
 {
+    // a finished song: the lead vocal is taken out of the stereo mix
+    if (take.trackFiles.isEmpty())
+        for (auto& st : take.stems) if (st.group == "song" || st.group == "import") return songLead;
     const auto& sess = engine.getSession();
     for (int i = 0; i < take.trackNames.size(); ++i)
     {
@@ -341,7 +344,7 @@ void BandPage::createVocals()
 
     const auto take = engine.getTakes()[ti];
     const int lead = leadTrack (take);
-    if (lead < 0)
+    if (lead == -1)
     {
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Backing vocals",
             take.trackFiles.isEmpty() ? "This take is a finished song. Backing vocals are sung from a separate lead vocal track - import or record your vocal on its own."
@@ -361,8 +364,28 @@ void BandPage::createVocals()
         juce::Thread::launch ([safe, ti, take, lead, s, p, this]
         {
             double fs = 48000; int n = 0;
-            const auto tracks = readTracks (take, fs, n);
-            const auto stems = makeBackingVocals (tracks[(size_t) lead].data(), n, fs, s, p);
+            std::vector<float> leadAudio;
+            if (lead == songLead)
+            {
+                // pull the voice out of the finished song (it sits in the centre)
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                for (auto& st : take.stems)
+                    if (st.group == "song" || st.group == "import")
+                        if (std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (st.file) })
+                        {
+                            juce::AudioBuffer<float> b (2, (int) r->lengthInSamples);
+                            r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
+                            fs = r->sampleRate; n = b.getNumSamples();
+                            leadAudio = extractCentre (b.getReadPointer (0), b.getReadPointer (r->numChannels > 1 ? 1 : 0), n, fs);
+                            break;
+                        }
+            }
+            else
+            {
+                auto tracks = readTracks (take, fs, n);
+                leadAudio = std::move (tracks[(size_t) lead]);
+            }
+            const auto stems = makeBackingVocals (leadAudio.data(), n, fs, s, p);
             std::vector<StemAudio> out;
             for (auto& st : stems) out.push_back ({ juce::String (st.name), st.audio, {}, st.gainDb, st.pan, true });
             juce::MessageManager::callAsync ([safe, ti, out]
@@ -377,7 +400,7 @@ void BandPage::createVocals()
         });
     };
 
-    const auto src = lead < take.sources.size() ? (SourceType) take.sources[lead] : SourceType::Vocal;
+    const auto src = lead >= 0 && lead < take.sources.size() ? (SourceType) take.sources[lead] : SourceType::Vocal;
     auto checkExisting = [this, take, go]
     {
         bool existing = false;
@@ -385,7 +408,12 @@ void BandPage::createVocals()
         if (existing) Theme::confirm ("Replace backing vocals?", "This take already has AI backing vocals. Create new ones instead?", "Replace", go);
         else go();
     };
-    if (src == SourceType::OneMicCombined || src == SourceType::PhoneOrLaptopMic)
+    if (lead == songLead)
+        Theme::confirm ("Backing vocals for a finished song",
+                        "SpasiX takes your voice out of the song (it sits in the middle of the mix) and sings the backing parts from it.\n"
+                        "Works best when the voice is clear and in the centre. For studio-clean harmonies, import the vocal as its own track.",
+                        "Sing them", checkExisting);
+    else if (src == SourceType::OneMicCombined || src == SourceType::PhoneOrLaptopMic)
         Theme::confirm ("One mic for voice and guitar",
                         "Your voice and guitar are on the same track, so the backing singers would copy the guitar too and sound smeared.\n"
                         "For clean harmonies record the vocal on its own (Vocals + Guitar mode, or vocals over a backing track).",
