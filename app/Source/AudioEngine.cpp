@@ -439,8 +439,21 @@ juce::StringArray AudioEngine::getInputChannelNames() const
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     const juce::ScopedLock sl (lock);
+    const double previousRate = sampleRate;
     sampleRate = device->getCurrentSampleRate();
     blockSize = juce::jmax (device->getCurrentBufferSizeSamples(), 64);
+
+    // takes and stems are resampled to the device rate when loaded: if the rate changed
+    // (e.g. Scarlett 48 kHz -> Bluetooth headphones 44.1 kHz) reload them, or they'd play slow and low
+    if (std::abs (previousRate - sampleRate) > 0.5 && selectedTake >= 0)
+    {
+        const int take = selectedTake;
+        juce::MessageManager::callAsync ([this, take]
+        {
+            if (state != State::Stopped) stop();
+            if (take < takes.size()) selectTake (take);
+        });
+    }
 
     activeInputs.clear();
     const auto active = device->getActiveInputChannels();
@@ -768,7 +781,10 @@ void AudioEngine::scanTakesOnDisk()
             if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) })
                 t.lengthSec = juce::jmax (t.lengthSec, (double) r->lengthInSamples / r->sampleRate);
         }
-        if (t.trackFiles.isEmpty()) continue;
+        for (auto& st : t.stems)
+            if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (st.file) })
+                t.lengthSec = juce::jmax (t.lengthSec, (double) r->lengthInSamples / r->sampleRate);
+        if (t.trackFiles.isEmpty() && t.stems.empty()) continue;
         t.reports.resize ((size_t) t.trackFiles.size());
         takes.add (t);
     }
@@ -841,6 +857,19 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
         tracks.push_back (std::move (b));
     }
 
+    std::vector<juce::AudioBuffer<float>> stemAudio;
+    for (const auto& st : t.stems)
+    {
+        stemAudio.push_back (loadResampled (st.file, fs));
+        len = juce::jmax (len, stemAudio.back().getNumSamples());
+    }
+    juce::AudioBuffer<float> backingAudio;
+    if (t.backing.existsAsFile())
+    {
+        backingAudio = loadResampled (t.backing, fs);
+        len = juce::jmax (len, backingAudio.getNumSamples());
+    }
+
     // tail for reverb/delay
     const int tail = (int) (fs * 3.0);
     out.setSize (2, len + tail);
@@ -895,10 +924,11 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     }
 
     // stems: AI backing vocals through their own chain, instruments / beats straight in
-    for (const auto& st : t.stems)
+    for (size_t si = 0; si < t.stems.size(); ++si)
     {
+        const auto& st = t.stems[si];
         if (st.mute || (anySolo && ! st.solo)) continue;
-        auto b = loadResampled (st.file, fs);
+        const auto& b = stemAudio[si];
         const int n = juce::jmin (b.getNumSamples(), out.getNumSamples());
         if (n <= 0) continue;
         if (st.isVocal)
@@ -919,9 +949,9 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     }
 
     // backing track, at the gain used when the take was recorded (or the current one)
-    if (t.backing.existsAsFile())
+    if (backingAudio.getNumSamples() > 0)
     {
-        const auto b = loadResampled (t.backing, fs);
+        const auto& b = backingAudio;
         const float g = juce::Decibels::decibelsToGain (t.backing == backingFile ? session.backingGainDb : t.backingGainDb);
         const int n = juce::jmin (b.getNumSamples(), out.getNumSamples());
         for (int c = 0; c < 2; ++c) out.addFrom (c, 0, b, c, 0, n, g);
@@ -1223,7 +1253,7 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
         else b = loadResampled (files[i], fs);
         if (b.getNumSamples() == 0) { takeFolder.deleteRecursively(); return "Can't read " + files[i].getFileName(); }
 
-        if (role.startsWith ("Backing") || (int) s.tracks.size() >= maxTracks)
+        if (role.startsWith ("Backing") || role.startsWith ("Full song") || (int) s.tracks.size() >= maxTracks)
         {
             auto dir = takeFolder.getChildFile ("Stems");
             dir.createDirectory();
@@ -1231,7 +1261,7 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
             auto w = makeWriter (wav, f, fs, 2, 24);
             if (w == nullptr) return "Could not write " + f.getFullPathName();
             w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
-            Stem st; st.name = files[i].getFileNameWithoutExtension(); st.file = f; st.group = "import"; st.gainDb = 0;
+            Stem st; st.name = files[i].getFileNameWithoutExtension(); st.file = f; st.group = role.startsWith ("Full song") ? "song" : "import"; st.gainDb = 0;
             t.stems.push_back (st);
             continue;
         }

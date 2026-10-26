@@ -278,15 +278,23 @@ void RecordPage::importAudio()
         if (files.isEmpty()) return;
         while (files.size() > 8) files.removeLast();
 
-        const juce::StringArray roleNames { "Lead Vocal", "Guitar", "Instrument", "Backing / beat" };
+        const juce::StringArray roleNames { "Full song (stereo)", "Lead Vocal", "Guitar", "Instrument", "Backing / beat" };
         auto* w = new juce::AlertWindow ("Import into a new take",
-                                         "What is on each file? SpasiX creates a track for each one and keeps it in sync.\n"
+                                         "What is on each file? SpasiX puts each one on the timeline, in sync.\n"
+                                         "Full song: a finished mix - you hear it, shape it on the Master tab and export it.\n"
+                                         "Vocal / guitar / instrument: separate tracks - each gets its own presets, AI chain and mix controls.\n"
                                          "Videos: SpasiX edits their sound - export from the Master tab to get the video back with the new sound.",
                                          juce::MessageBoxIconType::QuestionIcon);
         for (int i = 0; i < files.size(); ++i)
         {
             w->addComboBox ("f" + juce::String (i), roleNames, files[i].getFileName());
-            if (auto* cb = w->getComboBoxComponent ("f" + juce::String (i))) cb->setSelectedItemIndex (roleNames.indexOf (guessRole (files[i])));
+            if (auto* cb = w->getComboBoxComponent ("f" + juce::String (i)))
+            {
+                // one file with no hint in its name is almost always a whole song
+                auto role = guessRole (files[i]);
+                if (files.size() == 1 && (role == "Instrument" || VideoTools::isVideo (files[i]))) role = "Full song (stereo)";
+                cb->setSelectedItemIndex (juce::jmax (0, roleNames.indexOf (role)));
+            }
         }
         w->addButton ("Import", 1, juce::KeyPress (juce::KeyPress::returnKey));
         w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -300,6 +308,7 @@ void RecordPage::importAudio()
             juce::MouseCursor::showWaitCursor();
             const auto err = engine.importAudioAsTake (files, roles);
             juce::MouseCursor::hideWaitCursor();
+            if (err.isEmpty() && onImported) onImported (roles.size() == 1 && roles[0].startsWith ("Full song") ? files[0] : juce::File());
             if (err.isNotEmpty())
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Import", err);
         }), true);

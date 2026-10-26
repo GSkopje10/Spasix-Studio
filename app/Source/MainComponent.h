@@ -60,7 +60,8 @@ private:
 
     juce::ApplicationProperties appProps;
     std::unique_ptr<GuideOverlay> guide;
-    juce::TextButton guideButton { "Guided setup" };
+    juce::TextButton guideButton { "Guided setup" }, importTrack { "Import a track" };
+    void chooseImport();
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText;
     juce::TextButton nextButton, fxButton { "FX ON" };

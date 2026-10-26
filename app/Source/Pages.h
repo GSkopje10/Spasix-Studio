@@ -147,7 +147,10 @@ private:
     juce::Label timeLabel, stateLabel;
     Timeline timeline { engine };
     juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Delete take" };
+public:
     void importAudio();
+    std::function<void (const juce::File& wholeSong)> onImported;   // after a successful import; the file when it was one finished song
+private:
     void deleteTake();
     juce::ListBox takeList;
     juce::TextButton loadBacking { "Load backing track..." }, clearBacking { "Remove" };
@@ -347,11 +350,12 @@ public:
     explicit MasterPage (AudioEngine&);
     void paint (juce::Graphics&) override;
     void resized() override;
+    void masterOutsideFile();
+    void songLoaded (const juce::File& file);
 
 private:
     void push();
     void exportMaster();
-    void masterOutsideFile();
     void runJob (std::function<AudioEngine::ExportResult (std::function<bool (float)>)> job, juce::File video);
     void timerCallback() override;
 

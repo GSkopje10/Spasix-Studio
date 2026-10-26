@@ -125,6 +125,16 @@ MainComponent::MainComponent()
 
     guideButton.onClick = [this] { guide->open(); };
     addAndMakeVisible (guideButton);
+    importTrack.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
+    importTrack.setTooltip ("Bring in a song, vocal, beat or video you already have - mix it, let the AI work on it, master it. No recording needed.");
+    importTrack.onClick = [this] { chooseImport(); };
+    record.onImported = [this] (const juce::File& song)
+    {
+        if (song == juce::File()) return;   // separate tracks: stay on the timeline
+        tabs.setCurrent (5);
+        master.songLoaded (song);
+    };
+    addAndMakeVisible (importTrack);
 
     engine.addChangeListener (this);
     engine.getDeviceManager().addChangeListener (this);
@@ -218,6 +228,24 @@ void MainComponent::timerCallback()
     }
 }
 
+void MainComponent::chooseImport()
+{
+    auto* w = new juce::AlertWindow ("Import a track",
+        "What do you want to do with it? (Audio: WAV, MP3, FLAC, M4A...  Video: MP4, MOV, MKV...)\n\n"
+        "MIX & MASTER - SpasiX loads your vocal / guitar / beat files as tracks. Then the AI Producer, AI Band, Mix and Master "
+        "all work on them, just like a recording.\n\n"
+        "JUST MASTER - a finished song (or video) goes straight through the mastering chain and comes out loud and polished.",
+        juce::MessageBoxIconType::QuestionIcon);
+    w->addButton ("Mix & master it", 1);
+    w->addButton ("Just master it", 2);
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int r)
+    {
+        if (r == 1) { tabs.setCurrent (1); record.importAudio(); }
+        else if (r == 2) { tabs.setCurrent (5); master.masterOutsideFile(); }
+    }), true);
+}
+
 void MainComponent::updateNextStep()
 {
     const auto st = engine.getState();
@@ -236,13 +264,26 @@ void MainComponent::updateNextStep()
     }
     else if (takes.isEmpty())
     {
-        text = "Step 2 - Record your first take: press the big REC button (or R). Or import recordings you already have.";
-        button = "Go to Record";
-        nextAction = [this] { tabs.setCurrent (1); };
+        text = "Step 2 - Record your first take: press the big REC button (or R). Already have a song or track? Import it instead.";
+        button = "Import a track";
+        nextAction = [this] { chooseImport(); };
     }
     else if (sel >= 0)
     {
         const auto& tk = takes.getReference (sel);
+        if (tk.trackFiles.isEmpty())
+        {
+            // a finished song (or a beat) on its own: nothing to analyse per track - straight to mastering
+            text = tk.exported ? "Mastered! Export again after tweaking, or import / record something new."
+                               : "Your song is loaded - press Play to hear it, then master it. (Want to sing over it? Press REC.)";
+            button = tk.exported ? "Open exports" : "Go to Master";
+            if (tk.exported) nextAction = [this] { auto f = engine.getSongFolder().getChildFile ("Exports"); f.createDirectory(); f.startAsProcess(); };
+            else nextAction = [this] { tabs.setCurrent (5); };
+            nextText.setText (text, juce::dontSendNotification);
+            nextButton.setButtonText (button);
+            nextButton.setVisible (true);
+            return;
+        }
         bool analysed = false;
         for (auto& r : tk.reports) analysed |= r.has_value();
         if (! analysed)
@@ -383,6 +424,8 @@ void MainComponent::resized()
 
     auto h = header.reduced (20, 0);
     guideButton.setBounds (h.removeFromRight (150).withSizeKeepingCentre (150, 34).translated (-30, 0));
+    importTrack.setBounds (guideButton.getBounds().translated (-162, 0));
+    h.removeFromRight (162);
     deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
 
     auto t2 = transport.reduced (16, 10);

@@ -143,26 +143,32 @@ void MasterPage::exportMaster()
 void MasterPage::masterOutsideFile()
 {
     if (busy) return;
-    chooser = std::make_unique<juce::FileChooser> ("Master a finished song or video", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+    chooser = std::make_unique<juce::FileChooser> ("Load a finished song or video to master", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
                                                    "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;" + VideoTools::videoWildcard());
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
     {
         const auto file = fc.getResult();
         if (! file.existsAsFile()) return;
-        const bool isVideo = VideoTools::isVideo (file);
-        runJob ([eng = &engine, file, isVideo] (std::function<bool (float)> p)
-        {
-            if (! isVideo) return eng->masterExternalFile (file, p);
-            // the video's sound goes through the mastering chain, the picture is put back untouched afterwards
-            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SpasiX " + juce::String (juce::Random::getSystemRandom().nextInt()))
-                           .getChildFile (file.getFileNameWithoutExtension() + ".wav");
-            AudioEngine::ExportResult r;
-            r.message = VideoTools::extractAudio (file, tmp);
-            if (r.message.isEmpty()) r = eng->masterExternalFile (tmp, p);
-            tmp.getParentDirectory().deleteRecursively();
-            return r;
-        }, isVideo ? file : juce::File());
+        // the song becomes a take of its own: it shows on the timeline, plays, and Master & Export works on it
+        result.setText ("Loading " + file.getFileName() + "...", juce::dontSendNotification);
+        juce::MouseCursor::showWaitCursor();
+        const auto err = engine.importAudioAsTake ({ file }, { "Full song (stereo)" });
+        juce::MouseCursor::hideWaitCursor();
+        if (err.isNotEmpty()) { result.setText (err, juce::dontSendNotification); return; }
+        songLoaded (file);
     });
+}
+
+void MasterPage::songLoaded (const juce::File& file)
+{
+    preview.setToggleState (true, juce::sendNotification);
+    result.setText (file.getFileNameWithoutExtension() + " IS LOADED\n\n"
+                    "1.  Press Play (or Space) - you're hearing it through the mastering chain (Preview master is on).\n"
+                    "2.  Press B / FX ON to compare with the original.\n"
+                    "3.  Pick the destination and turn the knobs until it feels right.\n"
+                    "4.  Press Master & Export."
+                    + juce::String (VideoTools::isVideo (file) ? "  The video comes back with the new sound." : ""),
+                    juce::dontSendNotification);
 }
 
 void MasterPage::runJob (std::function<AudioEngine::ExportResult (std::function<bool (float)>)> job, juce::File video)
