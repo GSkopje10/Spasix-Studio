@@ -9,6 +9,8 @@
 #include "spasix/Arranger.h"
 #include "spasix/Music.h"
 #include "spasix/PresetImport.h"
+#include "spasix/SongPolish.h"
+#include "spasix/Biquad.h"
 #include <cstring>
 
 #include <cmath>
@@ -138,6 +140,53 @@ int main()
                 }
         }
         CHECK (natural == 8);
+    });
+
+    test ("centre extraction keeps the voice, drops panned instruments", []
+    {
+        auto voice = singNotes ({ 60, 64, 67, 65 }, 0.5, 0.1, 0.3f);
+        const size_t n = voice.size();
+        std::vector<float> gtrL (n), gtrR (n, 0.0f);
+        for (size_t i = 0; i < n; ++i) gtrL[i] = 0.3f * (float) std::sin (2 * kPi * 196.0 * i / fs) + 0.2f * (float) std::sin (2 * kPi * 523.0 * i / fs);
+        std::vector<float> l (n), r (n);
+        for (size_t i = 0; i < n; ++i) { l[i] = voice[i] + gtrL[i]; r[i] = voice[i] + gtrR[i]; }
+        const auto c = extractCentre (l.data(), r.data(), (int) n, fs);
+        auto corr = [&] (const std::vector<float>& a, const std::vector<float>& b)
+        {
+            double ab = 0, aa = 0, bb = 0;
+            for (size_t i = n / 10; i < n * 9 / 10; ++i) { ab += (double) a[i] * b[i]; aa += (double) a[i] * a[i]; bb += (double) b[i] * b[i]; }
+            return ab / std::sqrt (aa * bb + 1e-20);
+        };
+        const double cv = corr (c, voice), cg = corr (c, gtrL);
+        std::printf ("    correlation with voice %.2f, with guitar %.2f\n", cv, cg);
+        CHECK (cv > 0.8);
+        CHECK (std::abs (cg) < 0.3);
+    });
+
+    test ("song polish: original is untouched, presets and AI suggestion build a chain", []
+    {
+        SongPolish orig;
+        CHECK (orig.isOriginal() && buildSongChain (orig).empty());
+        CHECK (songPolishPresets().size() >= 6 && songPolishPresets()[0].settings.isOriginal());
+        for (auto& p : songPolishPresets())
+        {
+            const auto chain = buildSongChain (p.settings);
+            CHECK (p.settings.isOriginal() == chain.empty());
+            FxChain fx; fx.set (chain, fs, 512);
+            auto l = singNotes ({ 57, 60, 64 }, 0.4, 0.1, 0.3f); auto r = l;
+            for (size_t i = 0; i < l.size(); i += 512) fx.process (l.data() + i, r.data() + i, (int) std::min<size_t> (512, l.size() - i), 100.0);
+            bool fin = true; float pk = 0;
+            for (size_t i = 0; i < l.size(); ++i) { fin &= std::isfinite (l[i]) && std::isfinite (r[i]); pk = std::max (pk, std::abs (l[i])); }
+            CHECK (fin && pk > 0.01f && pk < 2.0f);
+        }
+        // a dull, dry recording gets brightness and space
+        auto dull = singNotes ({ 57, 60, 64, 62, 60, 57 }, 0.4, 0.2, 0.3f);
+        Biquad lp; lp.setCoeffs (BiquadCoeffs::lowPass (fs, 2500, 0.7)); lp.process (dull.data(), (int) dull.size());
+        std::vector<std::string> why;
+        const auto s = suggestSongPolish (dull.data(), dull.data(), (int) dull.size(), fs, why);
+        CHECK (s.brightness > 0.1f);
+        CHECK (s.reverb > 0.1f);
+        CHECK (! why.empty());
     });
 
     test ("compressor static curve", []

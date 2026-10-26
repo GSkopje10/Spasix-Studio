@@ -573,6 +573,53 @@ SongAnalysis analyseSong (const std::vector<const float*>& tracks, int n, double
     return s;
 }
 
+// ======================================================================= centre (vocal) extraction
+
+std::vector<float> extractCentre (const float* left, const float* right, int n, double fs)
+{
+    std::vector<float> out ((size_t) n, 0.0f), norm ((size_t) n, 0.0f);
+    const int N = 2048, hop = 512;
+    std::vector<float> win ((size_t) N);
+    for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5f - 0.5f * (float) std::cos (2.0 * kPi * i / N);
+    std::vector<std::complex<float>> L ((size_t) N), R ((size_t) N), C ((size_t) N);
+    const double binHz = fs / N;
+    for (int start = -N + hop; start < n; start += hop)
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            const int k = start + i;
+            const float w = win[(size_t) i];
+            L[(size_t) i] = { k >= 0 && k < n ? left[k] * w : 0.0f, 0.0f };
+            R[(size_t) i] = { k >= 0 && k < n ? right[k] * w : 0.0f, 0.0f };
+        }
+        fft (L); fft (R);
+        for (int b = 0; b <= N / 2; ++b)
+        {
+            const auto l = L[(size_t) b], r = R[(size_t) b];
+            const float el = std::norm (l), er = std::norm (r);
+            const float sim = el + er > 1e-12f ? 2.0f * std::abs (l * std::conj (r)) / (el + er) : 0.0f;   // 1 = identical in both sides
+            const double hz = b * binHz;
+            const float band = hz < 90.0 ? 0.0f : hz < 150.0 ? (float) ((hz - 90.0) / 60.0) : hz > 9000.0 ? 0.3f : 1.0f;
+            const float mask = std::pow (std::clamp (sim, 0.0f, 1.0f), 6.0f) * band;
+            C[(size_t) b] = 0.5f * (l + r) * mask;
+            if (b > 0 && b < N / 2) C[(size_t) (N - b)] = std::conj (C[(size_t) b]);
+        }
+        // inverse FFT via conjugation
+        for (auto& c : C) c = std::conj (c);
+        fft (C);
+        for (int i = 0; i < N; ++i)
+        {
+            const int k = start + i;
+            if (k < 0 || k >= n) continue;
+            const float w = win[(size_t) i];
+            out[(size_t) k] += std::conj (C[(size_t) i]).real() / (float) N * w;
+            norm[(size_t) k] += w * w;
+        }
+    }
+    for (size_t i = 0; i < out.size(); ++i) if (norm[i] > 1e-3f) out[i] /= norm[i];
+    return out;
+}
+
 // ======================================================================= PSOLA
 
 std::vector<float> shiftVoice (const float* x, int n, double fs, const std::vector<float>& semis, double frameSec)

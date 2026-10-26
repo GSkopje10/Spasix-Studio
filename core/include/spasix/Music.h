@@ -62,6 +62,10 @@ struct SongAnalysis
 SongAnalysis analyseSong (const std::vector<const float*>& tracks, int numSamples, double fs, double knownBpm = 0, int beatsPerBar = 4,
                           double tempoHint = 0);
 
+/** Pulls the lead vocal out of a finished stereo mix: keeps what sits in the centre (same in left and right)
+    in the voice range, and fades out what's panned or outside it. Lets the AI work on imported songs. */
+std::vector<float> extractCentre (const float* left, const float* right, int numSamples, double fs);
+
 /** Time-domain PSOLA pitch shifter for voice. `semitones` is evaluated per pitch period
     (time in seconds, detected f0 in Hz or 0 when unvoiced). Duration and formants are kept. */
 std::vector<float> shiftVoice (const float* x, int n, double fs, const std::vector<float>& semitonesPerFrame, double frameSec);
