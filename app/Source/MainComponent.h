@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GuideOverlay.h"
+#include "SoundPage.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
@@ -12,6 +13,7 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { hover = -1; }
     void setCurrent (int i);
+    void setNames (const juce::StringArray& n) { names = n; current = 0; indicator = 0; repaint(); }
     int getCurrent() const { return current; }
     std::function<void (int)> onChange;
 
@@ -23,10 +25,29 @@ private:
     float indicator = 0;
 };
 
+/** The first thing you see: record something, or work on a song / video you already have. */
+class HomeScreen : public juce::Component, private juce::Timer
+{
+public:
+    HomeScreen() { startTimerHz (30); }
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override { hover = -1; }
+    void mouseUp (const juce::MouseEvent&) override;
+    std::function<void (bool importMode)> onChoose;
+
+private:
+    void timerCallback() override { t += 1.0f / 30.0f; repaint(); }
+    juce::Rectangle<float> cards[2];
+    int hover = -1;
+    float t = 0;
+};
+
 class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener
 {
 public:
-    enum Tab { tabSetup, tabRecord, tabSong, tabProducer, tabBand, tabMix, tabMaster };
+    enum class Mode { Home, Record, Import };
     MainComponent();
     ~MainComponent() override;
     void paint (juce::Graphics&) override;
@@ -39,6 +60,11 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void showPage (int i);
+    void setMode (Mode m);
+    void goTo (juce::Component* page);
+    void openCoach();
+    Mode mode = Mode::Home;
+    std::vector<juce::Component*> modePages;
     void saveSettings();
     juce::PropertiesFile& props();
 
@@ -53,17 +79,15 @@ private:
     TabStrip tabs;
     SetupPage setup { engine };
     RecordPage record { engine };
-    SongPage song { engine };
-    CoachPage coach { engine };
-    BandPage band { engine };
-    MixPage mix { engine };
+    SoundPage sound { engine };
+    CoachPage coach { engine };   // shown in a window from the Sound page ("AI check my take")
     MasterPage master { engine };
-    std::array<juce::Component*, 7> pages {};
+    std::array<juce::Component*, 4> pages {};
+    HomeScreen home;
 
     juce::ApplicationProperties appProps;
     std::unique_ptr<GuideOverlay> guide;
-    juce::TextButton guideButton { "Guided setup" }, importTrack { "Import a track" };
-    void chooseImport();
+    juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" };
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText;
     juce::TextButton nextButton, fxButton { "FX ON" };

@@ -1,0 +1,111 @@
+#pragma once
+
+#include "AudioEngine.h"
+#include "PresetLibrary.h"
+#include "StudioTheme.h"
+#include "Timeline.h"
+
+/** The one place where sound is made: every track (or the imported song) with its effects chain,
+    a preset browser to drag from (your sound, SpasiX, your Cubase presets, single effects),
+    Original / Improved / Mastered comparison and the AI helpers. */
+class SoundPage : public juce::Component,
+                  public juce::DragAndDropContainer,
+                  private juce::ChangeListener,
+                  private juce::Timer,
+                  private juce::ListBoxModel
+{
+public:
+    explicit SoundPage (AudioEngine&);
+    ~SoundPage() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void visibilityChanged() override;
+
+    /** Import mode works on one imported song; Record mode on the recorded tracks. */
+    void setSongMode (bool songMode);
+    bool isSongMode() const { return songMode; }
+    void importSong();
+    void showSong (const juce::File& file);
+    std::function<void()> onAICheck;     // record mode: the AI coach for the take
+    std::function<void()> onImported;    // song mode: a song was imported
+
+    struct TrackRef
+    {
+        int track = -1, stem = -1;
+        bool valid() const { return track >= 0 || stem >= 0; }
+        bool operator== (const TrackRef& o) const { return track == o.track && stem == o.stem; }
+    };
+
+    // ---- used by the track cards
+    std::vector<TrackRef> trackList() const;
+    juce::String nameOf (TrackRef) const;
+    juce::String subtitleOf (TrackRef) const;
+    bool editable (TrackRef) const;                       // has an effects chain (AI backing vocals only have a fader)
+    std::vector<spasix::ModuleSettings> rackOf (TrackRef) const;
+    juce::String rackNameOf (TrackRef) const;
+    void setRack (TrackRef, const std::vector<spasix::ModuleSettings>&, const juce::String& name);
+    float volumeOf (TrackRef) const;
+    void setVolume (TrackRef, float db);
+    bool mutedOf (TrackRef) const;
+    void setMuted (TrackRef, bool);
+    void applyEntry (TrackRef, const PresetLibrary::Entry&);
+    void select (TrackRef);
+    TrackRef selectedTrack() const { return selected; }
+    const PresetLibrary::Entry* entryFromDrag (const juce::var& description) const;
+
+private:
+    enum class Listen { Original, Improved, Mastered };
+    class TrackCard;
+    class ModuleCard;
+
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+    int getNumRows() override;
+    void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
+    void listBoxItemClicked (int, const juce::MouseEvent&) override;
+    juce::var getDragSourceDescription (const juce::SparseSet<int>&) override;
+    juce::String getTooltipForRow (int) override;
+
+    spasix::SourceType sourceOf (TrackRef) const;
+    void rebuildTracks();
+    void rebuildBrowser();
+    void rebuildModules();
+    void layoutModules();
+    void setListen (Listen);
+    void aiBest();
+    void aiBackingVocals();
+    void addEffectMenu();
+    void setStatus (const juce::String& text, juce::Colour c);
+    bool hasMaterial() const;
+
+    AudioEngine& engine;
+    bool songMode = false;
+    TrackRef selected;
+    Listen listen = Listen::Improved;
+    bool busy = false;
+    float spin = 0;
+
+    Timeline timeline { engine };
+    juce::TextButton playButton { "Play" }, stopButton { "Stop" }, original { "ORIGINAL" }, improved { "IMPROVED" }, mastered { "MASTERED" };
+    juce::Label listenInfo, status, rackTitle, emptyText;
+    juce::TextButton bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
+
+    juce::Component trackHolder;
+    juce::Viewport trackView;
+    juce::OwnedArray<TrackCard> cards;
+
+    juce::Component moduleHolder;
+    juce::Viewport moduleView;
+    juce::OwnedArray<ModuleCard> moduleCards;
+    juce::TextButton addEffect { "+ Add effect" }, clearRack { "Remove all effects" };
+
+    juce::ListBox browser;
+    struct BrowserRow { bool header; juce::String text; int entry; };
+    std::vector<PresetLibrary::Entry> entries;
+    std::vector<BrowserRow> rows;
+    juce::TextButton aiButton { "AI: best sound for this track" }, cubaseButton { "Import Cubase presets..." };
+    juce::Label browserHint;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    juce::Rectangle<int> tracksPanel, rackPanel, browserPanel, headerRow;
+};

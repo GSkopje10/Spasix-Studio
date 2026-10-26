@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Modules.h"
+#include "Mastering.h"
 
 #include <string>
 #include <vector>
@@ -37,5 +38,8 @@ const std::vector<SongPolishPreset>& songPolishPresets();
 /** Listens to the song (spectral balance against a modern reference, dynamics, how much space it already has)
     and suggests settings. `why` explains each move in plain words. */
 SongPolish suggestSongPolish (const float* left, const float* right, int numSamples, double fs, std::vector<std::string>& why);
+
+/** AI mastering: listens to the finished mix and sets the master (tone, glue, warmth, width) for the chosen target. */
+MasterSettings suggestMaster (const float* left, const float* right, int numSamples, double fs, MasterTarget target, std::vector<std::string>& why);
 
 } // namespace spasix

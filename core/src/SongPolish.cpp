@@ -168,4 +168,39 @@ SongPolish suggestSongPolish (const float* left, const float* right, int n, doub
     return p;
 }
 
+MasterSettings suggestMaster (const float* left, const float* right, int n, double fs, MasterTarget target, std::vector<std::string>& why)
+{
+    MasterSettings m;
+    m.target = target;
+    why.clear();
+    if (n < (int) fs) { why.push_back ("The mix is too short to judge - standard settings."); return m; }
+
+    // reuse the song analysis, then translate its moves into gentle master-bus amounts
+    std::vector<std::string> notes;
+    const auto p = suggestSongPolish (left, right, n, fs, notes);
+    m.brightness = std::clamp (p.brightness * 0.6f, -0.35f, 0.4f);
+    m.lowEnd = std::clamp (p.lowEnd * 0.6f, -0.35f, 0.35f);
+    if (m.brightness > 0.05f) why.push_back ("A little more air on top so it sounds open on phones and earbuds.");
+    if (m.brightness < -0.05f) why.push_back ("Softening the top so it isn't tiring on loud speakers.");
+    if (m.lowEnd > 0.05f) why.push_back ("More weight in the low end for a full, warm sound.");
+    if (m.lowEnd < -0.05f) why.push_back ("Tightening the low end so it doesn't boom.");
+
+    const float* chans[2] = { left, right };
+    const auto loud = measureLoudness (chans, 2, n, fs);
+    if (loud.loudnessRangeLu > 10.0f)     { m.glue = 0.65f; why.push_back ("Big jumps between quiet and loud: more glue so it holds together."); }
+    else if (loud.loudnessRangeLu < 4.0f) { m.glue = 0.3f;  why.push_back ("Already even: light glue to keep it breathing."); }
+    else                                  { m.glue = 0.5f; }
+    m.warmth = 0.25f;
+
+    double mid = 0, side = 0;
+    for (int i = 0; i < n; ++i) { const double a = 0.5 * (left[i] + right[i]), b = 0.5 * (left[i] - right[i]); mid += a * a; side += b * b; }
+    const double sideDb = 10.0 * std::log10 ((side + 1e-20) / (mid + 1e-20));
+    if (sideDb < -20.0) { m.width = 1.0f; why.push_back ("The mix is (almost) mono - keeping it centred and solid."); }
+    else if (sideDb < -12.0) { m.width = 1.2f; why.push_back ("Widening the stereo image a little."); }
+    else m.width = 1.05f;
+
+    why.push_back (std::string ("Loudness set for ") + toString (target) + " - true-peak safe, no clipping.");
+    return m;
+}
+
 } // namespace spasix

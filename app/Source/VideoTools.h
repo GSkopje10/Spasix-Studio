@@ -20,6 +20,9 @@ namespace VideoTools
     /** Where the edited video should go for this source video and export base name. */
     juce::File outputFor (const juce::File& video, const juce::File& folder, const juce::String& baseName);
 
+    /** 320 kbps MP3 copy of a WAV (for sharing). Returns an error message, empty on success. */
+    juce::String encodeMp3 (const juce::File& wav, const juce::File& mp3Out);
+
     /** Replaces the video's sound with `audio`. Returns an error message, empty on success. */
     juce::String replaceAudio (const juce::File& video, const juce::File& audio, const juce::File& videoOut);
 }

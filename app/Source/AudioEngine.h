@@ -24,7 +24,8 @@ struct Stem
     juce::String group;      // "vocals", "band", "import"
     float gainDb = 0.0f, pan = 0.0f;
     bool mute = false, solo = false, isVocal = false;
-    spasix::SongPolish polish;   // effects on a stereo stem (an imported song); all off = untouched
+    std::vector<spasix::ModuleSettings> rack;   // effects on a stereo stem (an imported song); empty = untouched
+    juce::String rackName;
 };
 
 /** Audio handed to the engine to become stems. Mono when `right` is empty. */

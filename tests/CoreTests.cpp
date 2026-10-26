@@ -189,6 +189,31 @@ int main()
         CHECK (! why.empty());
     });
 
+    test ("a preset shown as an effects chain sounds the same; ten 'Your sound' presets exist", []
+    {
+        auto v = singNotes ({ 57, 60, 64, 62, 60 }, 0.5, 0.15, 0.3f);
+        int mineCount = 0;
+        for (const auto& p : presetLibrary())
+        {
+            if (p.family == "Your sound") ++mineCount;
+            auto run = [&] (const ChannelSettings& s)
+            {
+                ChannelStrip st; st.prepare (fs, 512);
+                st.setSettings (s);
+                std::vector<float> l (v.size(), 0.0f), r (v.size(), 0.0f);
+                for (size_t i = 0; i < v.size(); i += 512) st.process (v.data() + i, l.data() + i, r.data() + i, (int) std::min<size_t> (512, v.size() - i));
+                return l;
+            };
+            const auto a1 = run (p.settings), b1 = run (toRack (p.settings));
+            double e = 0, d = 0;
+            for (size_t i = 0; i < a1.size(); ++i) { e += (double) a1[i] * a1[i]; d += (double) (a1[i] - b1[i]) * (a1[i] - b1[i]); }
+            const double diffDb = 10.0 * std::log10 (d / (e + 1e-20) + 1e-20);
+            if (diffDb > -30.0) std::printf ("    %s differs by %.1f dB\n", p.name.c_str(), diffDb);
+            CHECK (diffDb < -30.0);
+        }
+        CHECK (mineCount >= 10);
+    });
+
     test ("compressor static curve", []
     {
         CompressorParams p { -20.0f, 4.0f, 0.0f, 1.0f, 100.0f, 0.0f };

@@ -1,5 +1,6 @@
 #include "VideoTools.h"
 #include "Pages.h"
+#include "spasix/SongPolish.h"
 
 using namespace spasix;
 
@@ -79,6 +80,10 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
 
     exportButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
     exportButton.onClick = [this] { exportMaster(); };
+    aiButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    aiButton.setTooltip ("The AI listens to your whole mix and sets the master: tone, glue, warmth and width for the destination you picked.");
+    aiButton.onClick = [this] { aiMaster(); };
+    mp3.setToggleState (true, juce::dontSendNotification);
     outsideButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     outsideButton.setTooltip ("A mix from another studio, or a video: SpasiX masters its sound and gives you a new WAV / FLAC (and the video with the new sound).");
     outsideButton.onClick = [this] { masterOutsideFile(); };
@@ -93,17 +98,61 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
 
     result.setFont (Theme::font (15.0f));
     result.setJustificationType (juce::Justification::topLeft);
-    result.setText ("Pick a take in the Record tab, set the destination and press Master & Export.\n"
-                    "SpasiX renders every track through its chain, masters to the platform's loudness and writes "
-                    "24-bit WAV + FLAC files.\n\n"
-                    "Got a finished song from another studio, or a video? Press \"Master a finished song or video\".", juce::dontSendNotification);
+    result.setText ("1. Pick where it's going (Spotify, Apple Music, YouTube...).\n"
+                    "2. Press AI master - it listens to your whole mix and sets the master for you.\n"
+                    "3. Press Play to hear it (Preview master is switched on), adjust any knob if you like.\n"
+                    "4. Master & Export: 24-bit WAV + FLAC (+ MP3, + the video if you imported one).", juce::dontSendNotification);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &target, &preview, &exportButton, &openFolder, &outsideButton, &meter, &progressBar, &result })
+    for (auto* c : std::initializer_list<juce::Component*> { &target, &preview, &exportButton, &openFolder, &aiButton, &mp3, &meter, &progressBar, &result })
         addAndMakeVisible (c);
     addChildComponent (withVideo);
     progressBar.setVisible (false);
     startTimerHz (2);
     push();
+}
+
+void MasterPage::syncKnobs()
+{
+    const auto s = engine.getMasterSettings();
+    target.setSelectedId ((int) s.target + 1, juce::dontSendNotification);
+    glue.setValueSilently (s.glue * 100.0);
+    warmth.setValueSilently (s.warmth * 100.0);
+    bright.setValueSilently (s.brightness * 100.0);
+    lowEnd.setValueSilently (s.lowEnd * 100.0);
+    width.setValueSilently (s.width * 100.0);
+    meter.setTarget (targetLufs (s.target));
+}
+
+void MasterPage::aiMaster()
+{
+    const int take = engine.getSelectedTake();
+    if (busy || take < 0) { result.setText ("Record or import something first.", juce::dontSendNotification); return; }
+    if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
+    busy = true;
+    aiButton.setEnabled (false);
+    result.setText ("AI is listening to your whole mix...", juce::dontSendNotification);
+    const auto tgt = (MasterTarget) juce::jmax (0, target.getSelectedId() - 1);
+    juce::Component::SafePointer<MasterPage> safe (this);
+    auto* eng = &engine;
+    juce::Thread::launch ([safe, eng, take, tgt]
+    {
+        const auto mix = eng->renderMix (take);
+        std::vector<std::string> why;
+        MasterSettings m;
+        if (mix.getNumSamples() > 0) m = suggestMaster (mix.getReadPointer (0), mix.getReadPointer (1), mix.getNumSamples(), eng->getSampleRate(), tgt, why);
+        juce::MessageManager::callAsync ([safe, m, why]
+        {
+            if (safe == nullptr) return;
+            safe->busy = false;
+            safe->aiButton.setEnabled (true);
+            safe->engine.setMasterSettings (m);
+            safe->syncKnobs();
+            safe->preview.setToggleState (true, juce::sendNotification);
+            juce::String t = "AI MASTER SET - press Play to hear it (Preview is on), then Master & Export.\n\n";
+            for (auto& w : why) t << "- " << juce::String (w) << "\n";
+            safe->result.setText (t, juce::dontSendNotification);
+        });
+    });
 }
 
 void MasterPage::push()
@@ -183,7 +232,8 @@ void MasterPage::runJob (std::function<AudioEngine::ExportResult (std::function<
     result.setText (video.existsAsFile() ? "Mastering the sound of " + video.getFileName() + "..." : juce::String ("Mastering..."), juce::dontSendNotification);
 
     juce::Component::SafePointer<MasterPage> safe (this);
-    juce::Thread::launch ([safe, job, video]
+    const bool wantMp3 = mp3.getToggleState();
+    juce::Thread::launch ([safe, job, video, wantMp3]
     {
         auto setProgress = [safe] (float p)
         {
@@ -194,7 +244,13 @@ void MasterPage::runJob (std::function<AudioEngine::ExportResult (std::function<
         auto res = job ([setProgress, hasVideo] (float p) { return setProgress (hasVideo ? p * 0.8f : p); });
 
         juce::File videoOut;
-        juce::String videoErr;
+        juce::String videoErr, mp3Note;
+        if (res.ok && wantMp3)
+        {
+            const auto mp3File = res.wav.withFileExtension ("mp3");
+            const auto err = VideoTools::encodeMp3 (res.wav, mp3File);
+            mp3Note = err.isEmpty() ? mp3File.getFileName() : "MP3 not written - " + err;
+        }
         if (res.ok && hasVideo)
         {
             setProgress (0.85f);
@@ -203,7 +259,7 @@ void MasterPage::runJob (std::function<AudioEngine::ExportResult (std::function<
             setProgress (1.0f);
         }
 
-        juce::MessageManager::callAsync ([safe, res, videoOut, videoErr]
+        juce::MessageManager::callAsync ([safe, res, videoOut, videoErr, mp3Note]
         {
             if (safe == nullptr) return;
             safe->busy = false;
@@ -217,6 +273,7 @@ void MasterPage::runJob (std::function<AudioEngine::ExportResult (std::function<
               << "True peak:  " << juce::String (res.master.truePeakAfter, 2) << " dBTP\n"
               << "Loudness range:  " << juce::String (res.master.loudnessRangeLu, 1) << " LU\n\n"
               << res.wav.getFileName() << "\n" << res.flac.getFileName() << "\n";
+            if (mp3Note.isNotEmpty()) t << mp3Note << "\n";
             if (videoOut != juce::File())
                 t << (videoErr.isEmpty() ? "VIDEO: " + videoOut.getFileName() + "  (picture untouched, new sound)\n" : "Video not written - " + videoErr + "\n");
             t << "\n" << res.message;
@@ -240,7 +297,9 @@ void MasterPage::resized()
     auto l = left.reduced (20, 14);
     l.removeFromTop (34);
     target.setBounds (l.removeFromTop (36).removeFromLeft (360));
-    l.removeFromTop (14);
+    l.removeFromTop (10);
+    aiButton.setBounds (l.removeFromTop (40).removeFromLeft (220));
+    l.removeFromTop (10);
     auto knobs = l.removeFromTop (130);
     const int kw = knobs.getWidth() / 5;
     for (auto* k : { &glue, &warmth, &bright, &lowEnd, &width }) k->setBounds (knobs.removeFromLeft (kw));
@@ -253,8 +312,8 @@ void MasterPage::resized()
     openFolder.setBounds (btns.removeFromLeft (200));
     l.removeFromTop (8);
     if (withVideo.isVisible()) withVideo.setBounds (l.removeFromTop (28));
-    l.removeFromTop (6);
-    outsideButton.setBounds (l.removeFromTop (40).removeFromLeft (360));
+    mp3.setBounds (l.removeFromTop (28));
+    outsideButton.setVisible (false);   // Import mode is the place for finished songs now
     l.removeFromTop (10);
     progressBar.setBounds (l.removeFromTop (8));
 

@@ -12,7 +12,7 @@ namespace PresetLibrary
     struct Entry
     {
         juce::String name;
-        juce::String group;          // "SpasiX", "Cubase", "Effects"
+        juce::String group;          // "Your sound", "SpasiX", "Song", "Cubase", "Effects"
         juce::String description;
         spasix::ChannelSettings settings;
         bool isEffect = false;
@@ -29,4 +29,11 @@ namespace PresetLibrary
     std::vector<Entry> forSource (spasix::SourceType source);
 
     bool acceptsImportedChains (spasix::SourceType source);
+
+    /** Single studio effects to drop onto a track (plate, hall, delay, compressor, de-esser, tape...). */
+    const std::vector<Entry>& effects();
+
+    /** What the preset browser shows: for a recorded track of this source, or for a finished song.
+        Order: Your sound, SpasiX, (Song), Your Cubase presets, Effects. */
+    std::vector<Entry> browser (bool forSong, spasix::SourceType source);
 }

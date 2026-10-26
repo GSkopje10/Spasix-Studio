@@ -1,5 +1,7 @@
 #include "spasix/ChannelStrip.h"
 
+#include <cmath>
+
 
 namespace spasix
 {
@@ -67,7 +69,8 @@ namespace
         return m;
     }
 
-    Preset make (const char* name, const char* desc, SourceType src, const Builder& b) { return { name, desc, src, b.s }; }
+    Preset make (const char* name, const char* desc, SourceType src, const Builder& b) { return { name, desc, src, b.s, {} }; }
+    Preset mine (const char* name, const char* desc, SourceType src, const Builder& b) { return { name, desc, src, b.s, "Your sound" }; }
 
     std::vector<Preset> buildLibrary()
     {
@@ -225,6 +228,111 @@ namespace
         v.push_back (deepVariant ("Signature Unplugged Soul", "Signature Unplugged Deep", "Your signature one-mic sound, more natural: no shimmer, more chest, a deeper darker reverb."));
         v.push_back (deepVariant ("Signature Soul Vocal", "Signature Soul Deep", "Your signature vocal, more natural: no shimmer, more chest, a deeper darker reverb."));
 
+        // ================= "Your sound": ten chains built around this singer's voice and guitar =================
+        // Measured on the one-mic unplugged recordings: a box resonance near 315 Hz, cardboard near 600 Hz, a nasal
+        // bump near 1.3 kHz and a hole at 4-6 kHz; a warm baritone-tenor (F#3-G#4) over a strummed acoustic.
+        // Natural first: no shimmer (doubler / exciter), the depth comes from chest EQ and dark, pre-delayed reverbs.
+        auto eqs = [] (std::initializer_list<EqBand> b, const char* label) { return eqModule (b, label); };
+        using K = EqBand;
+
+        // ---- one mic: voice + guitar together
+        v.push_back (mine ("Acoustic Deep Session", "Your voice and guitar on one mic: chest and body up, room tone out, a deep dark plate. Real and full.", S::OneMicCombined,
+            Builder().hpf (60).chain ("Acoustic Deep Session")
+                .insert (eqs ({ { true, K::Peak, 315, -4.5f, 2.5f }, { true, K::Peak, 600, -2.5f, 2.0f }, { true, K::Peak, 1300, -3.5f, 1.6f }, { true, K::LowCut, 55, 0, 0.7f } }, "Clean-up EQ"))
+                .insert (deEssModule (6800, -32, 5))
+                .insert (compModule (-24, 2.2f, 25, 180, 2.5f, "Leveler"))
+                .insert (eqs ({ { true, K::LowShelf, 140, 2.5f, 0.7f }, { true, K::Peak, 5200, 2.5f, 1.8f }, { true, K::HighShelf, 11000, 1.5f, 0.7f } }, "Depth EQ"))
+                .insert (colourModule (ModuleType::Saturation, 0.18f, 0.45f, 0, "Tape"))
+                .reverb (0.30f, 0.78f, 0.62f, 55)));
+        v.push_back (mine ("Studio Unplugged Gold", "Polished like a studio live session: even, clear words, warm guitar, a lush hall behind.", S::OneMicCombined,
+            Builder().hpf (65).chain ("Studio Unplugged Gold")
+                .insert (eqs ({ { true, K::Peak, 315, -5.0f, 2.5f }, { true, K::Peak, 1300, -4.0f, 1.6f }, { true, K::Peak, 600, -2.0f, 2.0f }, { true, K::LowCut, 60, 0, 0.7f } }, "Clean-up EQ"))
+                .insert (deEssModule (6800, -31, 6))
+                .insert (compModule (-23, 2.8f, 15, 150, 3.5f, "Leveler"))
+                .insert (compModule (-12, 6.0f, 1.5f, 60, 0, "Peak catcher"))
+                .insert (eqs ({ { true, K::LowShelf, 150, 1.5f, 0.7f }, { true, K::Peak, 3200, 1.5f, 1.4f }, { true, K::Peak, 5200, 2.5f, 1.8f }, { true, K::HighShelf, 10500, 2.5f, 0.7f } }, "Tone EQ"))
+                .insert (colourModule (ModuleType::Saturation, 0.2f, 0.4f, 0, "Tape"))
+                .delay (0.04f, 375, 0.2f).reverb (0.32f, 0.86f, 0.6f, 60)));
+        v.push_back (mine ("Warm Live Room", "Like a small venue: warm, a little compressed, a real room around voice and strings.", S::OneMicCombined,
+            Builder().hpf (65).chain ("Warm Live Room")
+                .insert (eqs ({ { true, K::Peak, 315, -3.5f, 2.2f }, { true, K::Peak, 1300, -3.0f, 1.6f }, { true, K::LowShelf, 130, 2.0f, 0.7f }, { true, K::HighShelf, 9000, -0.5f, 0.7f } }, "Warm EQ"))
+                .insert (compModule (-22, 3.0f, 12, 140, 3.5f, "Room compressor"))
+                .insert (colourModule (ModuleType::Saturation, 0.3f, 0.55f, 0, "Tape"))
+                .reverb (0.28f, 0.55f, 0.55f, 25)));
+        v.push_back (mine ("Intimate Late Night", "Close and quiet: soft top, deep chest, a long dark tail far behind you.", S::OneMicCombined,
+            Builder().hpf (60).chain ("Intimate Late Night")
+                .insert (eqs ({ { true, K::Peak, 315, -3.0f, 2.5f }, { true, K::Peak, 1300, -3.0f, 1.6f }, { true, K::LowShelf, 140, 3.0f, 0.7f }, { true, K::HighShelf, 10000, -1.0f, 0.7f } }, "Intimate EQ"))
+                .insert (deEssModule (6500, -33, 6))
+                .insert (compModule (-25, 2.5f, 20, 200, 3.0f, "Leveler"))
+                .insert (colourModule (ModuleType::Saturation, 0.2f, 0.4f, 0, "Tape"))
+                .reverb (0.34f, 0.92f, 0.7f, 80)));
+
+        // ---- your vocal on its own mic (SM7B / any dynamic)
+        v.push_back (mine ("Soul Ballad Vocal", "Your voice alone: warm, rich mids, clear words, a deep plate - for soulful ballads.", S::Vocal,
+            Builder().hpf (75).chain ("Soul Ballad Vocal")
+                .insert (eqs ({ { true, K::Peak, 315, -3.0f, 2.5f }, { true, K::Peak, 1300, -2.5f, 1.6f }, { true, K::LowCut, 70, 0, 0.7f } }, "Clean-up EQ"))
+                .insert (deEssModule (6800, -30, 7))
+                .insert (compModule (-22, 3.0f, 10, 130, 4.0f, "Leveler"))
+                .insert (compModule (-12, 6.0f, 1.5f, 60, 0, "Peak catcher"))
+                .insert (eqs ({ { true, K::LowShelf, 150, 1.5f, 0.7f }, { true, K::Peak, 2800, 1.5f, 1.2f }, { true, K::Peak, 5200, 2.0f, 1.8f }, { true, K::HighShelf, 11000, 1.5f, 0.7f } }, "Tone EQ"))
+                .insert (colourModule (ModuleType::Saturation, 0.3f, 0.5f, 0, "Tape"))
+                .delay (0.06f, 375, 0.22f).reverb (0.30f, 0.80f, 0.6f, 55)));
+        v.push_back (mine ("SM7B Radio Deep", "Broadcast-close SM7B sound: dense, steady and deep, with clarity added back on top.", S::Vocal,
+            Builder().hpf (80).chain ("SM7B Radio Deep")
+                .insert (eqs ({ { true, K::Peak, 300, -3.0f, 2.0f }, { true, K::Peak, 1300, -2.0f, 1.6f }, { true, K::LowCut, 75, 0, 0.7f } }, "Clean-up EQ"))
+                .insert (deEssModule (6500, -30, 7))
+                .insert (compModule (-24, 4.0f, 6, 100, 5.0f, "Leveler"))
+                .insert (compModule (-12, 6.0f, 1.5f, 60, 0, "Peak catcher"))
+                .insert (eqs ({ { true, K::LowShelf, 120, 2.0f, 0.7f }, { true, K::Peak, 3500, 3.0f, 1.0f }, { true, K::HighShelf, 10000, 4.0f, 0.7f } }, "SM7B lift"))   // the SM7B is dark
+                .insert (colourModule (ModuleType::Saturation, 0.25f, 0.45f, 0, "Tape"))
+                .reverb (0.22f, 0.65f, 0.6f, 45)));
+        v.push_back (mine ("Velvet Lead Vocal", "Smooth and soft-edged lead, gentle compression, a velvet hall and a quiet echo.", S::Vocal,
+            Builder().hpf (75).chain ("Velvet Lead Vocal")
+                .insert (eqs ({ { true, K::Peak, 315, -2.5f, 2.2f }, { true, K::Peak, 1300, -2.0f, 1.6f }, { true, K::LowShelf, 140, 1.5f, 0.7f }, { true, K::HighShelf, 12000, 1.0f, 0.7f } }, "Velvet EQ"))
+                .insert (deEssModule (7000, -32, 7))
+                .insert (compModule (-21, 2.5f, 15, 160, 3.0f, "Leveler"))
+                .insert (colourModule (ModuleType::Saturation, 0.2f, 0.4f, 0, "Tape"))
+                .delay (0.06f, 430, 0.25f).reverb (0.34f, 0.90f, 0.66f, 70)));
+
+        // ---- high notes: tame the edge only when you belt, keep body, let long notes bloom in the reverb
+        v.push_back (mine ("High Notes Depth", "For songs that go high: belts lose their sharp edge (only when they happen), keep their body, and long notes bloom in a deep reverb. Balanced, not overpowering.", S::OneMicCombined,
+            Builder().hpf (60).chain ("High Notes Depth")
+                .insert (eqs ({ { true, K::Peak, 315, -4.0f, 2.5f }, { true, K::Peak, 1300, -3.0f, 1.6f }, { true, K::Peak, 250, 1.5f, 0.9f }, { true, K::LowCut, 55, 0, 0.7f } }, "Body EQ"))
+                .insert (deEssModule (3200, -29, 5))            // harsh-note tamer: only moves on the loudest ~20% (belts and high notes)
+                .insert (deEssModule (7000, -32, 6))
+                .insert (compModule (-22, 2.5f, 20, 180, 3.0f, "Leveler"))
+                .insert (compModule (-10, 4.0f, 3.0f, 80, 0, "Belt catcher"))
+                .insert (eqs ({ { true, K::LowShelf, 150, 1.5f, 0.7f }, { true, K::Peak, 5200, 1.5f, 1.8f }, { true, K::HighShelf, 12000, 1.5f, 0.7f } }, "Sheen EQ"))
+                .insert (colourModule (ModuleType::Saturation, 0.15f, 0.35f, 0, "Tape"))
+                .delay (0.05f, 375, 0.25f).reverb (0.34f, 0.88f, 0.68f, 75)));
+        v.push_back (mine ("High Notes Depth (vocal mic)", "The same for your vocal on its own mic: smooth belts, full body, deep blooming reverb.", S::Vocal,
+            Builder().hpf (75).chain ("High Notes Depth (vocal mic)")
+                .insert (eqs ({ { true, K::Peak, 315, -2.5f, 2.5f }, { true, K::Peak, 250, 1.5f, 0.9f }, { true, K::LowCut, 70, 0, 0.7f } }, "Body EQ"))
+                .insert (deEssModule (3200, -28, 4))
+                .insert (deEssModule (6800, -30, 7))
+                .insert (compModule (-21, 3.0f, 15, 150, 3.5f, "Leveler"))
+                .insert (compModule (-10, 4.0f, 3.0f, 80, 0, "Belt catcher"))
+                .insert (eqs ({ { true, K::LowShelf, 150, 1.0f, 0.7f }, { true, K::Peak, 5200, 1.5f, 1.8f }, { true, K::HighShelf, 12000, 1.5f, 0.7f } }, "Sheen EQ"))
+                .insert (colourModule (ModuleType::Saturation, 0.2f, 0.4f, 0, "Tape"))
+                .delay (0.06f, 375, 0.25f).reverb (0.34f, 0.88f, 0.68f, 75)));
+
+        // ---- your guitar on its own line
+        v.push_back (mine ("Real Acoustic Guitar", "Mic'd acoustic that sounds like the real instrument: body, no boom, clear strings.", S::AcousticGuitarMic,
+            Builder().hpf (70).chain ("Real Acoustic Guitar")
+                .insert (eqs ({ { true, K::Peak, 200, -3.0f, 1.8f }, { true, K::Peak, 900, -1.5f, 1.4f }, { true, K::LowShelf, 110, 1.0f, 0.7f }, { true, K::HighShelf, 10000, 2.0f, 0.7f } }, "Guitar EQ"))
+                .insert (compModule (-20, 2.5f, 20, 150, 2.5f, "Strum leveler"))
+                .reverb (0.14f, 0.6f, 0.55f, 25).fader (-2)));
+        v.push_back (mine ("Fingerstyle Deep", "Detailed, intimate fingerpicking with a deep low end and a soft room.", S::AcousticGuitarMic,
+            Builder().hpf (60).chain ("Fingerstyle Deep")
+                .insert (eqs ({ { true, K::Peak, 220, -2.5f, 1.8f }, { true, K::LowShelf, 100, 2.5f, 0.7f }, { true, K::Peak, 4000, 1.5f, 1.2f }, { true, K::HighShelf, 12000, 2.5f, 0.7f } }, "Guitar EQ"))
+                .insert (compModule (-22, 2.0f, 25, 180, 2.0f, "Leveler"))
+                .reverb (0.18f, 0.7f, 0.6f, 35)));
+        v.push_back (mine ("Pickup To Real Acoustic", "Your guitar's pickup (DI) made to sound like a mic'd acoustic: no quack, real body.", S::AcousticGuitarDI,
+            Builder().hpf (70).body (0.75f).chain ("Pickup To Real Acoustic")
+                .insert (eqs ({ { true, K::Peak, 1000, -2.5f, 1.2f }, { true, K::Peak, 2500, -1.5f, 2.0f }, { true, K::LowShelf, 120, 1.5f, 0.7f }, { true, K::HighShelf, 11000, 2.0f, 0.7f } }, "Anti-quack EQ"))
+                .insert (compModule (-20, 3.0f, 15, 140, 2.5f, "Leveler"))
+                .reverb (0.16f, 0.6f, 0.55f, 25).fader (-2)));
+
         // ---------------- Phone / laptop sketch ----------------
         v.push_back (make ("Sketch Cleanup", "Removes rumble, room noise and boxiness from built-in mics.", S::PhoneOrLaptopMic,
                            Builder().hpf (120).gate (-45, 12).freqs (150, 400, 3000, 10000).eq (0, -3.0f, 3.0f, 2.0f).deEss (6500, -30, 6)
@@ -297,6 +405,71 @@ ChannelSettings defaultSettingsFor (SourceType source)
 {
     const auto list = presetsFor (source);
     return list.empty() ? ChannelSettings() : list.front()->settings;
+}
+
+ChannelSettings toRack (const ChannelSettings& in)
+{
+    ChannelSettings s = in;
+    std::vector<ModuleSettings> rack;
+    if (in.inserts.empty())
+    {
+        ModuleSettings eq;
+        eq.type = ModuleType::EQ;
+        eq.label = "EQ";
+        eq.bands[0] = { std::abs (in.lowDb) > 0.01f, EqBand::LowShelf, in.lowHz, in.lowDb, 0.7f };
+        eq.bands[1] = { std::abs (in.mudDb) > 0.01f, EqBand::Peak, in.mudHz, in.mudDb, 1.2f };
+        eq.bands[2] = { std::abs (in.presenceDb) > 0.01f, EqBand::Peak, in.presenceHz, in.presenceDb, 0.9f };
+        eq.bands[3] = { std::abs (in.airDb) > 0.01f, EqBand::HighShelf, in.airHz, in.airDb, 0.7f };
+        rack.push_back (eq);
+        if (in.deEssOn) { ModuleSettings m; m.type = ModuleType::DeEsser; m.label = "De-esser"; m.deEss = in.deEss; rack.push_back (m); }
+        if (in.compOn)  { ModuleSettings m; m.type = ModuleType::Compressor; m.label = "Compressor"; m.comp = in.comp; rack.push_back (m); }
+        if (in.comp2On) { ModuleSettings m; m.type = ModuleType::Compressor; m.label = "Peak catcher"; m.comp = in.comp2; rack.push_back (m); }
+        if (in.warmth > 0.0f) { ModuleSettings m; m.type = ModuleType::Saturation; m.label = "Tape"; m.drive = in.warmth; rack.push_back (m); }
+    }
+    else rack = in.inserts;
+    if (in.exciter > 0.0f) { ModuleSettings m; m.type = ModuleType::Exciter; m.label = "Air exciter"; m.drive = in.exciter * 0.5f; m.freqHz = 3200.0f; rack.push_back (m); }
+    if (in.doubler > 0.0f) { ModuleSettings m; m.type = ModuleType::Doubler; m.label = "Doubler"; m.mix = in.doubler * 0.6f; rack.push_back (m); }
+
+    // the sends become visible modules: a send adds the effect on top, an insert crossfades -
+    // these mix amounts give the same wet / dry balance
+    if (in.delaySend > 0.0f)
+    {
+        ModuleSettings m; m.type = ModuleType::Delay; m.label = "Echo";
+        m.delayMs = in.delay.timeMs; m.feedback = in.delay.feedback; m.pingPong = in.delay.pingPong;
+        m.lowCutHz = in.delay.lowCutHz; m.highCutHz = in.delay.highCutHz;
+        m.mix = in.delaySend / (1.0f + in.delaySend);
+        m.outputDb = -20.0f * std::log10 (1.0f - m.mix);   // keeps the dry voice exactly as loud as before
+        rack.push_back (m);
+    }
+    if (in.reverbSend > 0.0f)
+    {
+        ModuleSettings m; m.type = ModuleType::Reverb; m.label = "Reverb";
+        m.reverb = in.reverb;
+        m.mix = in.reverbSend / (2.0f + in.reverbSend);
+        m.outputDb = -20.0f * std::log10 (1.0f - m.mix);
+        rack.push_back (m);
+    }
+    s.inserts = rack;
+    s.exciter = 0.0f;
+    s.doubler = 0.0f;
+    s.compOn = s.comp2On = s.deEssOn = false;
+    s.warmth = 0.0f;
+    s.reverbSend = 0.0f;
+    s.delaySend = 0.0f;
+    return s;
+}
+
+std::vector<ModuleSettings> toStereoRack (const ChannelSettings& in)
+{
+    auto rack = toRack (in).inserts;
+    if (in.hpfOn)
+    {
+        ModuleSettings m;
+        m.type = ModuleType::EQ; m.label = "Low cut";
+        m.bands[0] = { true, EqBand::LowCut, in.hpfHz, 0.0f, 0.7f };
+        rack.insert (rack.begin(), m);
+    }
+    return rack;
 }
 
 } // namespace spasix

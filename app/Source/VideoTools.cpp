@@ -89,6 +89,12 @@ namespace VideoTools
         return folder.getChildFile (juce::File::createLegalFileName (baseName) + outExt);
     }
 
+    juce::String encodeMp3 (const juce::File& wav, const juce::File& mp3Out)
+    {
+        return run ({ "-y", "-hide_banner", "-loglevel", "error", "-i", wav.getFullPathName(), "-codec:a", "libmp3lame", "-b:a", "320k",
+                      mp3Out.getFullPathName() }, 10 * 60 * 1000);
+    }
+
     juce::String replaceAudio (const juce::File& video, const juce::File& audio, const juce::File& videoOut)
     {
         videoOut.getParentDirectory().createDirectory();

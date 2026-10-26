@@ -495,7 +495,7 @@ void AudioEngine::prepareProcessors()
     master.prepare (sampleRate, maxBlock);
     stemTmpL.assign ((size_t) juce::jmax (8192, maxBlock), 0.0f);
     stemTmpR.assign ((size_t) juce::jmax (8192, maxBlock), 0.0f);
-    for (auto& ls : loadedStems) if (ls->hasChain) ls->chain.set (buildSongChain (ls->info.polish), sampleRate, juce::jmax (8192, maxBlock));
+    for (auto& ls : loadedStems) if (ls->hasChain) ls->chain.set (ls->info.rack, sampleRate, juce::jmax (8192, maxBlock));
     master.setSettings (masterSettings);
     meterLufs.prepare (sampleRate);
     scratch.setSize (maxTracks, maxBlock, false, true, true);
@@ -766,17 +766,8 @@ void AudioEngine::scanTakesOnDisk()
                 stem.pan = (float) (double) v.getProperty ("pan", 0.0);
                 stem.mute = (bool) v.getProperty ("mute", false);
                 stem.isVocal = (bool) v.getProperty ("isVocal", false);
-                if (const auto& p = v["polish"]; p.isObject())
-                {
-                    stem.polish.preset = p.getProperty ("preset", "Custom").toString().toStdString();
-                    stem.polish.reverb = (float) (double) p.getProperty ("reverb", 0.0);
-                    stem.polish.roomSize = (float) (double) p.getProperty ("roomSize", 0.75);
-                    stem.polish.warmth = (float) (double) p.getProperty ("warmth", 0.0);
-                    stem.polish.brightness = (float) (double) p.getProperty ("brightness", 0.0);
-                    stem.polish.presence = (float) (double) p.getProperty ("presence", 0.0);
-                    stem.polish.lowEnd = (float) (double) p.getProperty ("lowEnd", 0.0);
-                    stem.polish.glue = (float) (double) p.getProperty ("glue", 0.0);
-                }
+                if (auto* rk = v["rack"].getArray()) for (auto& m : *rk) stem.rack.push_back (SettingsIO::moduleFromVar (m));
+                stem.rackName = v.getProperty ("rackName", juce::String()).toString();
                 if (stem.file.existsAsFile()) t.stems.push_back (stem);
             }
 
@@ -943,7 +934,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     for (size_t si = 0; si < t.stems.size(); ++si)
     {
         const auto& st = t.stems[si];
-        if (st.mute || (anySolo && ! st.solo)) continue;
+        if (st.mute || st.group == "band" || (anySolo && ! st.solo)) continue;
         const auto& b = stemAudio[si];
         const int n = juce::jmin (b.getNumSamples(), out.getNumSamples());
         if (n <= 0) continue;
@@ -963,11 +954,11 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             fx.clear();
             fx.copyFrom (0, 0, b, 0, 0, n);
             fx.copyFrom (1, 0, b, b.getNumChannels() > 1 ? 1 : 0, 0, n);
-            if (! st.polish.isOriginal())
+            if (! st.rack.empty())
             {
-                // the polish chain, with room for its reverb tail
+                // the song's effects chain, with room for its reverb tail
                 FxChain chain;
-                chain.set (buildSongChain (st.polish), fs, block);
+                chain.set (st.rack, fs, block);
                 for (int pos = 0; pos < fx.getNumSamples(); pos += block)
                     chain.process (fx.getWritePointer (0, pos), fx.getWritePointer (1, pos), juce::jmin (block, fx.getNumSamples() - pos), s.bpm);
             }
@@ -1082,6 +1073,7 @@ void AudioEngine::loadStemsForTake (const Take& t)
     std::vector<std::unique_ptr<LoadedStem>> fresh;
     for (const auto& st : t.stems)
     {
+        if (st.group == "band") continue;   // the AI band is retired: old band parts stay on disk but don't play
         auto ls = std::make_unique<LoadedStem>();
         ls->info = st;
         auto b = loadResampled (st.file, sampleRate);
@@ -1098,8 +1090,8 @@ void AudioEngine::loadStemsForTake (const Take& t)
         else
         {
             ls->buffer = std::move (b);
-            ls->hasChain = ! st.polish.isOriginal();
-            if (ls->hasChain) ls->chain.set (buildSongChain (st.polish), sampleRate, juce::jmax (8192, blockSize * 4));
+            ls->hasChain = ! st.rack.empty();
+            if (ls->hasChain) ls->chain.set (st.rack, sampleRate, juce::jmax (8192, blockSize * 4));
         }
         fresh.push_back (std::move (ls));
     }
@@ -1130,8 +1122,8 @@ void AudioEngine::setStem (int i, const Stem& s)
         if (ls.strip != nullptr) ls.strip->setSettings (backingVocalSettings (s.gainDb, s.pan));
         else
         {
-            ls.hasChain = ! s.polish.isOriginal();
-            ls.chain.set (buildSongChain (s.polish), sampleRate, juce::jmax (8192, blockSize * 4));
+            ls.hasChain = ! s.rack.empty();
+            ls.chain.set (s.rack, sampleRate, juce::jmax (8192, blockSize * 4));
         }
     }
     if (selectedTake >= 0)
@@ -1232,18 +1224,12 @@ void AudioEngine::writeTakeMeta (const Take& t)
         o->setProperty ("pan", st.pan);
         o->setProperty ("mute", st.mute);
         o->setProperty ("isVocal", st.isVocal);
-        if (! st.polish.isOriginal())
+        if (! st.rack.empty())
         {
-            juce::DynamicObject::Ptr p = new juce::DynamicObject();
-            p->setProperty ("preset", juce::String (st.polish.preset));
-            p->setProperty ("reverb", st.polish.reverb);
-            p->setProperty ("roomSize", st.polish.roomSize);
-            p->setProperty ("warmth", st.polish.warmth);
-            p->setProperty ("brightness", st.polish.brightness);
-            p->setProperty ("presence", st.polish.presence);
-            p->setProperty ("lowEnd", st.polish.lowEnd);
-            p->setProperty ("glue", st.polish.glue);
-            o->setProperty ("polish", juce::var (p.get()));
+            juce::Array<juce::var> rk;
+            for (auto& m : st.rack) rk.add (SettingsIO::toVar (m));
+            o->setProperty ("rack", rk);
+            o->setProperty ("rackName", st.rackName);
         }
         stems.add (juce::var (o.get()));
     }

@@ -1,5 +1,7 @@
 #include "PresetLibrary.h"
 
+#include "spasix/SongPolish.h"
+
 namespace PresetLibrary
 {
     static std::vector<Entry>& store()
@@ -75,9 +77,93 @@ namespace PresetLibrary
     {
         std::vector<Entry> out;
         for (auto* p : spasix::presetsFor (source))
-            out.push_back ({ juce::String (p->name), "SpasiX", juce::String (p->description), p->settings, false });
+            out.push_back ({ juce::String (p->name), p->family.empty() ? "SpasiX" : juce::String (p->family), juce::String (p->description), p->settings, false });
         if (acceptsImportedChains (source))
             for (auto& e : imported()) out.push_back (e);
+        return out;
+    }
+
+    const std::vector<Entry>& effects()
+    {
+        using namespace spasix;
+        static const std::vector<Entry> fx = []
+        {
+            std::vector<Entry> v;
+            auto add = [&v] (const char* name, const char* desc, ModuleSettings m)
+            {
+                m.label = name;
+                ChannelSettings s;
+                s.hpfOn = false;
+                s.inserts = { m };
+                v.push_back ({ name, "Effects", desc, s, true });
+            };
+            ModuleSettings m;
+            m = {}; m.type = ModuleType::Reverb; m.reverb.roomSize = 0.72f; m.reverb.damping = 0.6f; m.reverb.preDelayMs = 50; m.mix = 0.14f;
+            add ("Vocal Plate", "Smooth plate reverb with pre-delay - the classic vocal sound.", m);
+            m = {}; m.type = ModuleType::Reverb; m.reverb.roomSize = 0.92f; m.reverb.damping = 0.65f; m.reverb.preDelayMs = 70; m.mix = 0.16f;
+            add ("Deep Hall", "Big, dark concert hall for depth and ballads.", m);
+            m = {}; m.type = ModuleType::Reverb; m.reverb.roomSize = 0.45f; m.reverb.damping = 0.5f; m.reverb.preDelayMs = 15; m.mix = 0.12f;
+            add ("Studio Room", "Short natural room: real, close, alive.", m);
+            m = {}; m.type = ModuleType::Delay; m.delayBeats = 1.0f; m.feedback = 0.28f; m.mix = 0.12f; m.lowCutHz = 300; m.highCutHz = 5000;
+            add ("Quarter Delay", "Echo in time with the song, filtered so it stays behind the voice.", m);
+            m = {}; m.type = ModuleType::Delay; m.delayMs = 110; m.feedback = 0.1f; m.mix = 0.12f; m.pingPong = false;
+            add ("Slapback", "Short single echo - vintage, rock'n'roll.", m);
+            m = {}; m.type = ModuleType::Compressor; m.comp = { -22.0f, 3.0f, 6.0f, 10.0f, 120.0f, 4.0f };
+            add ("Vocal Compressor", "Keeps every word at the same level.", m);
+            m = {}; m.type = ModuleType::Compressor; m.comp = { -16.0f, 1.8f, 6.0f, 30.0f, 200.0f, 1.5f };
+            add ("Gentle Glue", "Slow, soft compression that holds a mix together.", m);
+            m = {}; m.type = ModuleType::DeEsser; m.deEss = { 6800.0f, -31.0f, 7.0f };
+            add ("De-esser", "Softens sharp S and T sounds.", m);
+            m = {}; m.type = ModuleType::DeEsser; m.deEss = { 3200.0f, -29.0f, 5.0f };
+            add ("Belt Tamer", "Only softens the edge of loud, high notes.", m);
+            m = {}; m.type = ModuleType::Saturation; m.drive = 0.3f; m.mix = 0.5f;
+            add ("Tape Warmth", "Analogue tape colour - warmer and denser.", m);
+            m = {}; m.type = ModuleType::EQ;
+            m.bands[0] = { true, EqBand::LowShelf, 140.0f, 2.0f, 0.7f }; m.bands[1] = { true, EqBand::Peak, 320.0f, -2.5f, 1.5f };
+            add ("Depth EQ", "More chest and body, less boxiness.", m);
+            m = {}; m.type = ModuleType::EQ;
+            m.bands[0] = { true, EqBand::Peak, 3200.0f, 2.0f, 1.0f }; m.bands[1] = { true, EqBand::HighShelf, 11000.0f, 3.0f, 0.7f };
+            add ("Presence & Air", "Clearer words and an open top.", m);
+            m = {}; m.type = ModuleType::EQ; m.bands[0] = { true, EqBand::LowCut, 90.0f, 0.0f, 0.7f };
+            add ("Low Cut", "Removes rumble and handling noise.", m);
+            m = {}; m.type = ModuleType::Exciter; m.drive = 0.2f; m.freqHz = 3200.0f;
+            add ("Air Exciter", "Adds sparkle to dull recordings.", m);
+            m = {}; m.type = ModuleType::Doubler; m.mix = 0.3f;
+            add ("Doubler", "Wide, double-tracked sound.", m);
+            m = {}; m.type = ModuleType::Chorus; m.rateHz = 0.8f; m.depthMs = 3.0f; m.mix = 0.35f;
+            add ("Chorus", "Shimmering width - great on guitar.", m);
+            m = {}; m.type = ModuleType::Filter; m.filterKind = 2; m.freqHz = 1500.0f; m.resonance = 1.2f;
+            add ("Telephone", "Old radio / phone effect for an intro.", m);
+            return v;
+        }();
+        return fx;
+    }
+
+    std::vector<Entry> browser (bool forSong, spasix::SourceType source)
+    {
+        using namespace spasix;
+        std::vector<Entry> mineList, spasix, song, cubase;
+        const SourceType sources[] = { SourceType::Vocal, SourceType::OneMicCombined, SourceType::AcousticGuitarMic, SourceType::AcousticGuitarDI };
+        for (auto& p : presetLibrary())
+        {
+            const bool fits = forSong ? std::find (std::begin (sources), std::end (sources), p.source) != std::end (sources) : p.source == source;
+            if (! fits) continue;
+            Entry e { juce::String (p.name), p.family.empty() ? "SpasiX" : juce::String (p.family), juce::String (p.description), p.settings, false };
+            (p.family.empty() ? spasix : mineList).push_back (e);
+        }
+        if (forSong)
+            for (auto& sp : songPolishPresets())
+            {
+                ChannelSettings s;
+                s.hpfOn = false;
+                s.inserts = buildSongChain (sp.settings);
+                song.push_back ({ juce::String (sp.name), "For the whole song", juce::String (sp.description), s, false });
+            }
+        if (forSong || acceptsImportedChains (source)) for (auto& e : imported()) cubase.push_back (e);
+
+        std::vector<Entry> out;
+        for (auto* v : { &mineList, &song, &spasix, &cubase }) out.insert (out.end(), v->begin(), v->end());
+        out.insert (out.end(), effects().begin(), effects().end());
         return out;
     }
 }

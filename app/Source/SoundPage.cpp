@@ -1,0 +1,1007 @@
+#include "SoundPage.h"
+#include "SettingsIO.h"
+
+#include "spasix/Analysis.h"
+#include "spasix/Music.h"
+#include "spasix/SongPolish.h"
+
+using namespace spasix;
+
+namespace
+{
+    bool isSongStem (const Stem& st) { return st.group == "song" || st.group == "import"; }
+
+    juce::String moduleTitle (const ModuleSettings& m)
+    {
+        return m.label.empty() ? juce::String (toString (m.type)) : juce::String (m.label);
+    }
+
+    juce::Colour moduleColour (ModuleType t)
+    {
+        switch (t)
+        {
+            case ModuleType::EQ:         return Theme::cyan;
+            case ModuleType::Compressor: return Theme::gold;
+            case ModuleType::DeEsser:    return Theme::green;
+            case ModuleType::Reverb:     return Theme::violet;
+            case ModuleType::Delay:      return Theme::magenta;
+            case ModuleType::Saturation: return Theme::amber;
+            case ModuleType::Chorus:
+            case ModuleType::Doubler:    return Theme::magenta.withAlpha (0.7f);
+            case ModuleType::Exciter:    return Theme::gold.withAlpha (0.7f);
+            case ModuleType::Bitcrusher:
+            case ModuleType::Filter:     return Theme::textDim;
+        }
+        return Theme::textDim;
+    }
+}
+
+// ======================================================================= track card
+
+class SoundPage::TrackCard : public juce::Component, public juce::DragAndDropTarget
+{
+public:
+    TrackCard (SoundPage& p, TrackRef r) : ref (r), page (p)
+    {
+        volume.setSliderStyle (juce::Slider::LinearHorizontal);
+        volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
+        volume.setRange (-30.0, 12.0, 0.1);
+        volume.setTextValueSuffix (" dB");
+        volume.setDoubleClickReturnValue (true, 0.0);
+        volume.setValue (page.volumeOf (ref), juce::dontSendNotification);
+        volume.onValueChange = [this] { page.setVolume (ref, (float) volume.getValue()); };
+        mute.setClickingTogglesState (true);
+        mute.setToggleState (page.mutedOf (ref), juce::dontSendNotification);
+        mute.setColour (juce::TextButton::buttonOnColourId, Theme::red.darker (0.3f));
+        mute.onClick = [this] { page.setMuted (ref, mute.getToggleState()); };
+        addAndMakeVisible (volume);
+        addAndMakeVisible (mute);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (2);
+        const bool sel = page.selectedTrack() == ref;
+        g.setColour (sel ? Theme::violet.withAlpha (0.22f) : Theme::bg1);
+        g.fillRoundedRectangle (r, 10.0f);
+        g.setColour (hover ? Theme::gold : sel ? Theme::violet : Theme::line);
+        g.drawRoundedRectangle (r, 10.0f, hover ? 2.5f : 1.2f);
+
+        auto inner = r.reduced (14, 8);
+        auto top = inner.removeFromTop (22);
+        g.setColour (Theme::text);
+        g.setFont (Theme::font (15.0f, true));
+        g.drawText (page.nameOf (ref), top.removeFromLeft (top.getWidth() * 0.55f), juce::Justification::centredLeft, true);
+        g.setColour (Theme::textDim);
+        g.setFont (Theme::font (12.0f));
+        g.drawText (page.subtitleOf (ref), top, juce::Justification::centredRight, true);
+
+        inner.removeFromTop (4);
+        auto chips = inner.removeFromTop (22);
+        if (page.editable (ref))
+        {
+            const auto rack = page.rackOf (ref);
+            if (rack.empty())
+            {
+                g.setColour (Theme::textDim);
+                g.setFont (Theme::font (12.5f));
+                g.drawText (hover ? "Drop here" : "No effects - drag a preset or effect here", chips, juce::Justification::centredLeft);
+            }
+            float x = chips.getX();
+            for (auto& m : rack)
+            {
+                const auto t = moduleTitle (m);
+                const float w = juce::jmin (130.0f, 18.0f + (float) t.length() * 6.6f);
+                if (x + w > chips.getRight()) { g.setColour (Theme::textDim); g.drawText ("...", juce::Rectangle<float> (x, chips.getY(), 20, chips.getHeight()), juce::Justification::centredLeft); break; }
+                auto c = juce::Rectangle<float> (x, chips.getY(), w, chips.getHeight());
+                g.setColour (moduleColour (m.type).withAlpha (m.bypass ? 0.08f : 0.25f));
+                g.fillRoundedRectangle (c, 6.0f);
+                g.setColour (m.bypass ? Theme::textDim : Theme::text);
+                g.setFont (Theme::font (11.5f, true));
+                g.drawText (t, c, juce::Justification::centred, true);
+                x += w + 5;
+            }
+        }
+        else
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (12.5f));
+            g.drawText ("AI part - set its volume here", chips, juce::Justification::centredLeft);
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (14, 8);
+        auto bottom = r.removeFromBottom (26);
+        mute.setBounds (bottom.removeFromRight (34));
+        bottom.removeFromRight (8);
+        volume.setBounds (bottom);
+    }
+
+    void mouseDown (const juce::MouseEvent&) override { page.select (ref); }
+
+    bool isInterestedInDragSource (const SourceDetails& d) override { return page.editable (ref) && page.entryFromDrag (d.description) != nullptr; }
+    void itemDragEnter (const SourceDetails&) override { hover = true; repaint(); }
+    void itemDragExit (const SourceDetails&) override  { hover = false; repaint(); }
+    void itemDropped (const SourceDetails& d) override
+    {
+        hover = false;
+        if (auto* e = page.entryFromDrag (d.description))
+        {
+            const auto entry = *e;
+            page.select (ref);
+            page.applyEntry (ref, entry);
+        }
+        repaint();
+    }
+
+    void refresh()
+    {
+        volume.setValue (page.volumeOf (ref), juce::dontSendNotification);
+        mute.setToggleState (page.mutedOf (ref), juce::dontSendNotification);
+        repaint();
+    }
+
+    TrackRef ref;
+
+private:
+    SoundPage& page;
+    juce::Slider volume;
+    juce::TextButton mute { "M" };
+    bool hover = false;
+};
+
+// ======================================================================= module card
+
+class SoundPage::ModuleCard : public juce::Component
+{
+public:
+    struct KnobDef
+    {
+        juce::String caption;
+        double min, max, step;
+        juce::String suffix;
+        std::function<double (const ModuleSettings&)> get;
+        std::function<void (ModuleSettings&, double)> set;
+        double skewMid = 0;
+    };
+
+    ModuleCard (const ModuleSettings& m, std::function<void (const ModuleSettings&)> commitFn, std::function<void()> removeFn)
+        : value (m), commit (std::move (commitFn)), remove (std::move (removeFn))
+    {
+        on.setToggleState (! m.bypass, juce::dontSendNotification);
+        on.onClick = [this] { value.bypass = ! on.getToggleState(); commit (value); repaint(); };
+        removeButton.onClick = [this] { if (remove) remove(); };
+        removeButton.setTooltip ("Remove this effect");
+        addAndMakeVisible (on);
+        addAndMakeVisible (removeButton);
+
+        for (auto& d : defsFor (m))
+        {
+            auto* k = knobs.add (new Knob (d.caption, d.min, d.max, d.get (value), d.suffix, d.step));
+            if (d.skewMid > 0) k->slider.setSkewFactorFromMidPoint (d.skewMid);
+            k->setValueSilently (d.get (value));
+            const auto setter = d.set;
+            k->onChange = [this, setter] (double v) { setter (value, v); commit (value); };
+            addAndMakeVisible (k);
+        }
+    }
+
+    int preferredWidth() const { return 30 + juce::jmax (2, knobs.size()) * 86; }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (3);
+        g.setColour (Theme::bg1);
+        g.fillRoundedRectangle (r, 10.0f);
+        g.setColour (moduleColour (value.type).withAlpha (value.bypass ? 0.3f : 0.9f));
+        g.fillRoundedRectangle (r.withHeight (4.0f), 2.0f);
+        g.setColour (value.bypass ? Theme::textDim : Theme::text);
+        g.setFont (Theme::font (13.5f, true));
+        g.drawText (moduleTitle (value), r.reduced (12, 6).removeFromTop (22).withTrimmedLeft (34).withTrimmedRight (30), juce::Justification::centredLeft, true);
+        if (value.bypass)
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (11.0f));
+            g.drawText ("OFF", r.reduced (12, 6).removeFromBottom (14), juce::Justification::centredRight);
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12, 8);
+        auto top = r.removeFromTop (22);
+        on.setBounds (top.removeFromLeft (30));
+        removeButton.setBounds (top.removeFromRight (28));
+        r.removeFromTop (4);
+        const int n = knobs.size();
+        if (n == 0) return;
+        const int kw = r.getWidth() / n;   // one row: every knob full size
+        for (int i = 0; i < n; ++i) knobs[i]->setBounds (r.getX() + i * kw, r.getY(), kw, juce::jmin (r.getHeight(), 130));
+    }
+
+    static std::vector<KnobDef> defsFor (const ModuleSettings& m)
+    {
+        std::vector<KnobDef> d;
+        switch (m.type)
+        {
+            case ModuleType::EQ:
+                for (int b = 0; b < 4; ++b)
+                {
+                    const auto kind = m.bands[(size_t) b].kind;
+                    const juce::String name = kind == EqBand::LowCut ? "Low cut" : kind == EqBand::HighCut ? "High cut" : kind == EqBand::LowShelf ? "Low"
+                                            : kind == EqBand::HighShelf ? "High" : "Band " + juce::String (b + 1);
+                    if (! m.bands[(size_t) b].on && b > 0 && std::abs (m.bands[(size_t) b].gainDb) < 0.01f) continue;
+                    d.push_back ({ name + " Hz", 20, 20000, 1, "", [b] (const ModuleSettings& s) { return (double) s.bands[(size_t) b].freq; },
+                                   [b] (ModuleSettings& s, double v) { s.bands[(size_t) b].freq = (float) v; s.bands[(size_t) b].on = true; }, 1000 });
+                    if (kind != EqBand::LowCut && kind != EqBand::HighCut)
+                        d.push_back ({ name + " dB", -12, 12, 0.1, "", [b] (const ModuleSettings& s) { return (double) s.bands[(size_t) b].gainDb; },
+                                       [b] (ModuleSettings& s, double v) { s.bands[(size_t) b].gainDb = (float) v; s.bands[(size_t) b].on = true; } });
+                }
+                break;
+            case ModuleType::Compressor:
+                d.push_back ({ "Threshold", -50, 0, 0.5, " dB", [] (const ModuleSettings& s) { return (double) s.comp.thresholdDb; }, [] (ModuleSettings& s, double v) { s.comp.thresholdDb = (float) v; } });
+                d.push_back ({ "Ratio", 1, 10, 0.1, ":1", [] (const ModuleSettings& s) { return (double) s.comp.ratio; }, [] (ModuleSettings& s, double v) { s.comp.ratio = (float) v; } });
+                d.push_back ({ "Attack", 0.5, 80, 0.5, " ms", [] (const ModuleSettings& s) { return (double) s.comp.attackMs; }, [] (ModuleSettings& s, double v) { s.comp.attackMs = (float) v; } });
+                d.push_back ({ "Release", 20, 500, 1, " ms", [] (const ModuleSettings& s) { return (double) s.comp.releaseMs; }, [] (ModuleSettings& s, double v) { s.comp.releaseMs = (float) v; } });
+                d.push_back ({ "Makeup", 0, 15, 0.1, " dB", [] (const ModuleSettings& s) { return (double) s.comp.makeupDb; }, [] (ModuleSettings& s, double v) { s.comp.makeupDb = (float) v; } });
+                break;
+            case ModuleType::DeEsser:
+                d.push_back ({ "Frequency", 2000, 12000, 10, " Hz", [] (const ModuleSettings& s) { return (double) s.deEss.frequencyHz; }, [] (ModuleSettings& s, double v) { s.deEss.frequencyHz = (float) v; } });
+                d.push_back ({ "Threshold", -50, 0, 0.5, " dB", [] (const ModuleSettings& s) { return (double) s.deEss.thresholdDb; }, [] (ModuleSettings& s, double v) { s.deEss.thresholdDb = (float) v; } });
+                d.push_back ({ "Max cut", 0, 15, 0.1, " dB", [] (const ModuleSettings& s) { return (double) s.deEss.maxReductionDb; }, [] (ModuleSettings& s, double v) { s.deEss.maxReductionDb = (float) v; } });
+                break;
+            case ModuleType::Reverb:
+                d.push_back ({ "Amount", 0, 60, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                d.push_back ({ "Size", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.reverb.roomSize * 100.0; }, [] (ModuleSettings& s, double v) { s.reverb.roomSize = (float) v / 100.0f; } });
+                d.push_back ({ "Darkness", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.reverb.damping * 100.0; }, [] (ModuleSettings& s, double v) { s.reverb.damping = (float) v / 100.0f; } });
+                d.push_back ({ "Pre-delay", 0, 150, 1, " ms", [] (const ModuleSettings& s) { return (double) s.reverb.preDelayMs; }, [] (ModuleSettings& s, double v) { s.reverb.preDelayMs = (float) v; } });
+                break;
+            case ModuleType::Delay:
+                d.push_back ({ "Amount", 0, 60, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                d.push_back ({ "Time", 20, 1500, 1, " ms", [] (const ModuleSettings& s) { return (double) s.delayMs; }, [] (ModuleSettings& s, double v) { s.delayMs = (float) v; s.delayBeats = 0; } });
+                d.push_back ({ "Feedback", 0, 90, 1, " %", [] (const ModuleSettings& s) { return (double) s.feedback * 100.0; }, [] (ModuleSettings& s, double v) { s.feedback = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Saturation:
+            case ModuleType::Exciter:
+                d.push_back ({ "Drive", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.drive * 100.0; }, [] (ModuleSettings& s, double v) { s.drive = (float) v / 100.0f; } });
+                d.push_back ({ "Mix", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Chorus:
+                d.push_back ({ "Rate", 0.05, 5, 0.01, " Hz", [] (const ModuleSettings& s) { return (double) s.rateHz; }, [] (ModuleSettings& s, double v) { s.rateHz = (float) v; } });
+                d.push_back ({ "Depth", 0.5, 10, 0.1, " ms", [] (const ModuleSettings& s) { return (double) s.depthMs; }, [] (ModuleSettings& s, double v) { s.depthMs = (float) v; } });
+                d.push_back ({ "Mix", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Doubler:
+                d.push_back ({ "Mix", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Filter:
+                d.push_back ({ "Frequency", 20, 20000, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.freqHz; }, [] (ModuleSettings& s, double v) { s.freqHz = (float) v; }, 1000 });
+                d.push_back ({ "Resonance", 0.3, 4, 0.01, "", [] (const ModuleSettings& s) { return (double) s.resonance; }, [] (ModuleSettings& s, double v) { s.resonance = (float) v; } });
+                break;
+            case ModuleType::Bitcrusher:
+                d.push_back ({ "Bits", 2, 16, 1, "", [] (const ModuleSettings& s) { return (double) s.bits; }, [] (ModuleSettings& s, double v) { s.bits = (float) v; } });
+                break;
+        }
+        d.push_back ({ "Output", -12, 12, 0.1, " dB", [] (const ModuleSettings& s) { return (double) s.outputDb; }, [] (ModuleSettings& s, double v) { s.outputDb = (float) v; } });
+        return d;
+    }
+
+    ModuleSettings value;
+
+private:
+    std::function<void (const ModuleSettings&)> commit;
+    std::function<void()> remove;
+    juce::ToggleButton on;
+    juce::TextButton removeButton { "X" };
+    juce::OwnedArray<Knob> knobs;
+};
+
+// ======================================================================= page
+
+SoundPage::SoundPage (AudioEngine& e) : engine (e)
+{
+    playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    playButton.onClick = [this] { engine.startPlayback(); };
+    stopButton.onClick = [this] { engine.stop(); };
+    original.onClick = [this] { setListen (Listen::Original); };
+    improved.onClick = [this] { setListen (Listen::Improved); };
+    mastered.onClick = [this] { setListen (Listen::Mastered); };
+    original.setTooltip ("Exactly as recorded / imported - no effects.");
+    improved.setTooltip ("With your effects and presets.");
+    mastered.setTooltip ("With effects and mastering - how the export will sound.");
+
+    for (auto* l : { &listenInfo, &status, &rackTitle, &emptyText, &browserHint })
+    {
+        l->setFont (Theme::font (13.5f));
+        l->setColour (juce::Label::textColourId, Theme::text);
+        l->setJustificationType (juce::Justification::centredLeft);
+    }
+    status.setFont (Theme::font (14.0f, true));
+    rackTitle.setFont (Theme::font (13.0f, true));
+    rackTitle.setColour (juce::Label::textColourId, Theme::textDim);
+    browserHint.setColour (juce::Label::textColourId, Theme::textDim);
+    browserHint.setFont (Theme::font (12.5f));
+    browserHint.setJustificationType (juce::Justification::topLeft);
+    browserHint.setText ("Drag a preset or effect onto a track - or select a track and click one.", juce::dontSendNotification);
+    emptyText.setJustificationType (juce::Justification::centred);
+    emptyText.setFont (Theme::font (16.0f));
+    emptyText.setColour (juce::Label::textColourId, Theme::textDim);
+
+    bvButton.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.4f));
+    bvButton.setTooltip ("AI sings backing vocals from your own voice, on the parts where they fit (choruses first).");
+    bvButton.onClick = [this] { aiBackingVocals(); };
+    checkButton.setTooltip ("The AI listens to your take: pitch, timing, level, noise - and tells you what to redo.");
+    checkButton.onClick = [this] { if (onAICheck) onAICheck(); };
+    importButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
+    importButton.onClick = [this] { importSong(); };
+
+    trackView.setViewedComponent (&trackHolder, false);
+    trackView.setScrollBarsShown (true, false);
+    moduleView.setViewedComponent (&moduleHolder, false);
+    moduleView.setScrollBarsShown (false, true);
+    addEffect.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
+    addEffect.onClick = [this] { addEffectMenu(); };
+    clearRack.onClick = [this]
+    {
+        if (! selected.valid() || rackOf (selected).empty()) return;
+        Theme::confirm ("Remove all effects?", "Every effect on " + nameOf (selected) + " will be removed. You can add them back from the presets.",
+                        "Remove", [this] { setRack (selected, {}, {}); });
+    };
+
+    browser.setModel (this);
+    browser.setRowHeight (30);
+    browser.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    aiButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    aiButton.onClick = [this] { aiBest(); };
+    cubaseButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Import Cubase track presets", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.trackpreset");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc)
+        {
+            if (fc.getResults().isEmpty()) return;
+            const auto msg = PresetLibrary::importFiles (fc.getResults());
+            rebuildBrowser();
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Cubase presets", msg);
+        });
+    };
+
+    for (auto* c : std::initializer_list<juce::Component*> { &timeline, &playButton, &stopButton, &original, &improved, &mastered, &listenInfo, &status,
+                                                             &bvButton, &checkButton, &importButton, &trackView, &rackTitle, &moduleView, &addEffect, &clearRack,
+                                                             &browser, &aiButton, &cubaseButton, &browserHint, &emptyText })
+        addAndMakeVisible (c);
+    engine.addChangeListener (this);
+    startTimerHz (10);
+    setListen (Listen::Improved);
+}
+
+SoundPage::~SoundPage() { engine.removeChangeListener (this); }
+
+void SoundPage::setSongMode (bool s)
+{
+    songMode = s;
+    timeline.setSongsOnly (s);
+    selected = {};
+    rebuildTracks();
+    resized();
+}
+
+bool SoundPage::hasMaterial() const { return ! trackList().empty(); }
+
+std::vector<SoundPage::TrackRef> SoundPage::trackList() const
+{
+    std::vector<TrackRef> out;
+    const int sel = engine.getSelectedTake();
+    if (sel < 0 || sel >= engine.getTakes().size()) return out;
+    const auto& take = engine.getTakes().getReference (sel);
+    const bool songTake = take.trackFiles.isEmpty();
+    if (songTake != songMode) return out;
+    for (int t = 0; t < juce::jmin (AudioEngine::maxTracks, take.trackFiles.size()); ++t) out.push_back ({ t, -1 });
+    const auto stems = engine.getStems();
+    for (int i = 0; i < (int) stems.size(); ++i)
+        if (stems[(size_t) i].group != "band") out.push_back ({ -1, i });   // the AI band is retired
+    return out;
+}
+
+juce::String SoundPage::nameOf (TrackRef r) const
+{
+    if (r.track >= 0)
+    {
+        const int sel = engine.getSelectedTake();
+        if (sel >= 0 && r.track < engine.getTakes()[sel].trackNames.size()) return engine.getTakes()[sel].trackNames[r.track];
+        return "Track " + juce::String (r.track + 1);
+    }
+    const auto stems = engine.getStems();
+    return r.stem < (int) stems.size() ? stems[(size_t) r.stem].name : juce::String();
+}
+
+SourceType SoundPage::sourceOf (TrackRef r) const
+{
+    if (r.track < 0) return SourceType::OneMicCombined;
+    const int sel = engine.getSelectedTake();
+    if (sel >= 0 && r.track < engine.getTakes()[sel].sources.size()) return (SourceType) engine.getTakes()[sel].sources[r.track];
+    const auto& s = engine.getSession();
+    return r.track < (int) s.tracks.size() ? s.tracks[(size_t) r.track].source : SourceType::Vocal;
+}
+
+juce::String SoundPage::subtitleOf (TrackRef r) const
+{
+    if (! editable (r)) return "AI backing vocal";
+    const auto n = rackNameOf (r);
+    const juce::String kind = r.track >= 0 ? juce::String (toString (sourceOf (r))) : juce::String ("Whole song");
+    return kind + (n.isNotEmpty() ? "  -  " + n : juce::String());
+}
+
+bool SoundPage::editable (TrackRef r) const
+{
+    if (r.track >= 0) return true;
+    const auto stems = engine.getStems();
+    return r.stem >= 0 && r.stem < (int) stems.size() && isSongStem (stems[(size_t) r.stem]);
+}
+
+std::vector<ModuleSettings> SoundPage::rackOf (TrackRef r) const
+{
+    if (r.track >= 0)
+    {
+        const auto s = engine.getTrackSettings (r.track);
+        return s.inserts.empty() ? toRack (s).inserts : s.inserts;
+    }
+    const auto stems = engine.getStems();
+    return r.stem >= 0 && r.stem < (int) stems.size() ? stems[(size_t) r.stem].rack : std::vector<ModuleSettings> {};
+}
+
+juce::String SoundPage::rackNameOf (TrackRef r) const
+{
+    if (r.track >= 0) return juce::String (engine.getTrackSettings (r.track).chainName);
+    const auto stems = engine.getStems();
+    return r.stem >= 0 && r.stem < (int) stems.size() ? stems[(size_t) r.stem].rackName : juce::String();
+}
+
+void SoundPage::setRack (TrackRef r, const std::vector<ModuleSettings>& rack, const juce::String& name)
+{
+    if (r.track >= 0)
+    {
+        auto s = engine.getTrackSettings (r.track);
+        if (s.inserts.empty()) s = toRack (s);
+        s.inserts = rack;
+        s.chainName = name.toStdString();
+        if (rack.empty()) { s.reverbSend = 0; s.delaySend = 0; }
+        engine.setTrackSettings (r.track, s);
+    }
+    else if (r.stem >= 0)
+    {
+        auto stems = engine.getStems();
+        if (r.stem >= (int) stems.size()) return;
+        auto st = stems[(size_t) r.stem];
+        st.rack = rack;
+        st.rackName = name;
+        engine.setStem (r.stem, st);
+    }
+    if (listen == Listen::Original && ! rack.empty()) setListen (Listen::Improved);   // hear what you just changed
+    for (auto* c : cards) c->repaint();
+    if (r == selected) rebuildModules();
+}
+
+float SoundPage::volumeOf (TrackRef r) const
+{
+    if (r.track >= 0) return engine.getTrackSettings (r.track).faderDb;
+    const auto stems = engine.getStems();
+    return r.stem >= 0 && r.stem < (int) stems.size() ? stems[(size_t) r.stem].gainDb : 0.0f;
+}
+
+void SoundPage::setVolume (TrackRef r, float db)
+{
+    if (r.track >= 0) { auto s = engine.getTrackSettings (r.track); s.faderDb = db; engine.setTrackSettings (r.track, s); return; }
+    auto stems = engine.getStems();
+    if (r.stem < 0 || r.stem >= (int) stems.size()) return;
+    auto st = stems[(size_t) r.stem]; st.gainDb = db; engine.setStem (r.stem, st);
+}
+
+bool SoundPage::mutedOf (TrackRef r) const
+{
+    if (r.track >= 0) return engine.getTrackSettings (r.track).mute;
+    const auto stems = engine.getStems();
+    return r.stem >= 0 && r.stem < (int) stems.size() && stems[(size_t) r.stem].mute;
+}
+
+void SoundPage::setMuted (TrackRef r, bool m)
+{
+    if (r.track >= 0) { auto s = engine.getTrackSettings (r.track); s.mute = m; engine.setTrackSettings (r.track, s); return; }
+    auto stems = engine.getStems();
+    if (r.stem < 0 || r.stem >= (int) stems.size()) return;
+    auto st = stems[(size_t) r.stem]; st.mute = m; engine.setStem (r.stem, st);
+}
+
+void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
+{
+    if (! editable (r)) { setStatus ("Pick a track (or the song) first.", Theme::amber); return; }
+    auto rack = rackOf (r);
+    if (e.isEffect)
+    {
+        rack.insert (rack.end(), e.settings.inserts.begin(), e.settings.inserts.end());
+        setRack (r, rack, rackNameOf (r).isEmpty() ? juce::String ("Custom") : rackNameOf (r) + " +");
+        setStatus (e.name + " added to " + nameOf (r) + ".", Theme::green);
+        return;
+    }
+    if (r.track >= 0)
+    {
+        // the whole preset: chain, sends, low cut - your volume / pan / mute stay
+        const auto cur = engine.getTrackSettings (r.track);
+        auto s = toRack (e.settings);
+        s.faderDb = cur.faderDb; s.pan = cur.pan; s.mute = cur.mute;
+        s.chainName = e.name.toStdString();
+        engine.setTrackSettings (r.track, s);
+        if (listen == Listen::Original) setListen (Listen::Improved);
+        for (auto* c : cards) c->repaint();
+        if (r == selected) rebuildModules();
+    }
+    else
+    {
+        const bool clears = e.group == "For the whole song" && e.settings.inserts.empty();
+        setRack (r, clears ? std::vector<ModuleSettings> {} : toStereoRack (e.settings), clears ? juce::String() : e.name);
+    }
+    setStatus (e.name + " on " + nameOf (r) + ". Compare with ORIGINAL to hear the difference.", Theme::green);
+}
+
+void SoundPage::select (TrackRef r)
+{
+    selected = r;
+    for (auto* c : cards) c->repaint();
+    rebuildBrowser();
+    rebuildModules();
+}
+
+const PresetLibrary::Entry* SoundPage::entryFromDrag (const juce::var& d) const
+{
+    const auto s = d.toString();
+    if (! s.startsWith ("entry:")) return nullptr;
+    const int i = s.fromFirstOccurrenceOf ("entry:", false, false).getIntValue();
+    return i >= 0 && i < (int) entries.size() ? &entries[(size_t) i] : nullptr;
+}
+
+void SoundPage::rebuildTracks()
+{
+    const auto list = trackList();
+    bool same = (int) list.size() == cards.size();
+    for (int i = 0; same && i < cards.size(); ++i) same = cards[i]->ref == list[(size_t) i];
+    if (! same)
+    {
+        cards.clear();
+        for (auto& r : list) trackHolder.addAndMakeVisible (cards.add (new TrackCard (*this, r)));
+    }
+    else for (auto* c : cards) c->refresh();
+    if (! list.empty() && std::find (list.begin(), list.end(), selected) == list.end()) selected = list.front();
+    if (list.empty()) selected = {};
+    emptyText.setText (songMode ? "Import a song or video to start. It plays exactly as it is until you add something."
+                                : "Record a take first - then shape its sound here.", juce::dontSendNotification);
+    emptyText.setVisible (list.empty());
+    if (! same) { rebuildBrowser(); rebuildModules(); resized(); }
+}
+
+void SoundPage::rebuildBrowser()
+{
+    entries = PresetLibrary::browser (songMode || selected.track < 0, selected.track >= 0 ? sourceOf (selected) : SourceType::OneMicCombined);
+    rows.clear();
+    juce::String group;
+    for (int i = 0; i < (int) entries.size(); ++i)
+    {
+        const auto& e = entries[(size_t) i];
+        const juce::String g = e.group == "Cubase" ? "Your Cubase presets" : e.group == "SpasiX" ? "SpasiX presets" : e.group;
+        if (g != group) { rows.push_back ({ true, g.toUpperCase(), -1 }); group = g; }
+        rows.push_back ({ false, e.name, i });
+    }
+    browser.updateContent();
+    browser.repaint();
+}
+
+void SoundPage::rebuildModules()
+{
+    moduleCards.clear();
+    const bool can = selected.valid() && editable (selected);
+    rackTitle.setText (can ? "EFFECTS ON " + nameOf (selected).toUpperCase() + "   (in order, top to bottom of the signal)" : juce::String(), juce::dontSendNotification);
+    addEffect.setEnabled (can);
+    clearRack.setEnabled (can);
+    if (! can) { layoutModules(); return; }
+    const auto rack = rackOf (selected);
+    rackTitle.setText (rack.empty() ? "NO EFFECTS ON " + nameOf (selected).toUpperCase() + "  -  drag a preset or effect onto it, or press + Add effect"
+                                    : rackTitle.getText(), juce::dontSendNotification);
+    for (int i = 0; i < (int) rack.size(); ++i)
+    {
+        const TrackRef r = selected;
+        auto* card = moduleCards.add (new ModuleCard (rack[(size_t) i],
+            [this, r, i] (const ModuleSettings& m)
+            {
+                auto cur = rackOf (r);
+                if (i >= (int) cur.size()) return;
+                cur[(size_t) i] = m;
+                // a knob turn must not rebuild the cards it lives in: write straight to the engine
+                if (r.track >= 0)
+                {
+                    auto s = engine.getTrackSettings (r.track);
+                    if (s.inserts.empty()) s = toRack (s);
+                    s.inserts = cur;
+                    engine.setTrackSettings (r.track, s);
+                }
+                else
+                {
+                    auto stems = engine.getStems();
+                    if (r.stem >= (int) stems.size()) return;
+                    auto st = stems[(size_t) r.stem]; st.rack = cur; engine.setStem (r.stem, st);
+                }
+                for (auto* c : cards) c->repaint();
+            },
+            [this, r, i]
+            {
+                auto cur = rackOf (r);
+                if (i >= (int) cur.size()) return;
+                cur.erase (cur.begin() + i);
+                const auto rk = cur;
+                juce::MessageManager::callAsync ([this, r, rk] { setRack (r, rk, rackNameOf (r)); });   // not from inside the card being deleted
+            }));
+        moduleHolder.addAndMakeVisible (card);
+    }
+    layoutModules();
+}
+
+void SoundPage::layoutModules()
+{
+    int x = 0;
+    const int h = juce::jmax (120, moduleView.getHeight() - 14);
+    for (auto* c : moduleCards) { const int w = c->preferredWidth(); c->setBounds (x, 0, w, h); x += w + 8; }
+    moduleHolder.setSize (juce::jmax (x, moduleView.getWidth()), h);
+}
+
+void SoundPage::addEffectMenu()
+{
+    if (! selected.valid() || ! editable (selected)) return;
+    juce::PopupMenu m;
+    const auto& fx = PresetLibrary::effects();
+    for (int i = 0; i < (int) fx.size(); ++i) m.addItem (i + 1, fx[(size_t) i].name);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addEffect), [this] (int res)
+    {
+        if (res > 0 && res <= (int) PresetLibrary::effects().size()) applyEntry (selected, PresetLibrary::effects()[(size_t) res - 1]);
+    });
+}
+
+void SoundPage::setListen (Listen l)
+{
+    listen = l;
+    engine.setFxBypass (l == Listen::Original);
+    engine.setMasterPreview (l == Listen::Mastered);
+    const std::pair<juce::TextButton*, Listen> btns[] = { { &original, Listen::Original }, { &improved, Listen::Improved }, { &mastered, Listen::Mastered } };
+    for (auto& [b, which] : btns)
+    {
+        const bool on = which == l;
+        b->setColour (juce::TextButton::buttonColourId, on ? (which == Listen::Original ? Theme::cyan.darker (0.5f) : which == Listen::Improved ? Theme::violet : Theme::goldDeep) : Theme::bg1);
+        b->setColour (juce::TextButton::textColourOffId, on ? Theme::text : Theme::textDim);
+    }
+    listenInfo.setText (l == Listen::Original ? "Hearing: ORIGINAL - nothing added" : l == Listen::Improved ? "Hearing: IMPROVED - your effects" : "Hearing: MASTERED - as exported",
+                        juce::dontSendNotification);
+}
+
+void SoundPage::setStatus (const juce::String& text, juce::Colour c)
+{
+    status.setText (text, juce::dontSendNotification);
+    status.setColour (juce::Label::textColourId, c);
+}
+
+void SoundPage::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    rebuildTracks();
+    if (engine.isFxBypassed() && listen != Listen::Original) setListen (Listen::Original);
+    else if (! engine.isFxBypassed() && listen == Listen::Original) setListen (Listen::Improved);
+}
+
+void SoundPage::visibilityChanged()
+{
+    if (! isVisible()) return;
+    if (engine.getState() == AudioEngine::State::Stopped)
+    {
+        // open on the right material: the newest song in Import mode, the newest recording in Record mode
+        int pick = -1;
+        const int sel = engine.getSelectedTake();
+        const bool selOk = sel >= 0 && sel < engine.getTakes().size() && engine.getTakes()[sel].trackFiles.isEmpty() == songMode;
+        if (! selOk)
+            for (int i = engine.getTakes().size(); --i >= 0;)
+                if (engine.getTakes()[i].trackFiles.isEmpty() == songMode) { pick = i; break; }
+        if (pick >= 0) engine.selectTake (pick);
+    }
+    rebuildTracks();
+    setListen (listen);
+}
+
+void SoundPage::timerCallback()
+{
+    if (busy) { spin += 0.15f; repaint (status.getBounds().expanded (40, 4)); }
+    playButton.setButtonText (engine.getState() == AudioEngine::State::Playing ? "Playing..." : "Play");
+    const bool have = hasMaterial();
+    for (auto* b : { &playButton, &original, &improved, &mastered, &bvButton, &aiButton }) b->setEnabled (have && ! busy);
+    checkButton.setEnabled (have && ! busy);
+}
+
+int SoundPage::getNumRows() { return (int) rows.size(); }
+
+void SoundPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool)
+{
+    if (row < 0 || row >= (int) rows.size()) return;
+    const auto& r = rows[(size_t) row];
+    if (r.header)
+    {
+        g.setColour (Theme::gold);
+        g.setFont (Theme::font (11.5f, true));
+        g.drawText (r.text, 6, 0, w - 12, h, juce::Justification::bottomLeft);
+        return;
+    }
+    const auto& e = entries[(size_t) r.entry];
+    const bool current = selected.valid() && rackNameOf (selected) == e.name;
+    auto box = juce::Rectangle<float> (2, 2, (float) w - 4, (float) h - 4);
+    g.setColour (current ? Theme::violet.withAlpha (0.35f) : Theme::bg1);
+    g.fillRoundedRectangle (box, 6.0f);
+    g.setColour (e.isEffect ? Theme::cyan : e.group == "Your sound" ? Theme::gold : e.group == "Cubase" ? Theme::green : Theme::violet);
+    g.fillRoundedRectangle (box.withWidth (3.0f), 1.5f);
+    g.setColour (Theme::text);
+    g.setFont (Theme::font (13.0f, current));
+    g.drawText (e.name, box.withTrimmedLeft (12), juce::Justification::centredLeft, true);
+}
+
+void SoundPage::listBoxItemClicked (int row, const juce::MouseEvent& ev)
+{
+    if (ev.mouseWasDraggedSinceMouseDown()) return;
+    if (row < 0 || row >= (int) rows.size() || rows[(size_t) row].header) return;
+    const auto e = entries[(size_t) rows[(size_t) row].entry];
+    applyEntry (selected, e);
+    browser.repaint();
+}
+
+juce::var SoundPage::getDragSourceDescription (const juce::SparseSet<int>& sel)
+{
+    if (sel.isEmpty()) return {};
+    const int row = sel[0];
+    if (row < 0 || row >= (int) rows.size() || rows[(size_t) row].header) return {};
+    return "entry:" + juce::String (rows[(size_t) row].entry);
+}
+
+juce::String SoundPage::getTooltipForRow (int row)
+{
+    if (row < 0 || row >= (int) rows.size() || rows[(size_t) row].header) return {};
+    return entries[(size_t) rows[(size_t) row].entry].description;
+}
+
+// ---------------------------------------------------------------- song import
+
+void SoundPage::importSong()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Import a song or video", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.wmv");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+    {
+        const auto file = fc.getResult();
+        if (! file.existsAsFile()) return;
+        setStatus ("Loading " + file.getFileName() + "...", Theme::cyan);
+        juce::MouseCursor::showWaitCursor();
+        const auto err = engine.importAudioAsTake ({ file }, { "Full song (stereo)" });
+        juce::MouseCursor::hideWaitCursor();
+        if (err.isNotEmpty()) { setStatus (err, Theme::red); return; }
+        showSong (file);
+        if (onImported) onImported();
+    });
+}
+
+void SoundPage::showSong (const juce::File& file)
+{
+    rebuildTracks();
+    setListen (Listen::Original);
+    setStatus (file.getFileNameWithoutExtension() + " is loaded, untouched. Press Play, then drag a preset onto it.", Theme::green);
+}
+
+// ---------------------------------------------------------------- AI
+
+void SoundPage::aiBest()
+{
+    if (! selected.valid() || ! editable (selected) || busy) return;
+    const int ti = engine.getSelectedTake();
+    if (ti < 0) return;
+    const auto take = engine.getTakes()[ti];
+    const auto ref = selected;
+    const auto source = sourceOf (ref);
+    auto cands = entries;
+    busy = true;
+    setStatus ("The AI is listening to " + nameOf (ref) + "...", Theme::cyan);
+    juce::Component::SafePointer<SoundPage> safe (this);
+    juce::Thread::launch ([safe, take, ref, source, cands]
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        juce::File file;
+        if (ref.track >= 0 && ref.track < take.trackFiles.size()) file = take.trackFiles[ref.track];
+        else for (auto& st : take.stems) if (isSongStem (st)) file = st.file;
+        std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (file) };
+        if (rd == nullptr) { juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->busy = false; }); return; }
+        juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+        rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+        if (rd->numChannels == 1) b.copyFrom (1, 0, b, 0, 0, b.getNumSamples());
+        const double fs = rd->sampleRate;
+        const int n = b.getNumSamples();
+
+        PresetLibrary::Entry pick;
+        juce::String why;
+        if (ref.track < 0)
+        {
+            std::vector<std::string> notes;
+            const auto p = suggestSongPolish (b.getReadPointer (0), b.getReadPointer (1), n, fs, notes);
+            pick.name = "AI suggestion"; pick.group = "For the whole song";
+            pick.settings.hpfOn = false;
+            pick.settings.inserts = buildSongChain (p);
+            juce::StringArray w; for (auto& s : notes) w.add (juce::String (s));
+            why = w.joinIntoString ("  ");
+        }
+        else
+        {
+            const auto rep = analyzeTake (b.getReadPointer (0), n, fs, source);
+            std::vector<ChainCandidate> cc;
+            for (auto& e : cands) if (! e.isEffect && e.group != "For the whole song") cc.push_back ({ e.name.toStdString(), e.settings, false });
+            const auto ranked = rankChains (b.getReadPointer (0), n, fs, rep, cc);
+            if (! ranked.empty())
+            {
+                for (auto& e : cands) if (e.name.toStdString() == ranked[0].name) pick = e;
+                juce::StringArray top;
+                for (size_t i = 0; i < std::min<size_t> (3, ranked.size()); ++i) top.add (juce::String (ranked[i].name) + " " + juce::String (ranked[i].score) + "%");
+                why = "Best matches: " + top.joinIntoString (",  ") + ".  " + juce::String (ranked[0].why);
+            }
+        }
+        juce::MessageManager::callAsync ([safe, ref, pick, why]
+        {
+            if (safe == nullptr) return;
+            safe->busy = false;
+            if (pick.name.isEmpty()) { safe->setStatus ("The AI couldn't decide - try a preset by ear.", Theme::amber); return; }
+            safe->applyEntry (ref, pick);
+            safe->setStatus ("AI chose " + pick.name + ". " + why, Theme::green);
+        });
+    });
+}
+
+void SoundPage::aiBackingVocals()
+{
+    const int ti = engine.getSelectedTake();
+    if (ti < 0 || busy) return;
+    const auto take = engine.getTakes()[ti];
+    int lead = -1;
+    for (int i = 0; i < take.sources.size(); ++i)
+        if ((SourceType) take.sources[i] == SourceType::Vocal || (SourceType) take.sources[i] == SourceType::OneMicCombined) { lead = i; break; }
+    if (! take.trackFiles.isEmpty() && lead < 0)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Backing vocals", "This take has no vocal track - the backing vocals are sung from your voice.");
+        return;
+    }
+    auto go = [this, ti, take, lead]
+    {
+        busy = true;
+        setStatus ("Singing your backing vocals... (about a minute)", Theme::cyan);
+        juce::Component::SafePointer<SoundPage> safe (this);
+        juce::Thread::launch ([safe, ti, take, lead]
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::vector<float> voice, mix;
+            double fs = 48000;
+            auto load = [&] (const juce::File& f, bool centre)
+            {
+                std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (f) };
+                if (rd == nullptr) return;
+                juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+                rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+                if (rd->numChannels == 1) b.copyFrom (1, 0, b, 0, 0, b.getNumSamples());
+                fs = rd->sampleRate;
+                const int n = b.getNumSamples();
+                mix.resize ((size_t) n);
+                for (int i = 0; i < n; ++i) mix[(size_t) i] = 0.5f * (b.getSample (0, i) + b.getSample (1, i));
+                voice = centre ? extractCentre (b.getReadPointer (0), b.getReadPointer (1), n, fs) : mix;
+            };
+            if (take.trackFiles.isEmpty()) { for (auto& st : take.stems) if (isSongStem (st)) { load (st.file, true); break; } }
+            else load (take.trackFiles[lead], false);
+            std::vector<StemAudio> out;
+            juce::String summary;
+            if (! voice.empty())
+            {
+                const auto song = analyseSong ({ mix.data() }, (int) mix.size(), fs, take.clickUsed ? take.bpm : 0.0);
+                const auto style = song.bpm < 90 ? (song.keyMinor ? ProductionStyle::Soul : ProductionStyle::Classic) : ProductionStyle::Pop;
+                const auto plan = suggestBackingVocals (song, style);
+                for (auto& st : makeBackingVocals (voice.data(), (int) voice.size(), fs, song, plan))
+                    out.push_back ({ juce::String (st.name), st.audio, {}, st.gainDb, st.pan, true });
+                juce::StringArray why;
+                for (auto& r : plan.reasons) why.addIfNotAlreadyThere (juce::String (r));
+                summary = juce::String ((int) out.size()) + " backing vocal parts, placed like this: " + why.joinIntoString ("  ");
+            }
+            juce::MessageManager::callAsync ([safe, ti, out, summary]
+            {
+                if (safe == nullptr) return;
+                safe->busy = false;
+                if (out.empty()) { safe->setStatus ("Couldn't hear a voice to sing from.", Theme::amber); return; }
+                const auto err = safe->engine.addStems (ti, out, "vocals");
+                safe->setStatus (err.isEmpty() ? summary : err, err.isEmpty() ? Theme::green : Theme::red);
+            });
+        });
+    };
+    bool existing = false;
+    for (auto& st : take.stems) existing |= st.group == "vocals";
+    if (existing) Theme::confirm ("Replace backing vocals?", "There are already AI backing vocals. Sing new ones?", "Replace", go);
+    else go();
+}
+
+// ---------------------------------------------------------------- layout
+
+void SoundPage::paint (juce::Graphics& g)
+{
+    Theme::drawPanel (g, tracksPanel.toFloat(), songMode ? "Your song" : "Your tracks", Theme::violet);
+    Theme::drawPanel (g, rackPanel.toFloat(), "Effects", Theme::cyan);
+    Theme::drawPanel (g, browserPanel.toFloat(), "Presets & effects", Theme::gold);
+    if (busy)
+    {
+        auto c = status.getBounds().toFloat().withWidth (24).translated (-30, 0).withSizeKeepingCentre (18, 18);
+        juce::Path arc;
+        arc.addCentredArc (c.getCentreX(), c.getCentreY(), 8, 8, spin, 0, juce::MathConstants<float>::pi * 1.4f, true);
+        g.setColour (Theme::cyan);
+        g.strokePath (arc, juce::PathStrokeType (2.5f));
+    }
+}
+
+void SoundPage::resized()
+{
+    auto r = getLocalBounds().reduced (16, 10);
+    headerRow = r.removeFromTop (40);
+    {
+        auto h = headerRow;
+        playButton.setBounds (h.removeFromLeft (100).reduced (0, 3));
+        h.removeFromLeft (6);
+        stopButton.setBounds (h.removeFromLeft (80).reduced (0, 3));
+        h.removeFromLeft (18);
+        for (auto* b : { &original, &improved, &mastered }) { b->setBounds (h.removeFromLeft (112).reduced (0, 3)); h.removeFromLeft (4); }
+        h.removeFromLeft (10);
+        importButton.setVisible (songMode);
+        checkButton.setVisible (! songMode);
+        if (songMode) { importButton.setBounds (h.removeFromRight (220).reduced (0, 3)); h.removeFromRight (8); }
+        else { checkButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
+        bvButton.setBounds (h.removeFromRight (170).reduced (0, 3));
+        h.removeFromRight (8);
+        listenInfo.setBounds (h);
+    }
+    status.setBounds (r.removeFromBottom (26).withTrimmedLeft (36));
+    r.removeFromBottom (4);
+    r.removeFromTop (8);
+
+    browserPanel = r.removeFromRight (juce::jlimit (260, 340, r.getWidth() / 4)).withTrimmedLeft (8);
+    timeline.setBounds (r.removeFromTop (juce::jmax (110, r.getHeight() * 22 / 100)));
+    r.removeFromTop (8);
+    rackPanel = r.removeFromBottom (juce::jmax (230, r.getHeight() * 52 / 100)).withTrimmedTop (4);
+    tracksPanel = r.withTrimmedBottom (4);
+
+    {
+        auto p = tracksPanel.reduced (12, 10).withTrimmedTop (30);
+        trackView.setBounds (p);
+        const int cardH = 88;
+        trackHolder.setSize (p.getWidth() - (cards.size() * (cardH + 6) > p.getHeight() ? trackView.getScrollBarThickness() : 0),
+                             juce::jmax (p.getHeight(), cards.size() * (cardH + 6)));
+        for (int i = 0; i < cards.size(); ++i) cards[i]->setBounds (0, i * (cardH + 6), trackHolder.getWidth(), cardH);
+        emptyText.setBounds (tracksPanel.reduced (20));
+    }
+    {
+        auto p = rackPanel.reduced (12, 10).withTrimmedTop (30);
+        auto top = p.removeFromTop (30);
+        addEffect.setBounds (top.removeFromRight (140).reduced (0, 2));
+        top.removeFromRight (6);
+        clearRack.setBounds (top.removeFromRight (160).reduced (0, 2));
+        rackTitle.setBounds (top);
+        p.removeFromTop (6);
+        moduleView.setBounds (p);
+        layoutModules();
+    }
+    {
+        auto p = browserPanel.reduced (12, 10).withTrimmedTop (30);
+        aiButton.setBounds (p.removeFromTop (36));
+        p.removeFromTop (6);
+        cubaseButton.setBounds (p.removeFromTop (32));
+        p.removeFromTop (6);
+        browserHint.setBounds (p.removeFromTop (34));
+        browser.setBounds (p);
+    }
+}

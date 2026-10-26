@@ -67,7 +67,15 @@ struct Preset
     std::string     description;
     SourceType      source;
     ChannelSettings settings;
+    std::string     family;   // "Your sound" for the presets built around the user's voice and guitar
 };
+
+/** The same sound as an explicit effects chain (EQ, de-esser, compressors, tape, exciter, doubler as inserts),
+    so every preset can be seen and edited module by module. Low cut, gate and sends stay on the channel. */
+ChannelSettings toRack (const ChannelSettings& s);
+
+/** For a stereo song: everything as inserts, including the reverb / delay sends. */
+std::vector<ModuleSettings> toStereoRack (const ChannelSettings& s);
 
 /** Built-in preset library ("Radio Pop Lead", "Warm Plate Ballad", ...). */
 const std::vector<Preset>& presetLibrary();

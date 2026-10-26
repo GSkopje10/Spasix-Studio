@@ -122,11 +122,12 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
             std::fill (wetL.begin(), wetL.begin() + n, 0.0f);
             std::fill (wetR.begin(), wetR.begin() + n, 0.0f);
             reverb.process (monoIn.data(), wetL.data(), wetR.data(), n);
+            const float out = dbToGain (s.outputDb);
             for (int i = 0; i < n; ++i)
             {
                 // the reverb's wet output sits ~6 dB below the input; x2 makes mix = 1 roughly unity
-                l[i] = (1.0f - mix) * l[i] + mix * 2.0f * wetL[(size_t) i];
-                r[i] = (1.0f - mix) * r[i] + mix * 2.0f * wetR[(size_t) i];
+                l[i] = ((1.0f - mix) * l[i] + mix * 2.0f * wetL[(size_t) i]) * out;
+                r[i] = ((1.0f - mix) * r[i] + mix * 2.0f * wetR[(size_t) i]) * out;
             }
             return;   // mix already applied
         }
@@ -142,10 +143,11 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
             std::fill (wetL.begin(), wetL.begin() + n, 0.0f);
             std::fill (wetR.begin(), wetR.begin() + n, 0.0f);
             delay.process (monoIn.data(), wetL.data(), wetR.data(), n);
+            const float out = dbToGain (s.outputDb);
             for (int i = 0; i < n; ++i)
             {
-                l[i] = (1.0f - mix) * l[i] + mix * wetL[(size_t) i];
-                r[i] = (1.0f - mix) * r[i] + mix * wetR[(size_t) i];
+                l[i] = ((1.0f - mix) * l[i] + mix * wetL[(size_t) i]) * out;
+                r[i] = ((1.0f - mix) * r[i] + mix * wetR[(size_t) i]) * out;
             }
             return;
         }

@@ -64,17 +64,33 @@ MainComponent::MainComponent()
     : meterL ([this] { return engine.getMasterPeakL(); }, false),
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
-    pages = { &setup, &record, &song, &coach, &band, &mix, &master };
+    pages = { &setup, &record, &sound, &master };
     for (auto* p : pages) addChildComponent (p);
     addAndMakeVisible (tabs);
     tabs.onChange = [this] (int i) { showPage (i); };
+    home.onChoose = [this] (bool importMode)
+    {
+        setMode (importMode ? Mode::Import : Mode::Record);
+        if (importMode && engine.getTakes().isEmpty()) sound.importSong();
+        else if (importMode)
+        {
+            bool anySong = false;
+            for (auto& tk : engine.getTakes()) anySong |= tk.trackFiles.isEmpty();
+            if (! anySong) sound.importSong();
+        }
+    };
+    sound.onAICheck = [this] { openCoach(); };
+    homeButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
+    homeButton.setTooltip ("Back to the start: record, or import a song / video");
+    homeButton.onClick = [this] { engine.stop(); setMode (Mode::Home); };
+    addAndMakeVisible (homeButton);
 
     recButton.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.3f));
     recButton.onClick = [this]
     {
         const auto st = engine.getState();
         if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn) engine.stop();
-        else { engine.startRecording(); tabs.setCurrent (tabRecord); }
+        else { if (mode != Mode::Record) setMode (Mode::Record); engine.startRecording(); goTo (&record); }
     };
     playButton.onClick = [this] { engine.startPlayback(); };
     stopButton.onClick = [this] { engine.stop(); };
@@ -120,32 +136,26 @@ MainComponent::MainComponent()
     guide = std::make_unique<GuideOverlay> (engine,
         [this] { return props().getBoolValue ("showGuide", true); },
         [this] (bool b) { props().setValue ("showGuide", b); props().saveIfNeeded(); });
-    guide->onClose = [this] (bool toRecord) { if (toRecord) tabs.setCurrent (tabRecord); saveSettings(); };
+    guide->onClose = [this] (bool toRecord) { if (toRecord) goTo (&record); saveSettings(); };
     addChildComponent (*guide);
 
     guideButton.onClick = [this] { guide->open(); };
     addAndMakeVisible (guideButton);
-    importTrack.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
-    importTrack.setTooltip ("Bring in a song, vocal, beat or video you already have - mix it, let the AI work on it, master it. No recording needed.");
-    importTrack.onClick = [this] { chooseImport(); };
-    song.onOpenBand = [this] { tabs.setCurrent (tabBand); };
     record.onImported = [this] (const juce::File& songFile)
     {
         if (songFile == juce::File()) return;   // separate tracks: stay on the timeline
-        tabs.setCurrent (tabSong);
-        song.showSong (songFile);
+        setMode (Mode::Import);
+        sound.showSong (songFile);
     };
-    addAndMakeVisible (importTrack);
+    sound.onImported = [this] { goTo (&sound); };
+    addChildComponent (home);
 
     engine.addChangeListener (this);
     engine.getDeviceManager().addChangeListener (this);
     setWantsKeyboardFocus (true);
-    showPage (0);
     setSize (1440, 900);
     startTimerHz (30);
-
-    if (props().getBoolValue ("showGuide", true))
-        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->guide->open(); });
+    setMode (Mode::Home);
 }
 
 juce::PropertiesFile& MainComponent::props() { return *appProps.getUserSettings(); }
@@ -167,9 +177,51 @@ MainComponent::~MainComponent()
 
 void MainComponent::showPage (int i)
 {
-    for (int p = 0; p < (int) pages.size(); ++p) pages[(size_t) p]->setVisible (p == i);
+    juce::Component* target = i >= 0 && i < (int) modePages.size() ? modePages[(size_t) i] : nullptr;
+    for (auto* p : pages) p->setVisible (p == target);
     updateNextStep();
     repaint();
+}
+
+void MainComponent::goTo (juce::Component* page)
+{
+    for (int i = 0; i < (int) modePages.size(); ++i) if (modePages[(size_t) i] == page) { tabs.setCurrent (i); return; }
+}
+
+void MainComponent::setMode (Mode m)
+{
+    mode = m;
+    home.setVisible (m == Mode::Home);
+    if (m == Mode::Home) { for (auto* p : pages) p->setVisible (false); home.toFront (false); }
+    const bool rec = m == Mode::Record;
+    sound.setSongMode (m == Mode::Import);
+    if (rec)       { modePages = { &setup, &record, &sound, &master }; tabs.setNames ({ "Setup", "Record", "Sound", "Master & Export" }); }
+    else if (m == Mode::Import) { modePages = { &sound, &master }; tabs.setNames ({ "Sound", "Master & Export" }); }
+    else modePages.clear();
+    for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
+                                                             &transportInfo, &meterL, &meterR, &homeButton })
+        c->setVisible (m != Mode::Home);
+    recButton.setVisible (rec);
+    guideButton.setVisible (rec);
+    if (m != Mode::Home) tabs.setCurrent (0);
+    if (rec && props().getBoolValue ("showGuide", true) && engine.getTakes().isEmpty())
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->guide->open(); });
+    resized();
+    repaint();
+}
+
+void MainComponent::openCoach()
+{
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setNonOwned (&coach);
+    coach.setSize (juce::jmin (1200, getWidth() - 80), juce::jmin (800, getHeight() - 80));
+    coach.setVisible (true);
+    o.dialogTitle = "AI check - your take";
+    o.dialogBackgroundColour = Theme::bg0;
+    o.useNativeTitleBar = true;
+    o.resizable = true;
+    o.launchAsync();
+    coach.analyseNow();
 }
 
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* src)
@@ -230,109 +282,69 @@ void MainComponent::timerCallback()
     }
 }
 
-void MainComponent::chooseImport()
-{
-    auto* w = new juce::AlertWindow ("Import a track",
-        "What do you want to do with it? (Audio: WAV, MP3, FLAC, M4A...  Video: MP4, MOV, MKV...)\n\n"
-        "A FINISHED SONG (or a video) - opens on the Song tab: compare original / improved / mastered, add reverb and presets, "
-        "let the AI produce it (backing vocals + band), then master and export.\n\n"
-        "SEPARATE TRACKS (vocal, guitar, beat as their own files) - load onto the Record timeline like a recording: "
-        "AI Producer, AI Band, Mix and Master work on each track.",
-        juce::MessageBoxIconType::QuestionIcon);
-    w->addButton ("A finished song", 2);
-    w->addButton ("Separate tracks", 1);
-    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-    w->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int r)
-    {
-        if (r == 1) { tabs.setCurrent (tabRecord); record.importAudio(); }
-        else if (r == 2) { tabs.setCurrent (tabSong); song.importSong(); }
-    }), true);
-}
-
 void MainComponent::updateNextStep()
 {
     const auto st = engine.getState();
-    const int sel = engine.getSelectedTake();
-    const auto& takes = engine.getTakes();
     juce::String text, button;
     nextAction = nullptr;
+    auto* page = tabs.getCurrent() >= 0 && tabs.getCurrent() < (int) modePages.size() ? modePages[(size_t) tabs.getCurrent()] : nullptr;
+    const bool haveTake = engine.getSelectedTake() >= 0;
 
     if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn)
         text = "Recording... sing / play now. Press Space or Stop when you're done.";
-    else if (tabs.getCurrent() == tabSong)
-        text = "Song tab: Play, compare ORIGINAL / IMPROVED / MASTERED, pick a preset or press AI produce, then Master & export.";
-    else if (engine.getDeviceManager().getCurrentAudioDevice() == nullptr || engine.getInputDeviceName().isEmpty())
+    else if (mode == Mode::Import)
     {
-        text = "Step 1 - Set up your gear: choose your mic / Scarlett and your headphones.";
-        button = "Open guided setup";
-        nextAction = [this] { guide->open(); };
-    }
-    else if (takes.isEmpty())
-    {
-        text = "Step 2 - Record your first take: press the big REC button (or R). Already have a song or track? Import it instead.";
-        button = "Import a track";
-        nextAction = [this] { chooseImport(); };
-    }
-    else if (sel >= 0)
-    {
-        const auto& tk = takes.getReference (sel);
-        if (tk.trackFiles.isEmpty())
+        if (page == &sound)
         {
-            // a finished song (or a beat) on its own: nothing to analyse per track - straight to mastering
-            text = tk.exported ? "Mastered! Export again after tweaking, or import / record something new."
-                               : "Your imported song is on the Song tab - compare, improve, let the AI produce it, then master.";
-            button = tk.exported ? "Open exports" : "Open the Song tab";
-            if (tk.exported) nextAction = [this] { auto f = engine.getSongFolder().getChildFile ("Exports"); f.createDirectory(); f.startAsProcess(); };
-            else nextAction = [this] { tabs.setCurrent (tabSong); };
-            nextText.setText (text, juce::dontSendNotification);
-            nextButton.setButtonText (button);
-            nextButton.setVisible (true);
-            return;
-        }
-        bool analysed = false;
-        for (auto& r : tk.reports) analysed |= r.has_value();
-        if (! analysed)
-        {
-            text = "Step 3 - Let the AI producer listen to Take " + juce::String (tk.number) + ".";
-            button = "Analyse now";
-            nextAction = [this] { tabs.setCurrent (tabProducer); coach.analyseNow(); };
-        }
-        else if (! tk.chainApplied)
-        {
-            text = "Step 4 - Make it sound finished: apply the AI chain or the best vocal preset for your voice.";
-            button = "Open AI Producer";
-            nextAction = [this] { tabs.setCurrent (tabProducer); };
-        }
-        else if (! tk.bandDone)
-        {
-            text = "Step 5 (optional) - Add AI backing vocals and a band that follows your chords.";
-            button = "Open AI Band";
-            nextAction = [this] { tabs.setCurrent (tabBand); };
-        }
-        else if (! tk.exported)
-        {
-            text = "Step 6 - Master & export: loud, clean and ready for Spotify, YouTube or Instagram.";
-            button = "Go to Master";
-            nextAction = [this] { tabs.setCurrent (tabMaster); };
+            text = "1. Press Play.  2. Drag a preset or effect onto your song (or click one).  3. Compare ORIGINAL / IMPROVED.  4. Master & Export.";
+            button = "Next: Master & Export";
+            nextAction = [this] { goTo (&master); };
         }
         else
         {
-            text = "Done! Take " + juce::String (tk.number) + " is mastered. Tweak the Mix and export again, or record another take.";
-            button = "Open exports";
-            nextAction = [this] { auto f = engine.getSongFolder().getChildFile ("Exports"); f.createDirectory(); f.startAsProcess(); };
+            text = "Press AI master, listen with Preview, then Master & Export. Your files land in the Exports folder.";
+            button = "Back to Sound";
+            nextAction = [this] { goTo (&sound); };
         }
     }
-    else
+    else if (mode == Mode::Record)
     {
-        text = "Pick a take in the Record tab (or record a new one).";
-        button = "Go to Record";
-        nextAction = [this] { tabs.setCurrent (tabRecord); };
+        if (engine.getDeviceManager().getCurrentAudioDevice() == nullptr || engine.getInputDeviceName().isEmpty())
+        {
+            text = "First: choose your mic / Scarlett and your headphones.";
+            button = "Guided setup";
+            nextAction = [this] { guide->open(); };
+        }
+        else if (page == &setup)
+        {
+            text = "Gear ready? Go record.";
+            button = "Next: Record";
+            nextAction = [this] { goTo (&record); };
+        }
+        else if (page == &record)
+        {
+            text = haveTake ? "Got a take you like? Make it sound great on the Sound tab." : "Press the big REC button (or R) and perform.";
+            button = haveTake ? "Next: Sound" : "";
+            if (haveTake) nextAction = [this] { goTo (&sound); };
+        }
+        else if (page == &sound)
+        {
+            text = "Drag a preset onto each track (or press AI: best sound), compare ORIGINAL / IMPROVED, then master.";
+            button = "Next: Master & Export";
+            nextAction = [this] { goTo (&master); };
+        }
+        else
+        {
+            text = "Press AI master, listen with Preview, then Master & Export.";
+            button = "Back to Sound";
+            nextAction = [this] { goTo (&sound); };
+        }
     }
 
     nextText.setText (text, juce::dontSendNotification);
     nextText.setColour (juce::Label::textColourId, st == AudioEngine::State::Recording ? Theme::red : Theme::text);
     nextButton.setButtonText (button);
-    nextButton.setVisible (button.isNotEmpty());
+    nextButton.setVisible (mode != Mode::Home && button.isNotEmpty());
 }
 
 void MainComponent::paintOverChildren (juce::Graphics& g)
@@ -396,6 +408,8 @@ void MainComponent::paint (juce::Graphics& g)
         g.fillEllipse (dot);
     }
 
+    if (mode == Mode::Home) return;
+
     // next-step bar
     g.setColour (Theme::panelHi.withAlpha (0.85f));
     g.fillRoundedRectangle (nextBar.toFloat(), 8.0f);
@@ -416,7 +430,7 @@ void MainComponent::resized()
     header = r.removeFromTop (64);
     transport = r.removeFromBottom (56);
     auto tabArea = r.removeFromTop (54);
-    tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (1225, tabArea.getWidth()), tabArea.getHeight()));
+    tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (175 * juce::jmax (1, (int) modePages.size()), tabArea.getWidth()), tabArea.getHeight()));
     nextBar = r.removeFromTop (44).reduced (16, 4);
     {
         auto nb = nextBar;
@@ -426,10 +440,11 @@ void MainComponent::resized()
     }
     for (auto* p : pages) p->setBounds (r);
     if (guide != nullptr) guide->setBounds (getLocalBounds());
+    home.setBounds (getLocalBounds().withTrimmedTop (64));
 
     auto h = header.reduced (20, 0);
     guideButton.setBounds (h.removeFromRight (150).withSizeKeepingCentre (150, 34).translated (-30, 0));
-    importTrack.setBounds (guideButton.getBounds().translated (-162, 0));
+    homeButton.setBounds (guideButton.getBounds().translated (guideButton.isVisible() ? -162 : 0, 0).withWidth (110).translated (guideButton.isVisible() ? 40 : 40, 0));
     h.removeFromRight (162);
     deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
 
@@ -448,4 +463,92 @@ void MainComponent::resized()
     t2.removeFromRight (12);
     transportInfo.setBounds (t2.removeFromLeft (340));
     overview.setBounds (t2);
+}
+
+// ======================================================================= home screen
+
+void HomeScreen::resized()
+{
+    auto r = getLocalBounds().toFloat().reduced (60, 40);
+    r.removeFromTop (r.getHeight() * 0.22f);
+    auto row = r.removeFromTop (juce::jmin (340.0f, r.getHeight() * 0.8f));
+    const float w = juce::jmin (480.0f, (row.getWidth() - 40.0f) / 2.0f);
+    auto both = row.withSizeKeepingCentre (w * 2 + 40, row.getHeight());
+    cards[0] = both.removeFromLeft (w);
+    both.removeFromLeft (40);
+    cards[1] = both.removeFromLeft (w);
+}
+
+void HomeScreen::paint (juce::Graphics& g)
+{
+    auto r = getLocalBounds().toFloat().reduced (60, 40);
+    auto title = r.removeFromTop (r.getHeight() * 0.22f);
+    g.setColour (Theme::text);
+    g.setFont (Theme::display (34.0f));
+    g.drawText ("What are we making today?", title.removeFromTop (title.getHeight() * 0.62f), juce::Justification::centredBottom);
+    g.setColour (Theme::textDim);
+    g.setFont (Theme::font (16.0f));
+    g.drawText ("Pick one - SpasiX shows only what you need for it.", title, juce::Justification::centredTop);
+
+    const char* titles[2] = { "Record", "Import a song or video" };
+    const char* subs[2] = { "Sing and play through your Scarlett.\nRecord, shape the sound with presets, master and export.",
+                            "Work on a finished song or a video you already have.\nAdd presets and effects, AI-master it, export it." };
+    const juce::Colour cols[2] = { Theme::red, Theme::gold };
+    for (int i = 0; i < 2; ++i)
+    {
+        auto c = cards[i];
+        const bool on = hover == i;
+        if (on) Theme::drawGlow (g, c, cols[i], 18.0f, 0.6f + 0.2f * std::sin (t * 3.0f));
+        g.setColour (on ? Theme::panelHi : Theme::panel);
+        g.fillRoundedRectangle (c, 18.0f);
+        g.setColour (on ? cols[i] : Theme::line);
+        g.drawRoundedRectangle (c, 18.0f, on ? 2.5f : 1.2f);
+
+        auto inner = c.reduced (30, 26);
+        auto icon = inner.removeFromTop (inner.getHeight() * 0.45f).withSizeKeepingCentre (110, 110);
+        g.setColour (cols[i].withAlpha (0.18f));
+        g.fillEllipse (icon);
+        g.setColour (cols[i]);
+        if (i == 0)
+        {
+            // record: a bold dot
+            const float pulse = on ? 4.0f * std::sin (t * 4.0f) : 0.0f;
+            g.fillEllipse (icon.reduced (30.0f - pulse));
+        }
+        else
+        {
+            // import: an arrow into a tray
+            juce::Path p;
+            auto a = icon.reduced (30);
+            p.startNewSubPath (a.getCentreX(), a.getY());
+            p.lineTo (a.getCentreX(), a.getBottom() - 12);
+            p.startNewSubPath (a.getCentreX() - 16, a.getBottom() - 28);
+            p.lineTo (a.getCentreX(), a.getBottom() - 12);
+            p.lineTo (a.getCentreX() + 16, a.getBottom() - 28);
+            p.startNewSubPath (a.getX(), a.getBottom() - 6);
+            p.lineTo (a.getX(), a.getBottom() + 4);
+            p.lineTo (a.getRight(), a.getBottom() + 4);
+            p.lineTo (a.getRight(), a.getBottom() - 6);
+            g.strokePath (p, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        inner.removeFromTop (10);
+        g.setColour (Theme::text);
+        g.setFont (Theme::display (24.0f));
+        g.drawText (titles[i], inner.removeFromTop (36), juce::Justification::centred);
+        g.setColour (Theme::textDim);
+        g.setFont (Theme::font (14.5f));
+        g.drawFittedText (subs[i], inner.toNearestInt(), juce::Justification::centredTop, 3);
+    }
+}
+
+void HomeScreen::mouseMove (const juce::MouseEvent& e)
+{
+    int h = -1;
+    for (int i = 0; i < 2; ++i) if (cards[i].contains (e.position)) h = i;
+    if (h != hover) { hover = h; setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); }
+}
+
+void HomeScreen::mouseUp (const juce::MouseEvent& e)
+{
+    for (int i = 0; i < 2; ++i) if (cards[i].contains (e.position) && onChoose) { onChoose (i == 1); return; }
 }
