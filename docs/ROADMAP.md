@@ -1,32 +1,36 @@
 # SpasiX Studio Roadmap
 
-## v0.1 (this release): record, coach, mix, master
-- [x] Split Rig / One Mic / Quick Sketch modes with per-mode routing, presets and connection tips
-- [x] Auto Setup (Focusrite/Scarlett detection, driver and buffer choice), Sound Check
-- [x] Recording with count-in, click, monitoring through effects, auto-saved dry takes
-- [x] Guitar bleed cancelling for the vocal mic (Split Rig)
-- [x] AI Producer: clipping, level, noise, plosives, sibilance, pitch, timing, tone; score, verdict, bars to redo
-- [x] AI Chain: EQ / de-esser / compressor / gate tuned from the analysis
-- [x] 20 presets, channel strips, amp sim, acoustic pickup "body", delay, reverb
-- [x] Mastering to platform loudness targets, true-peak safe, WAV + FLAC export
+## Feedback notes (to act on)
 
-## v0.2: the perfect take
-- [ ] Punch-in recording over the bars the AI marks
-- [ ] Take comping: auto-build the best take from several passes
-- [ ] Natural pitch correction (graph-free "tighten" amount)
-- [ ] Reference track matching: "make it sit like this song"
-- [ ] Calibrate the tone targets on real SM7B / Scarlett recordings
-- [ ] MP3 export, tempo / key detection without a click
+### Signature Unplugged Soul preset (2026-10-26, on the old one-mic cover)
+Verdict: liked it, keep it as is for now. Revisit after recording with a better studio mic (SM7B).
+- [ ] **"Small whispering effects in the background"**: probably the doubler (chorus-like shimmer), the exciter
+      (hissy top) and/or the quarter-note echo on a quiet voice. Try doubler off, exciter halved, delay lower / off,
+      and A/B each one on its own.
+- [ ] **Lacking a bit of depth**: more chest (low shelf around 150 Hz +1 dB more), smaller 315 Hz cut, longer pre-delay
+      so the voice stays in front of the reverb.
+- [ ] **A bit more reverb, "professional / studio"**: bigger, smoother plate or vocal hall (more send, longer tail,
+      darker damping) rather than more echo.
+- [ ] Re-tune both Signature presets on a real SM7B + Scarlett take (vocal and guitar on separate tracks).
 
-## v0.3: AI arrangement
-- [ ] Detect chords, key, tempo map and song sections from the guitar take
-- [ ] Generate editable MIDI parts: drums, bass, keys, pads, strings, in a chosen style
-- [ ] Play them with high-quality instrument sounds; regenerate per section
-- [ ] Plain-words edits: "less busy drums in verse 2", "bigger last chorus"
+### Earlier feedback (v0.2.4), done in v0.3
+- [x] Delay test you can accept or set by hand, saved for every launch
+- [x] Hear yourself on Bluetooth headphones (with delay compensation)
+- [x] Clear recording status, step-by-step guide with Next buttons, Cubase-like timeline on every tab
+- [x] AI backing vocals and AI band; AI chain button greys out after applying, with listen before / after
+- [x] Import Cubase .trackpreset chains; AI picks the best chain for your voice
+- [x] Import professional recordings to mix / master; FX on / dry switch
+- [x] Confirmation boxes; Scarlett setup panel; Scarlett + Bluetooth headphones together
+- [x] Import a video, edit its sound, export the video with the new sound
 
-## v0.4: One Mic, separated
-- [ ] AI stem split of One Mic recordings into vocal and guitar for separate processing
-
-## v0.5: video and social
-- [ ] Record video with the audio, visual presets matched to the song
-- [ ] Vertical clip cutting and direct posting to Instagram / TikTok / YouTube
+## Next steps
+1. **Test v0.3 on the laptop**: Scarlett + Sony headphones, delay set once, record a vocal + guitar take, run AI Producer,
+   try Signature Soul Vocal, master, and try one video.
+2. **Send back** the first SM7B take (vocal and guitar as separate files) and screenshots of anything confusing.
+3. **Sound pass** from the notes above: depth, reverb, remove the whispering, tuned on the SM7B take.
+4. **The perfect take**: punch-in over the bars the AI marks, take comping, natural pitch "tighten",
+   reference-track matching ("make it sound like this song").
+5. **AI arrangement, better instruments**: higher-quality instrument sounds, song sections, plain-words edits
+   ("less busy drums in verse 2", "bigger last chorus").
+6. **One Mic, separated**: split one-mic recordings into vocal and guitar so each gets its own chain.
+7. **Video and social**: record video with the audio, vertical clips, posting to Instagram / TikTok / YouTube.
