@@ -383,12 +383,18 @@ std::vector<VocalStem> makeBackingVocals (const float* lead, int n, double fs, c
         const float thr = active.empty() ? -30.0f : active[(size_t) (active.size() * 0.55)];
         // 4-second smoothing so choruses are whole sections, not single words
         std::vector<float> on (lv.size(), 0.0f);
+        int onCount = 0;
         for (size_t i = 0; i < lv.size(); ++i)
         {
+            // silent gaps count as -60 dB so a single pause can't hide a whole chorus
             double sum = 0; int cnt = 0;
-            for (long j = (long) i - 4; j <= (long) i + 4; ++j) if (j >= 0 && j < (long) lv.size()) { sum += lv[(size_t) j]; ++cnt; }
-            on[i] = cnt > 0 && sum / cnt >= thr ? 1.0f : 0.0f;
+            for (long j = (long) i - 4; j <= (long) i + 4; ++j)
+                if (j >= 0 && j < (long) lv.size()) { sum += std::max (-60.0f, lv[(size_t) j]); ++cnt; }
+            on[i] = cnt > 0 && sum / cnt >= thr - 4.0f ? 1.0f : 0.0f;
+            onCount += (int) on[i];
         }
+        // a song with no clear loud sections gets backing vocals throughout
+        if (onCount < (int) (lv.size() / 5)) std::fill (on.begin(), on.end(), 1.0f);
         float g = 0.0f;
         const float slew = 1.0f / (float) (0.15 * fs);
         for (int i = 0; i < n; ++i)

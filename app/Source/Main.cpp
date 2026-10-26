@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include <BinaryData.h>
+#include "StudioTheme.h"
 
 class SpasiXApplication : public juce::JUCEApplication
 {
@@ -10,7 +11,10 @@ public:
 
     void initialise (const juce::String&) override      { window = std::make_unique<MainWindow> (getApplicationName()); }
     void shutdown() override                            { window = nullptr; }
-    void systemRequestedQuit() override                 { quit(); }
+    void systemRequestedQuit() override
+    {
+        Theme::confirm ("Quit SpasiX Studio?", "Your takes and mix are saved automatically.", "Quit", [this] { quit(); });
+    }
 
     class MainWindow : public juce::DocumentWindow
     {

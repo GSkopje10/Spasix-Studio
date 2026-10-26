@@ -18,7 +18,7 @@ public:
 private:
     void timerCallback() override;
     juce::Rectangle<float> tabBounds (int i) const;
-    juce::StringArray names { "Setup", "Record", "AI Producer", "Mix", "Master" };
+    juce::StringArray names { "Setup", "Record", "AI Producer", "AI Band", "Mix", "Master" };
     int current = 0, hover = -1;
     float indicator = 0;
 };
@@ -29,10 +29,12 @@ public:
     MainComponent();
     ~MainComponent() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
 
 private:
+    void updateNextStep();
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void showPage (int i);
@@ -51,15 +53,21 @@ private:
     SetupPage setup { engine };
     RecordPage record { engine };
     CoachPage coach { engine };
+    BandPage band { engine };
     MixPage mix { engine };
     MasterPage master { engine };
-    std::array<juce::Component*, 5> pages {};
+    std::array<juce::Component*, 6> pages {};
 
     juce::ApplicationProperties appProps;
     std::unique_ptr<GuideOverlay> guide;
     juce::TextButton guideButton { "Guided setup" };
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
-    juce::Label transportInfo, deviceInfo;
+    juce::Label transportInfo, deviceInfo, nextText;
+    juce::TextButton nextButton, fxButton { "FX ON" };
+    std::function<void()> nextAction;
+    Timeline overview { engine };
+    juce::Rectangle<int> nextBar;
+    int saveCounter = 0;
     LevelMeter meterL, meterR;
     juce::Rectangle<int> header, transport;
     float t = 0;

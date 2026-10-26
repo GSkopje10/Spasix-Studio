@@ -213,6 +213,13 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     for (auto* c : std::initializer_list<juce::Component*> { &loadBacking, &clearBacking, &backingLabel, &backingVolume })
         addAndMakeVisible (c);
 
+    addAndMakeVisible (timeline);
+    importButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
+    importButton.onClick = [this] { importAudio(); };
+    deleteButton.onClick = [this] { deleteTake(); };
+    addAndMakeVisible (importButton);
+    addAndMakeVisible (deleteButton);
+
     takeList.setModel (this);
     takeList.setRowHeight (54);
     takeList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
@@ -237,12 +244,69 @@ void RecordPage::pushTempo()
     engine.setSession (s);
 }
 
-void RecordPage::rebuildLanes()
+void RecordPage::rebuildLanes() { resized(); }
+
+static juce::String guessRole (const juce::File& f)
 {
-    lanes.clear();
-    for (int t = 0; t < (int) engine.getSession().tracks.size() && t < AudioEngine::maxTracks; ++t)
-        addAndMakeVisible (lanes.add (new TrackLane (engine, t)));
-    resized();
+    const auto n = f.getFileNameWithoutExtension().toLowerCase();
+    if (n.contains ("vox") || n.contains ("vocal") || n.contains ("voice") || n.contains ("lead")) return "Lead Vocal";
+    if (n.contains ("gtr") || n.contains ("guitar")) return "Guitar";
+    if (n.contains ("beat") || n.contains ("instrumental") || n.contains ("backing") || n.contains ("karaoke") || n.contains ("mix")) return "Backing / beat";
+    return "Instrument";
+}
+
+void RecordPage::importAudio()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Import your recordings (vocals, guitar, beats...)",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;*.mp4;*.mov;*.mkv;*.avi;*.webm");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [this] (const juce::FileChooser& fc)
+    {
+        auto files = fc.getResults();
+        if (files.isEmpty()) return;
+        while (files.size() > 8) files.removeLast();
+
+        const juce::StringArray roleNames { "Lead Vocal", "Guitar", "Instrument", "Backing / beat" };
+        auto* w = new juce::AlertWindow ("Import into a new take",
+                                         "What is on each file? SpasiX creates a track for each one and keeps it in sync.",
+                                         juce::MessageBoxIconType::QuestionIcon);
+        for (int i = 0; i < files.size(); ++i)
+        {
+            w->addComboBox ("f" + juce::String (i), roleNames, files[i].getFileName());
+            if (auto* cb = w->getComboBoxComponent ("f" + juce::String (i))) cb->setSelectedItemIndex (roleNames.indexOf (guessRole (files[i])));
+        }
+        w->addButton ("Import", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, files] (int result)
+        {
+            if (result != 1) return;
+            juce::StringArray roles;
+            for (int i = 0; i < files.size(); ++i)
+                if (auto* cb = w->getComboBoxComponent ("f" + juce::String (i))) roles.add (cb->getText());
+            stateLabel.setText ("IMPORTING...", juce::dontSendNotification);
+            const auto err = engine.importAudioAsTake (files, roles);
+            if (err.isNotEmpty())
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Import", err);
+        }), true);
+    });
+}
+
+void RecordPage::deleteTake()
+{
+    const int sel = engine.getSelectedTake();
+    if (sel < 0) return;
+    const auto t = engine.getTakes()[sel];
+    Theme::confirm ("Delete Take " + juce::String (t.number) + "?",
+                    "The recording, its AI stems and analysis will be removed from your computer. This can't be undone.",
+                    "Delete", [this, folder = t.folder]
+    {
+        engine.stop();
+        folder.deleteRecursively();
+        engine.scanTakesOnDisk();
+        if (engine.getTakes().size() > 0) engine.selectTake (engine.getTakes().size() - 1);
+    });
 }
 
 void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -253,7 +317,6 @@ void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
     clearBacking.setVisible (engine.hasBackingTrack());
     backingVolume.setVisible (engine.hasBackingTrack());
     backingVolume.setValue (engine.getBackingGainDb(), juce::dontSendNotification);
-    if (lanes.size() != (int) engine.getSession().tracks.size()) rebuildLanes();
     takeList.updateContent();
     takeList.selectRow (engine.getSelectedTake(), true, true);
     takeList.repaint();
@@ -322,7 +385,7 @@ void RecordPage::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 void RecordPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, controlPanel.toFloat(), "Session", Theme::violet);
-    Theme::drawPanel (g, lanePanel.toFloat(), "Tracks", Theme::gold);
+    Theme::drawPanel (g, lanePanel.toFloat(), "Arrange  -  click anywhere to jump there", Theme::gold);
     Theme::drawPanel (g, takePanel.toFloat(), "Takes", Theme::cyan);
 
     if (engine.getTakes().isEmpty())
@@ -378,8 +441,12 @@ void RecordPage::resized()
     {
         auto l = lanePanel.reduced (20, 14);
         l.removeFromTop (30);
-        const int h = lanes.isEmpty() ? 0 : juce::jmin (200, (l.getHeight() - 10 * (lanes.size() - 1)) / lanes.size());
-        for (auto* lane : lanes) { lane->setBounds (l.removeFromTop (h)); l.removeFromTop (10); }
+        timeline.setBounds (l);
     }
-    takeList.setBounds (takePanel.reduced (12, 14).withTrimmedTop (34));
+    auto tp = takePanel.reduced (12, 14).withTrimmedTop (34);
+    deleteButton.setBounds (tp.removeFromBottom (34));
+    tp.removeFromBottom (8);
+    importButton.setBounds (tp.removeFromBottom (34));
+    tp.removeFromBottom (8);
+    takeList.setBounds (tp);
 }

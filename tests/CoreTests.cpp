@@ -414,6 +414,12 @@ int main()
         auto v = singNotes ({ 60, 62, 64, 65, 67, 65, 64, 62 }, 0.6, 0.2, 0.3f);
         SongAnalysis s; s.bpm = 100; s.keyRoot = 0; s.keyMinor = false; s.durationSec = v.size() / fs;
         for (int b = 0; b < 3; ++b) { Chord c; c.root = b == 1 ? 7 : 0; s.chords.push_back (c); s.barEnergy.push_back (b == 2 ? 1.0f : 0.2f); }
+        {
+            BackingVocalOptions loud; loud.harmonyAbove = false;   // default: only the louder parts
+            const auto st = makeBackingVocals (v.data(), (int) v.size(), fs, s, loud);
+            double e = 0; for (float x : st[0].audio) e += (double) x * x;
+            CHECK (e > 1.0);   // a steady performance still gets backing vocals
+        }
         BackingVocalOptions bo; bo.loudPartsOnly = false; bo.harmonyBelow = true;
         const auto bv = makeBackingVocals (v.data(), (int) v.size(), fs, s, bo);
         CHECK (bv.size() == 4);

@@ -2,6 +2,9 @@
 
 #include "AudioEngine.h"
 #include "StudioTheme.h"
+#include "Timeline.h"
+
+#include "spasix/Music.h"
 
 // ======================================================================= Setup
 
@@ -139,7 +142,10 @@ private:
     RecordButton recButton;
     juce::TextButton playButton { "Play" }, stopButton { "Stop" };
     juce::Label timeLabel, stateLabel;
-    juce::OwnedArray<TrackLane> lanes;
+    Timeline timeline { engine };
+    juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Delete take" };
+    void importAudio();
+    void deleteTake();
     juce::ListBox takeList;
     juce::TextButton loadBacking { "Load backing track..." }, clearBacking { "Remove" };
     juce::Label backingLabel;
@@ -172,6 +178,7 @@ class CoachPage : public juce::Component, private juce::ChangeListener, private 
 {
 public:
     explicit CoachPage (AudioEngine&);
+    void analyseNow() { analyse(); }
     ~CoachPage() override;
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -191,6 +198,45 @@ private:
     bool busy = false;
     float scan = 0, anim = 1;
     int shownTake = -2;
+};
+
+// ======================================================================= AI Band
+
+class BandPage : public juce::Component, private juce::ChangeListener, private juce::Timer
+{
+public:
+    explicit BandPage (AudioEngine&);
+    ~BandPage() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void timerCallback() override;
+    void analyse (std::function<void()> then = {});
+    void createVocals();
+    void createBand();
+    void setBusy (const juce::String& what);
+    std::vector<std::vector<float>> readTracks (const Take& t, double& fs, int& n) const;
+
+    AudioEngine& engine;
+    spasix::SongAnalysis song;
+    int analysedTake = -1;
+    bool busy = false;
+    float spin = 0;
+    juce::String busyText;
+    unsigned variation = 1;
+
+    juce::TextButton analyseButton { "Analyse song" }, halfButton { "Tempo / 2" }, doubleButton { "Tempo x 2" };
+    juce::TextButton vocalsButton { "Create backing vocals" }, bandButton { "Create my band" }, variationButton { "New variation" };
+    juce::TextButton skipButton { "Skip - keep it just me" }, playButton { "Play" }, stopButton { "Stop" };
+    juce::ToggleButton doubles { "Doubles (left + right)" }, harmonyUp { "Harmony a 3rd above" }, harmonyDown { "Harmony below" },
+                       octave { "Octave below" }, choruses { "Only in the louder parts (choruses)" };
+    juce::ToggleButton drums { "Drums" }, bass { "Bass" }, keys { "Keys" }, pad { "Pad / strings" };
+    juce::ComboBox style;
+    juce::Slider energy;
+    juce::Label energyLabel { {}, "Energy" }, status;
+    juce::Rectangle<int> songPanel, vocalPanel, bandPanel;
 };
 
 // ======================================================================= Mix

@@ -6,7 +6,7 @@ TabStrip::TabStrip() { startTimerHz (60); }
 
 juce::Rectangle<float> TabStrip::tabBounds (int i) const
 {
-    const float w = juce::jmin (190.0f, (float) getWidth() / (float) names.size());
+    const float w = juce::jmin (175.0f, (float) getWidth() / (float) names.size());
     return { (float) i * w, 0.0f, w, (float) getHeight() };
 }
 
@@ -64,7 +64,7 @@ MainComponent::MainComponent()
     : meterL ([this] { return engine.getMasterPeakL(); }, false),
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
-    pages = { &setup, &record, &coach, &mix, &master };
+    pages = { &setup, &record, &coach, &band, &mix, &master };
     for (auto* p : pages) addChildComponent (p);
     addAndMakeVisible (tabs);
     tabs.onChange = [this] (int i) { showPage (i); };
@@ -87,6 +87,23 @@ MainComponent::MainComponent()
     for (auto* c : std::initializer_list<juce::Component*> { &recButton, &playButton, &stopButton, &transportInfo, &deviceInfo, &meterL, &meterR })
         addAndMakeVisible (c);
 
+    // always-there A/B: hear the take with or without every effect
+    fxButton.setClickingTogglesState (true);
+    fxButton.setToggleState (true, juce::dontSendNotification);
+    fxButton.setColour (juce::TextButton::buttonOnColourId, Theme::goldDeep);
+    fxButton.setTooltip ("Switch every effect on/off to hear the difference (key B)");
+    fxButton.onClick = [this]
+    {
+        engine.setFxBypass (! fxButton.getToggleState());
+        fxButton.setButtonText (fxButton.getToggleState() ? "FX ON" : "DRY");
+    };
+    overview.setCompact (true);
+    nextText.setFont (Theme::font (15.0f, true));
+    nextButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.1f));
+    nextButton.onClick = [this] { if (nextAction) nextAction(); };
+    for (auto* c : std::initializer_list<juce::Component*> { &fxButton, &overview, &nextText, &nextButton })
+        addAndMakeVisible (c);
+
     // remember the audio devices, headphone delay and guide preference between sessions
     juce::PropertiesFile::Options opts;
     opts.applicationName = "SpasiX Studio";
@@ -98,6 +115,7 @@ MainComponent::MainComponent()
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
     engine.setMonitoring (false);   // never start by playing the mic back
+    engine.loadMix();               // the song's chains, tracks and master settings
 
     guide = std::make_unique<GuideOverlay> (engine,
         [this] { return props().getBoolValue ("showGuide", true); },
@@ -131,6 +149,7 @@ void MainComponent::saveSettings()
 MainComponent::~MainComponent()
 {
     saveSettings();
+    engine.saveMix();
     engine.removeChangeListener (this);
     engine.getDeviceManager().removeChangeListener (this);
 }
@@ -157,6 +176,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         return true;
     }
     if (k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') { recButton.triggerClick(); return true; }
+    if (k.getTextCharacter() == 'b' || k.getTextCharacter() == 'B') { fxButton.triggerClick(); return true; }
     return false;
 }
 
@@ -183,6 +203,107 @@ void MainComponent::timerCallback()
 
     // only the background strip in the header animates every frame - keeps CPU low
     repaint (header);
+    if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn) repaint();
+
+    if (++saveCounter >= 60)   // every 2 s
+    {
+        saveCounter = 0;
+        if (engine.consumeMixDirty()) engine.saveMix();
+    }
+    if ((saveCounter % 8) == 0) updateNextStep();
+}
+
+void MainComponent::updateNextStep()
+{
+    const auto st = engine.getState();
+    const int sel = engine.getSelectedTake();
+    const auto& takes = engine.getTakes();
+    juce::String text, button;
+    nextAction = nullptr;
+
+    if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn)
+        text = "Recording... sing / play now. Press Space or Stop when you're done.";
+    else if (engine.getDeviceManager().getCurrentAudioDevice() == nullptr || engine.getInputDeviceName().isEmpty())
+    {
+        text = "Step 1 - Set up your gear: choose your mic / Scarlett and your headphones.";
+        button = "Open guided setup";
+        nextAction = [this] { guide->open(); };
+    }
+    else if (takes.isEmpty())
+    {
+        text = "Step 2 - Record your first take: press the big REC button (or R). Or import recordings you already have.";
+        button = "Go to Record";
+        nextAction = [this] { tabs.setCurrent (1); };
+    }
+    else if (sel >= 0)
+    {
+        const auto& tk = takes.getReference (sel);
+        bool analysed = false;
+        for (auto& r : tk.reports) analysed |= r.has_value();
+        if (! analysed)
+        {
+            text = "Step 3 - Let the AI producer listen to Take " + juce::String (tk.number) + ".";
+            button = "Analyse now";
+            nextAction = [this] { tabs.setCurrent (2); coach.analyseNow(); };
+        }
+        else if (! tk.chainApplied)
+        {
+            text = "Step 4 - Make it sound finished: apply the AI chain or the best vocal preset for your voice.";
+            button = "Open AI Producer";
+            nextAction = [this] { tabs.setCurrent (2); };
+        }
+        else if (! tk.bandDone)
+        {
+            text = "Step 5 (optional) - Add AI backing vocals and a band that follows your chords.";
+            button = "Open AI Band";
+            nextAction = [this] { tabs.setCurrent (3); };
+        }
+        else if (! tk.exported)
+        {
+            text = "Step 6 - Master & export: loud, clean and ready for Spotify, YouTube or Instagram.";
+            button = "Go to Master";
+            nextAction = [this] { tabs.setCurrent (5); };
+        }
+        else
+        {
+            text = "Done! Take " + juce::String (tk.number) + " is mastered. Tweak the Mix and export again, or record another take.";
+            button = "Open exports";
+            nextAction = [this] { auto f = engine.getSongFolder().getChildFile ("Exports"); f.createDirectory(); f.startAsProcess(); };
+        }
+    }
+    else
+    {
+        text = "Pick a take in the Record tab (or record a new one).";
+        button = "Go to Record";
+        nextAction = [this] { tabs.setCurrent (1); };
+    }
+
+    nextText.setText (text, juce::dontSendNotification);
+    nextText.setColour (juce::Label::textColourId, st == AudioEngine::State::Recording ? Theme::red : Theme::text);
+    nextButton.setButtonText (button);
+    nextButton.setVisible (button.isNotEmpty());
+}
+
+void MainComponent::paintOverChildren (juce::Graphics& g)
+{
+    const auto st = engine.getState();
+    if (st != AudioEngine::State::Recording && st != AudioEngine::State::CountIn) return;
+
+    // unmistakable recording state: pulsing red frame + banner
+    const float a = 0.55f + 0.45f * std::sin (t * 5.0f);
+    auto b = getLocalBounds().toFloat();
+    g.setColour (Theme::red.withAlpha (0.5f * a));
+    g.drawRect (b, 4.0f);
+    auto banner = nextBar.toFloat();
+    g.setColour (Theme::red.withAlpha (0.85f));
+    g.fillRoundedRectangle (banner, 8.0f);
+    g.setColour (juce::Colours::white);
+    g.setFont (Theme::display (17.0f));
+    const double pos = engine.getPositionSec();
+    const juce::String clock = juce::String ((int) pos / 60) + ":" + juce::String (std::fmod (pos, 60.0), 1).paddedLeft ('0', 4);
+    g.drawText (st == AudioEngine::State::CountIn ? "COUNT-IN  " + juce::String ((int) std::ceil (engine.getCountInRemainingBeats())) + "..."
+                                                  : juce::String::charToString (0x25CF) + "  RECORDING   " + clock + "      press Space or Stop to finish",
+                banner, juce::Justification::centred);
 }
 
 void MainComponent::paint (juce::Graphics& g)
@@ -224,6 +345,12 @@ void MainComponent::paint (juce::Graphics& g)
         g.fillEllipse (dot);
     }
 
+    // next-step bar
+    g.setColour (Theme::panelHi.withAlpha (0.85f));
+    g.fillRoundedRectangle (nextBar.toFloat(), 8.0f);
+    g.setColour (Theme::violet);
+    g.fillRoundedRectangle (nextBar.toFloat().removeFromLeft (4.0f), 2.0f);
+
     // transport bar
     auto tr = transport.toFloat();
     g.setColour (Theme::bg1.withAlpha (0.95f));
@@ -238,7 +365,14 @@ void MainComponent::resized()
     header = r.removeFromTop (64);
     transport = r.removeFromBottom (56);
     auto tabArea = r.removeFromTop (54);
-    tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (950, tabArea.getWidth()), tabArea.getHeight()));
+    tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (1050, tabArea.getWidth()), tabArea.getHeight()));
+    nextBar = r.removeFromTop (44).reduced (16, 4);
+    {
+        auto nb = nextBar;
+        nextButton.setBounds (nb.removeFromRight (190));
+        nb.removeFromRight (12);
+        nextText.setBounds (nb.withTrimmedLeft (12));
+    }
     for (auto* p : pages) p->setBounds (r);
     if (guide != nullptr) guide->setBounds (getLocalBounds());
 
@@ -252,9 +386,13 @@ void MainComponent::resized()
     playButton.setBounds (t2.removeFromLeft (80));
     t2.removeFromLeft (8);
     stopButton.setBounds (t2.removeFromLeft (80));
-    t2.removeFromLeft (20);
-    auto meters = t2.removeFromRight (260);
+    t2.removeFromLeft (8);
+    fxButton.setBounds (t2.removeFromLeft (80));
+    t2.removeFromLeft (16);
+    auto meters = t2.removeFromRight (200);
     meterL.setBounds (meters.removeFromTop (meters.getHeight() / 2).reduced (0, 3));
     meterR.setBounds (meters.reduced (0, 3));
-    transportInfo.setBounds (t2);
+    t2.removeFromRight (12);
+    transportInfo.setBounds (t2.removeFromLeft (340));
+    overview.setBounds (t2);
 }
