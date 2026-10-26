@@ -121,6 +121,37 @@ public:
         g.setColour (hover ? Theme::gold : sel ? Theme::violet : Theme::line);
         g.drawRoundedRectangle (r, 10.0f, hover ? 2.5f : 1.2f);
 
+        if (compact())
+        {
+            // one slim row: name | the preset in use | on/off | volume | reverb | mute
+            chipRects.clear();
+            g.setColour (sel ? Theme::text : Theme::text.withAlpha (0.85f));
+            g.setFont (Theme::font (15.0f, true));
+            g.drawText (page.nameOf (ref), nameArea, juce::Justification::centredLeft, true);
+            if (page.editable (ref))
+            {
+                const auto preset = page.rackNameOf (ref);
+                const bool has = ! page.rackOf (ref).empty();
+                const bool on = has && page.fxOnOf (ref);
+                const auto text = ! has ? juce::String ("NO PRESET - dry")
+                                        : (on ? juce::String ("PRESET:  ") : juce::String ("OFF:  ")) + (preset.isNotEmpty() ? preset : juce::String ("Custom effects"));
+                auto pill = pillArea.reduced (0, 3);
+                g.setColour ((on ? Theme::gold : Theme::textDim).withAlpha (on ? 0.22f : 0.1f));
+                g.fillRoundedRectangle (pill, 8.0f);
+                g.setColour (on ? Theme::gold : Theme::textDim);
+                g.drawRoundedRectangle (pill, 8.0f, on ? 1.6f : 1.0f);
+                g.setFont (Theme::font (13.5f, true));
+                g.drawText (hover ? juce::String ("Drop here") : text, pill.reduced (10, 0), juce::Justification::centredLeft, true);
+            }
+            else
+            {
+                g.setColour (Theme::textDim);
+                g.setFont (Theme::font (12.0f));
+                g.drawText ("AI part - volume only", pillArea, juce::Justification::centredLeft, true);
+            }
+            return;
+        }
+
         auto inner = r.reduced (14, 8);
         auto top = inner.removeFromTop (26);
         top.removeFromRight (fxOn.isVisible() ? 140.0f : 0.0f);
@@ -194,8 +225,34 @@ public:
         }
     }
 
+    bool compact() const { return getHeight() < 90; }
+
     void resized() override
     {
+        if (compact())
+        {
+            auto r = getLocalBounds().reduced (12, 6);
+            const bool fx = page.editable (ref);
+            nameArea = r.removeFromLeft (juce::jmin (130, r.getWidth() / 7)).toFloat();
+            r.removeFromLeft (6);
+            mute.setBounds (r.removeFromRight (34).withSizeKeepingCentre (34, 26));
+            r.removeFromRight (8);
+            reverb.setVisible (fx); revLabel.setVisible (fx);
+            if (fx)
+            {
+                auto rv = r.removeFromRight (r.getWidth() * 22 / 100);
+                revLabel.setBounds (rv.removeFromLeft (56));
+                reverb.setBounds (rv.withSizeKeepingCentre (rv.getWidth(), 26));
+                r.removeFromRight (8);
+            }
+            auto vol = r.removeFromRight (r.getWidth() * 30 / 100);
+            volLabel.setBounds (vol.removeFromLeft (56));
+            volume.setBounds (vol.withSizeKeepingCentre (vol.getWidth(), 26));
+            r.removeFromRight (8);
+            if (fxOn.isVisible()) { fxOn.setBounds (r.removeFromRight (112).withSizeKeepingCentre (112, 26)); r.removeFromRight (8); }
+            pillArea = r.toFloat();
+            return;
+        }
         auto r = getLocalBounds().reduced (14, 8);
         fxOn.setBounds (r.getRight() - 130, r.getY() + 1, 130, 26);
         auto bottom = r.removeFromBottom (26);
@@ -251,7 +308,7 @@ public:
         if (page.editable (ref) && ! reverb.isMouseButtonDown())
             reverb.setValue (juce::roundToInt (page.reverbAmountOf (ref) * 100.0f), juce::dontSendNotification);
         const bool has = page.editable (ref) && ! page.rackOf (ref).empty();
-        fxOn.setVisible (has);
+        if (fxOn.isVisible() != has) { fxOn.setVisible (has); resized(); }
         fxOn.setToggleState (has && page.fxOnOf (ref), juce::dontSendNotification);
         fxOn.setButtonText (fxOn.getToggleState() ? "PRESET ON" : "PRESET OFF");
         repaint();
@@ -265,6 +322,7 @@ private:
     juce::Label volLabel { {}, "VOLUME" }, revLabel { {}, "REVERB" };
     juce::TextButton mute { "M" }, fxOn { "PRESET ON" };
     std::vector<juce::Rectangle<float>> chipRects;
+    juce::Rectangle<float> nameArea, pillArea;   // compact layout
     bool hover = false;
 };
 
@@ -1386,7 +1444,7 @@ void SoundPage::resized()
     browserPanel = r.removeFromRight (juce::jlimit (260, 340, r.getWidth() / 4)).withTrimmedLeft (8);
     // lanes big enough to see each track's waveform: ~70 px per lane
     const int lanes = juce::jmax (1, (int) trackList().size());
-    timeline.setBounds (r.removeFromTop (juce::jlimit (120, juce::jmax (120, r.getHeight() * 32 / 100), 34 + lanes * 72)));
+    timeline.setBounds (r.removeFromTop (juce::jlimit (110, juce::jmax (110, r.getHeight() * 26 / 100), 34 + lanes * 58)));
     r.removeFromTop (8);
     rackPanel = r.removeFromBottom (juce::jmax (220, r.getHeight() * 44 / 100)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
@@ -1414,8 +1472,9 @@ void SoundPage::resized()
     {
         auto p = tracksPanel.reduced (12, 10).withTrimmedTop (30);
         trackView.setBounds (p);
-        // every track visible at once (no scrolling for vocal + guitar): cards shrink to fit, down to a compact 96 px
-        const int cardH = juce::jlimit (96, 104, cards.isEmpty() ? 100 : (p.getHeight() - 6 * (cards.size() - 1)) / cards.size());
+        // every track visible at once - no scrolling: full cards when there's room, slim one-line rows when not
+        const int fit = cards.isEmpty() ? 100 : (p.getHeight() - 6 * (cards.size() - 1)) / cards.size();
+        const int cardH = fit >= 96 ? juce::jmin (104, fit) : juce::jlimit (40, 64, fit);
         trackHolder.setSize (p.getWidth() - (cards.size() * (cardH + 6) > p.getHeight() ? trackView.getScrollBarThickness() : 0),
                              juce::jmax (p.getHeight(), cards.size() * (cardH + 6)));
         for (int i = 0; i < cards.size(); ++i) cards[i]->setBounds (0, i * (cardH + 6), trackHolder.getWidth(), cardH);
