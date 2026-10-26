@@ -115,6 +115,31 @@ int main()
         CHECK (clarity > box + 5.0f);
     });
 
+    test ("every preset renders clean, natural family has depth without shimmer", []
+    {
+        auto v = singNotes ({ 57, 60, 64, 62, 60 }, 0.5, 0.15, 0.25f);
+        int natural = 0;
+        for (const auto& p : presetLibrary())
+        {
+            ChannelStrip st; st.prepare (fs, 512); st.setSettings (p.settings);
+            std::vector<float> l (v.size(), 0.0f), r (v.size(), 0.0f);
+            for (size_t i = 0; i < v.size(); i += 512)
+                st.process (v.data() + i, l.data() + i, r.data() + i, (int) std::min<size_t> (512, v.size() - i));
+            bool fin = true; float pk = 0;
+            for (size_t i = 0; i < l.size(); ++i) { fin &= std::isfinite (l[i]) && std::isfinite (r[i]); pk = std::max (pk, std::abs (l[i])); }
+            CHECK (fin);
+            CHECK (pk > 0.01f && pk < 4.0f);
+            for (const char* n : { "Natural Depth", "Velvet Hall", "Soul Warmth", "Silk & Air", "Studio Lead Deep", "Signature Soul Deep", "Signature Unplugged Deep", "Warm Room Natural" })
+                if (p.name == n)
+                {
+                    ++natural;
+                    CHECK (p.settings.doubler == 0.0f && p.settings.exciter <= 0.05f);
+                    CHECK (p.settings.reverbSend >= 0.28f && p.settings.reverb.preDelayMs >= 45.0f);
+                }
+        }
+        CHECK (natural == 8);
+    });
+
     test ("compressor static curve", []
     {
         CompressorParams p { -20.0f, 4.0f, 0.0f, 1.0f, 100.0f, 0.0f };

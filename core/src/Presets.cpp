@@ -108,6 +108,24 @@ namespace
                                     .insert (colourModule (ModuleType::Saturation, 0.25f, 0.5f, 0.0f, "Tape colour"))
                                     .extras (0.1f, 0.0f)
                                     .delay (0.08f, 375, 0.25f).reverb (0.22f, 0.65f, 0.5f, 40)));
+        // ---- natural vocal family: tone forward, no doubling / shimmer, deep but darker reverbs that sit behind the voice
+        //      (long pre-delay keeps the words in front of the space)
+        v.push_back (make ("Natural Depth", "Your honest tone with more chest and a deep, dark plate that sits behind you.", S::Vocal,
+                           Builder().hpf (70).freqs (150, 320, 3000, 12000).eq (1.5f, -2.0f, 1.0f, 1.5f).deEss (6800, -31, 5)
+                                    .comp (-20, 2.5f, 15, 150, 3).warmth (0.15f).reverb (0.30f, 0.80f, 0.62f, 60)));
+        v.push_back (make ("Velvet Hall", "Warm and soft-edged, in a wide concert hall - for ballads.", S::Vocal,
+                           Builder().hpf (75).freqs (140, 300, 2800, 11000).eq (1.0f, -1.5f, 0.5f, 1.0f).deEss (6500, -31, 6)
+                                    .comp (-21, 2.5f, 18, 170, 3).warmth (0.25f).delay (0.05f, 430, 0.25f).reverb (0.36f, 0.90f, 0.66f, 70)));
+        v.push_back (make ("Soul Warmth", "Rich mids and tape warmth: the voice leans forward, the plate glows behind it.", S::Vocal,
+                           Builder().hpf (70).freqs (160, 350, 2600, 11000).eq (1.5f, -1.5f, 2.0f, 1.0f).deEss (6500, -30, 6)
+                                    .comp (-21, 3.0f, 12, 140, 4).peakCatcher().warmth (0.35f).delay (0.06f, 375, 0.2f).reverb (0.28f, 0.72f, 0.58f, 45)));
+        v.push_back (make ("Silk & Air", "Clear, open top without harshness, a smooth hall and gentle esses.", S::Vocal,
+                           Builder().hpf (85).freqs (140, 320, 3500, 12500).eq (0.5f, -2.0f, 1.5f, 3.5f).deEss (7000, -33, 8)
+                                    .comp (-20, 3.0f, 10, 120, 3).warmth (0.10f).reverb (0.30f, 0.82f, 0.55f, 55)));
+        v.push_back (make ("Studio Lead Deep", "Polished and steady like a finished record, with depth instead of brightness.", S::Vocal,
+                           Builder().hpf (80).freqs (150, 330, 3200, 11500).eq (1.0f, -2.5f, 2.0f, 2.0f).deEss (6600, -30, 7)
+                                    .comp (-22, 3.5f, 8, 110, 4).peakCatcher().warmth (0.20f).delay (0.07f, 375, 0.25f).reverb (0.30f, 0.78f, 0.60f, 55)));
+
         v.push_back (make ("Lo-fi Bedroom", "Vintage, band-limited character with heavy warmth.", S::Vocal,
                            Builder().hpf (200).freqs (150, 450, 2000, 7000).eq (0, -1.0f, 3.0f, -6.0f).comp (-22, 4.0f, 10, 140, 5)
                                     .warmth (0.7f).reverb (0.15f, 0.5f, 0.7f, 20)));
@@ -168,8 +186,44 @@ namespace
                                     .insert (colourModule (ModuleType::Saturation, 0.2f, 0.5f, 0.0f, "Tape colour"))
                                     .extras (0.12f, 0.12f)
                                     .delay (0.06f, 375, 0.22f).reverb (0.2f, 0.62f, 0.5f, 35)));
+        v.push_back (make ("Warm Room Natural", "One mic, voice and guitar: natural and warm in a deep, soft room.", S::OneMicCombined,
+                           Builder().hpf (70).freqs (150, 310, 3000, 11000).eq (1.5f, -2.5f, 1.5f, 1.5f).deEss (7000, -31, 5)
+                                    .comp (-21, 2.5f, 18, 160, 3).warmth (0.2f).reverb (0.30f, 0.78f, 0.6f, 50)));
+
         v.push_back (make ("Campfire Raw", "Natural and untreated - barely touched.", S::OneMicCombined,
                            Builder().hpf (70).eq (0, -1.0f, 1.0f, 1.0f).comp (-18, 2.0f, 25, 200, 2).reverb (0.08f, 0.4f, 0.5f, 10)));
+
+        // ---- "Deep" signature variants (from listening notes): no doubler / exciter shimmer, more chest, a bigger darker reverb
+        auto deepVariant = [&v] (const char* from, const char* name, const char* desc)
+        {
+            for (const auto& p : v)
+                if (p.name == from)
+                {
+                    Preset d = p;
+                    d.name = name;
+                    d.description = desc;
+                    d.settings.chainName = name;
+                    d.settings.doubler = 0.0f;
+                    d.settings.exciter = 0.04f;
+                    d.settings.delaySend = 0.0f;
+                    d.settings.reverbSend = 0.32f;
+                    d.settings.reverb.roomSize = 0.80f;
+                    d.settings.reverb.damping = 0.62f;
+                    d.settings.reverb.preDelayMs = 55.0f;
+                    for (auto& m : d.settings.inserts)
+                        if (m.type == ModuleType::EQ)
+                            for (auto& b : m.bands)
+                            {
+                                if (b.kind == EqBand::LowShelf) b.gainDb += 1.0f;              // more chest
+                                if (b.kind == EqBand::Peak && b.freq < 400.0f) b.gainDb += 1.0f; // keep a little more body
+                                if (b.kind == EqBand::HighShelf) b.gainDb -= 0.5f;             // natural, not hyped
+                            }
+                    return d;
+                }
+            return Preset {};
+        };
+        v.push_back (deepVariant ("Signature Unplugged Soul", "Signature Unplugged Deep", "Your signature one-mic sound, more natural: no shimmer, more chest, a deeper darker reverb."));
+        v.push_back (deepVariant ("Signature Soul Vocal", "Signature Soul Deep", "Your signature vocal, more natural: no shimmer, more chest, a deeper darker reverb."));
 
         // ---------------- Phone / laptop sketch ----------------
         v.push_back (make ("Sketch Cleanup", "Removes rumble, room noise and boxiness from built-in mics.", S::PhoneOrLaptopMic,
