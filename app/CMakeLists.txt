@@ -33,7 +33,8 @@ target_sources (SpasiXStudio PRIVATE
     Source/CoachPage.cpp
     Source/MixPage.cpp
     Source/MasterPage.cpp
-    Source/GuideOverlay.cpp)
+    Source/GuideOverlay.cpp
+    Source/OutputBridge.cpp)
 
 target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_WEB_BROWSER=0

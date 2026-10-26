@@ -40,6 +40,7 @@ AudioEngine::AudioEngine()
 AudioEngine::~AudioEngine()
 {
     stop();
+    bridge.close();
     deviceManager.removeAudioCallback (this);
     writerThread.stopThread (2000);
 }
@@ -76,6 +77,10 @@ juce::String AudioEngine::autoSetup()
     if (bestDevice.isEmpty())
         return "No audio input device found. Plug in your interface and press Auto Setup again.";
 
+    // keep listening on Bluetooth headphones if that's what the user chose
+    const auto previousOut = getOutputDeviceName();
+    const bool keepHeadphones = isBluetoothName (previousOut) && ! previousOut.containsIgnoreCase ("hands-free");
+
     deviceManager.setCurrentAudioDeviceType (bestType, true);
     auto setup = deviceManager.getAudioDeviceSetup();
     setup.inputDeviceName = bestDevice;
@@ -90,19 +95,40 @@ juce::String AudioEngine::autoSetup()
                 if (o.containsIgnoreCase ("Focusrite") || o.containsIgnoreCase ("Scarlett")) { setup.outputDeviceName = o; break; }
         if (! outs.contains (setup.outputDeviceName) && outs.size() > 0) setup.outputDeviceName = outs[0];
     }
-    setup.sampleRate = 48000.0;
-    setup.bufferSize = bestType.containsIgnoreCase ("ASIO") ? 128 : 256;
     setup.useDefaultInputChannels = false;
     setup.useDefaultOutputChannels = true;
     setup.inputChannels.clear();
-    setup.inputChannels.setRange (0, 4, true);   // first inputs, enough for a 4i4
+    setup.inputChannels.setRange (0, 8, true);   // every input of the device
 
-    const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+    // Windows Audio (shared) only runs at the rate set in Windows' sound settings, so try our
+    // preferred rate first and fall back to the device's own defaults
+    bridge.close();
+    setup.sampleRate = 48000.0;
+    setup.bufferSize = bestType.containsIgnoreCase ("ASIO") ? 128 : 0;
+    auto err = deviceManager.setAudioDeviceSetup (setup, true);
+    if (err.isNotEmpty())
+    {
+        setup.sampleRate = 0; setup.bufferSize = 0;
+        err = deviceManager.setAudioDeviceSetup (setup, true);
+    }
+    if (err.isNotEmpty() && setup.outputDeviceName != setup.inputDeviceName)
+    {
+        // input and output disagree (e.g. different sample rates): record here, play through the bridge
+        const auto out = setup.outputDeviceName;
+        setup.outputDeviceName = {};
+        err = deviceManager.setAudioDeviceSetup (setup, true);
+        if (err.isEmpty() && out.isNotEmpty())
+            if (auto* type = deviceManager.getCurrentDeviceTypeObject())
+                bridge.open (*type, out, sampleRate);
+    }
     if (err.isNotEmpty()) return "Could not open " + bestDevice + ": " + err;
 
-    juce::String msg = "Connected: " + bestDevice + " (" + bestType + ")";
-    if (! bestType.containsIgnoreCase ("ASIO") && (bestDevice.containsIgnoreCase ("Focusrite") || bestDevice.containsIgnoreCase ("Scarlett")))
-        msg << ". Tip: an ASIO build gives you even lower latency with the Focusrite driver.";
+    juce::String msg = "Connected: " + bestDevice;
+    if (keepHeadphones && ! bestType.containsIgnoreCase ("ASIO"))
+    {
+        const auto e2 = setOutputDevice (previousOut);
+        msg << (e2.isEmpty() ? "  |  listening on " + previousOut : "  |  " + e2);
+    }
     return msg;
 }
 
@@ -112,10 +138,37 @@ void AudioEngine::restoreDeviceState (const juce::XmlElement* savedState)
         deviceManager.initialise (2, 2, savedState, true);
 }
 
+juce::StringArray AudioEngine::getAllInputDevices()
+{
+    juce::StringArray all;
+    for (auto* type : deviceManager.getAvailableDeviceTypes())
+    {
+        type->scanForDevices();
+        for (auto& n : type->getDeviceNames (true)) all.add (n + "   [" + type->getTypeName() + "]");
+    }
+    return all;
+}
+
+static bool isFocusriteName (const juce::String& n)
+{
+    return n.containsIgnoreCase ("Focusrite") || n.containsIgnoreCase ("Scarlett");
+}
+
+bool AudioEngine::isFocusriteConnected()
+{
+    for (auto& n : getAllInputDevices()) if (isFocusriteName (n)) return true;
+    return false;
+}
+
+bool AudioEngine::isUsingFocusrite() const
+{
+    return isFocusriteName (deviceManager.getAudioDeviceSetup().inputDeviceName);
+}
+
 bool AudioEngine::isFeedbackRisk() const
 {
     const auto setup = deviceManager.getAudioDeviceSetup();
-    const auto in = setup.inputDeviceName.toLowerCase(), out = setup.outputDeviceName.toLowerCase();
+    const auto in = setup.inputDeviceName.toLowerCase(), out = getOutputDeviceName().toLowerCase();
     const bool builtInMic = in.contains ("microphone array") || in.contains ("realtek") || in.contains ("conexant")
                          || in.contains ("internal") || in.contains ("built-in") || in.contains ("webcam") || in.contains ("camera");
     const bool speakers = out.contains ("speaker") && ! out.contains ("headphone");
@@ -141,7 +194,25 @@ juce::String AudioEngine::setInputDevice (const juce::String& name)
     setup.inputChannels.clear();
     setup.inputChannels.setRange (0, 8, true);   // every input of the device; tracks pick from them
     monitorOn = false;                           // new mic: stay silent until the user asks to hear it
-    return deviceManager.setAudioDeviceSetup (setup, true);
+    if (bridge.isOpen()) setup.outputDeviceName = {};
+    setup.sampleRate = 0;                        // shared-mode devices choose their own rate
+    auto err = deviceManager.setAudioDeviceSetup (setup, true);
+    if (err.isNotEmpty() && setup.outputDeviceName.isNotEmpty())
+    {
+        // the output can't run at the new input's rate: bridge it
+        const auto out = setup.outputDeviceName;
+        setup.outputDeviceName = {};
+        err = deviceManager.setAudioDeviceSetup (setup, true);
+        if (err.isEmpty())
+            if (auto* type = deviceManager.getCurrentDeviceTypeObject())
+                err = bridge.open (*type, out, sampleRate);
+    }
+    else if (err.isEmpty() && bridge.isOpen())
+    {
+        const auto out = bridge.getDeviceName();
+        if (auto* type = deviceManager.getCurrentDeviceTypeObject()) err = bridge.open (*type, out, sampleRate);
+    }
+    return err;
 }
 
 bool AudioEngine::isHeadsetMicName (const juce::String& n)
@@ -186,7 +257,7 @@ juce::StringArray AudioEngine::getOutputDeviceNames()
 
 juce::String AudioEngine::getOutputDeviceName() const
 {
-    return deviceManager.getAudioDeviceSetup().outputDeviceName;
+    return bridge.isOpen() ? bridge.getDeviceName() : deviceManager.getAudioDeviceSetup().outputDeviceName;
 }
 
 juce::String AudioEngine::setOutputDevice (const juce::String& name)
@@ -210,11 +281,25 @@ juce::String AudioEngine::setOutputDevice (const juce::String& name)
             }
     }
 
+    // 1) the simple case: one device pair at one sample rate
+    bridge.close();
     setup.outputDeviceName = name;
     setup.useDefaultOutputChannels = true;
-    if (isBluetoothName (name)) setup.bufferSize = juce::jmax (setup.bufferSize, 480);   // Bluetooth needs a little more headroom
-    const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+    setup.sampleRate = 0;
+    auto err = deviceManager.setAudioDeviceSetup (setup, true);
+
+    // 2) different clocks / sample rates (Scarlett at 48 kHz + Bluetooth at 44.1 kHz): keep recording
+    //    from the input device and play through a resampling bridge on the output device
+    if (err.isNotEmpty())
+    {
+        setup.outputDeviceName = {};
+        err = deviceManager.setAudioDeviceSetup (setup, true);
+        if (err.isEmpty())
+            if (auto* type = deviceManager.getCurrentDeviceTypeObject())
+                err = bridge.open (*type, name, sampleRate);
+    }
     if (err.isEmpty() && isBluetoothName (name)) monitorOn = false;   // live mic through Bluetooth arrives ~200 ms late
+    sendChangeMessage();
     return err;
 }
 
@@ -333,8 +418,10 @@ juce::String AudioEngine::getDeviceSummary() const
     {
         const double latencyMs = (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples() + d->getCurrentBufferSizeSamples())
                                  * 1000.0 / juce::jmax (1.0, d->getCurrentSampleRate());
-        return d->getName() + "  |  " + juce::String (d->getCurrentSampleRate() / 1000.0, 1) + " kHz  |  "
-             + juce::String (d->getCurrentBufferSizeSamples()) + " samples  |  ~" + juce::String (latencyMs, 1) + " ms";
+        juce::String s = d->getName() + "  |  " + juce::String (d->getCurrentSampleRate() / 1000.0, 1) + " kHz  |  "
+                       + juce::String (d->getCurrentBufferSizeSamples()) + " samples  |  ~" + juce::String (latencyMs, 1) + " ms";
+        if (bridge.isOpen()) s << "  ->  " << bridge.getDeviceName() << " (" << juce::String (bridge.getDeviceRate() / 1000.0, 1) << " kHz)";
+        return s;
     }
     return "No audio device";
 }
@@ -358,6 +445,15 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
         if (active[i]) activeInputs.push_back (i);
 
     prepareProcessors();
+
+    if (bridge.isOpen() && std::abs (bridge.getDeviceRate() - sampleRate) > 0.5)
+    {
+        const auto out = bridge.getDeviceName();
+        juce::MessageManager::callAsync ([this, out]
+        {
+            if (auto* type = deviceManager.getCurrentDeviceTypeObject()) bridge.open (*type, out, sampleRate);
+        });
+    }
 
     if (backingFile.existsAsFile() && backing.getNumSamples() > 0)
     {
@@ -510,7 +606,8 @@ bool AudioEngine::startRecording()
     {
         // a measured headphone delay (Bluetooth!) beats what the driver reports
         const float measured = measuredLatencyMs.load();
-        const long long out = measured > 0 ? (long long) (measured * 0.001 * sampleRate) : d->getOutputLatencyInSamples();
+        const long long out = measured > 0 ? (long long) (measured * 0.001 * sampleRate)
+                                           : d->getOutputLatencyInSamples() + (long long) (bridge.getLatencyMs() * 0.001 * sampleRate);
         recordSkip = d->getInputLatencyInSamples() + out;
     }
 
@@ -1063,6 +1160,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     masterPeakL = juce::jmax (bufferPeak (mixL, numSamples), masterPeakL.load() * 0.9f);
     masterPeakR = juce::jmax (bufferPeak (mixR, numSamples), masterPeakR.load() * 0.9f);
 
+    if (bridge.isOpen())
+    {
+        bridge.push (mixL, mixR, numSamples);
+        return;
+    }
     if (outL != nullptr) juce::FloatVectorOperations::copy (outL, mixL, numSamples);
     if (outR != nullptr) juce::FloatVectorOperations::copy (outR, mixR, numSamples);
     else if (outL != nullptr) juce::FloatVectorOperations::add (outL, mixR, numSamples);

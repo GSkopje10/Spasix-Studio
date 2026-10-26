@@ -9,6 +9,8 @@
 #include "spasix/Mastering.h"
 #include "spasix/Session.h"
 
+#include "OutputBridge.h"
+
 #include <array>
 #include <atomic>
 #include <optional>
@@ -47,6 +49,11 @@ public:
     juce::String autoSetup();
     juce::String getDeviceSummary() const;
     void restoreDeviceState (const juce::XmlElement* state);
+    /** Lists every input device the computer has, across drivers, for diagnostics. */
+    juce::StringArray getAllInputDevices();
+    bool isFocusriteConnected();
+    bool isUsingFocusrite() const;
+    bool isOutputBridged() const { return bridge.isOpen(); }
     /** True when the input is a built-in mic and the output is speakers - monitoring would howl. */
     bool isFeedbackRisk() const;
 
@@ -158,6 +165,7 @@ private:
     void pushHistory (int track, float peak);
 
     juce::AudioDeviceManager deviceManager;
+    OutputBridge bridge;   // second output device (e.g. Bluetooth headphones) with its own clock
     juce::AudioFormatManager formats;
     juce::TimeSliceThread writerThread { "SpasiX disk writer" };
 
