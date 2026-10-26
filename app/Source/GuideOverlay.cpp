@@ -1,4 +1,5 @@
 #include "GuideOverlay.h"
+#include "ScarlettPanel.h"
 
 using namespace spasix;
 
@@ -338,6 +339,94 @@ namespace
         juce::OwnedArray<juce::TextButton> guitarTypes;
         juce::OwnedArray<juce::Label> trackLabels;
         juce::OwnedArray<juce::ComboBox> trackInputs;
+    };
+
+    // ------------------------------------------------------------------ 2b. the Scarlett itself
+    struct ScarlettStep : public GuideOverlay::Step, private juce::Timer
+    {
+        explicit ScarlettStep (AudioEngine& e) : engine (e), panel (e)
+        {
+            for (auto m : { ScarlettPanel::Model::Solo, ScarlettPanel::Model::TwoI2, ScarlettPanel::Model::FourI4, ScarlettPanel::Model::EightI6 })
+                model.addItem ("Scarlett " + ScarlettPanel::modelName (m), (int) m + 1);
+            micType.addItem ("Dynamic mic (SM7B, SM58...)", 1);
+            micType.addItem ("Condenser mic", 2);
+            if (auto* p = Theme::settings())
+            {
+                panel.setModel ((ScarlettPanel::Model) p->getIntValue ("scarlettModel", (int) ScarlettPanel::Model::FourI4));
+                panel.setMicType ((ScarlettPanel::MicType) p->getIntValue ("micType", 0));
+            }
+            model.setSelectedId ((int) panel.getModel() + 1, juce::dontSendNotification);
+            micType.setSelectedId ((int) panel.getMicType() + 1, juce::dontSendNotification);
+            model.onChange = [this]
+            {
+                panel.setModel ((ScarlettPanel::Model) (model.getSelectedId() - 1));
+                if (auto* p = Theme::settings()) p->setValue ("scarlettModel", model.getSelectedId() - 1);
+            };
+            micType.onChange = [this]
+            {
+                panel.setMicType ((ScarlettPanel::MicType) (micType.getSelectedId() - 1));
+                if (auto* p = Theme::settings()) p->setValue ("micType", micType.getSelectedId() - 1);
+            };
+            find.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+            find.onClick = [this] { status.setText (engine.autoSetup(), juce::dontSendNotification); refresh(); };
+            status.setFont (Theme::font (13.5f, true));
+            styleText (devices, 13.0f);
+            for (auto* c : std::initializer_list<juce::Component*> { &panel, &model, &micType, &find, &status, &devices }) addAndMakeVisible (c);
+            startTimerHz (2);
+        }
+
+        juce::String title() const override    { return "Set up your Scarlett"; }
+        juce::String subtitle() const override { return "SpasiX finds the Scarlett and shows exactly which buttons to press and how far to turn the gain."; }
+        void entered() override                { refresh(); }
+        void timerCallback() override          { refresh(); }
+
+        void refresh()
+        {
+            const bool using_ = engine.isUsingFocusrite();
+            if (using_)
+            {
+                status.setText ("Scarlett connected - " + engine.getDeviceSummary(), juce::dontSendNotification);
+                status.setColour (juce::Label::textColourId, Theme::green);
+            }
+            else if (engine.isFocusriteConnected())
+            {
+                status.setText ("A Scarlett is plugged in but not selected - press \"Find my Scarlett\".", juce::dontSendNotification);
+                status.setColour (juce::Label::textColourId, Theme::amber);
+            }
+            else
+            {
+                status.setText ("No Scarlett found. Check the USB cable, wait 10 seconds after plugging in, then press \"Find my Scarlett\".", juce::dontSendNotification);
+                status.setColour (juce::Label::textColourId, Theme::red);
+            }
+            devices.setVisible (! using_);
+            if (! using_)
+                devices.setText ("Devices SpasiX can see:\n   " + engine.getAllInputDevices().joinIntoString ("\n   ")
+                                 + "\n\nIf the Scarlett isn't listed: install the Focusrite driver from focusrite.com/downloads, "
+                                   "try another USB port / cable, and make sure no other app has it open in exclusive mode.", false);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            auto top = r.removeFromTop (34);
+            model.setBounds (top.removeFromLeft (200).reduced (0, 2));
+            top.removeFromLeft (10);
+            micType.setBounds (top.removeFromLeft (240).reduced (0, 2));
+            top.removeFromLeft (10);
+            find.setBounds (top.removeFromLeft (170));
+            r.removeFromTop (6);
+            status.setBounds (r.removeFromTop (22));
+            r.removeFromTop (4);
+            if (devices.isVisible()) devices.setBounds (r.removeFromRight (r.getWidth() / 3));
+            panel.setBounds (r);
+        }
+
+        AudioEngine& engine;
+        ScarlettPanel panel;
+        juce::ComboBox model, micType;
+        juce::TextButton find { "Find my Scarlett" };
+        juce::Label status;
+        juce::TextEditor devices;
     };
 
     // ------------------------------------------------------------------ 3. headphones
@@ -709,6 +798,7 @@ GuideOverlay::GuideOverlay (AudioEngine& e, std::function<bool()> g, std::functi
     auto& st = sharedState();
     steps.add (new WhatStep (engine, st));
     steps.add (new ConnectStep (engine, st));
+    steps.add (new ScarlettStep (engine));
     steps.add (new HeadphonesStep (engine));
     steps.add (new SoundCheckStep (engine));
     steps.add (new StyleStep (engine, st));

@@ -49,6 +49,18 @@ namespace Theme
         }
     }
 
+    static juce::PropertiesFile* appSettings = nullptr;
+    juce::PropertiesFile* settings()                { return appSettings; }
+    void setSettings (juce::PropertiesFile* p)      { appSettings = p; }
+
+    void confirm (const juce::String& title, const juce::String& message, const juce::String& yesText, std::function<void()> onYes)
+    {
+        auto opts = juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                             .withTitle (title).withMessage (message)
+                                             .withButton (yesText).withButton ("Cancel");
+        juce::AlertWindow::showAsync (opts, [onYes] (int result) { if (result == 1 && onYes) onYes(); });
+    }
+
     juce::Image logo()
     {
         return juce::ImageCache::getFromMemory (BinaryData::logo_header_png, BinaryData::logo_header_pngSize);

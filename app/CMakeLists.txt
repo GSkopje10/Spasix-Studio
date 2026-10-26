@@ -34,7 +34,8 @@ target_sources (SpasiXStudio PRIVATE
     Source/MixPage.cpp
     Source/MasterPage.cpp
     Source/GuideOverlay.cpp
-    Source/OutputBridge.cpp)
+    Source/OutputBridge.cpp
+    Source/ScarlettPanel.cpp)
 
 target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_WEB_BROWSER=0

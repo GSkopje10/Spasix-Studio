@@ -94,6 +94,7 @@ MainComponent::MainComponent()
     opts.folderName = "SpasiX Studio";
     opts.osxLibrarySubFolder = "Application Support";
     appProps.setStorageParameters (opts);
+    Theme::setSettings (appProps.getUserSettings());
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
     engine.setMonitoring (false);   // never start by playing the mic back

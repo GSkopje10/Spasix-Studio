@@ -40,6 +40,13 @@ namespace Theme
 
     /** The SpasiX logo mark (from the app icon). */
     juce::Image logo();
+
+    /** App-wide settings file (set once by the main window). May be null in tests. */
+    juce::PropertiesFile* settings();
+    void setSettings (juce::PropertiesFile* p);
+
+    /** Yes / Cancel confirmation box; onYes runs only when confirmed. */
+    void confirm (const juce::String& title, const juce::String& message, const juce::String& yesText, std::function<void()> onYes);
 }
 
 class StudioLookAndFeel : public juce::LookAndFeel_V4
