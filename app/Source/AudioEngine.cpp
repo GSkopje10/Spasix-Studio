@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "SettingsIO.h"
 
 using namespace spasix;
 
@@ -472,6 +473,8 @@ void AudioEngine::prepareProcessors()
     {
         strips[(size_t) t].prepare (sampleRate, maxBlock);
         strips[(size_t) t].setSettings (settings[(size_t) t]);
+        strips[(size_t) t].setBpm (session.bpm);
+        strips[(size_t) t].setBypassed (fxBypass.load());
     }
     bleed.prepare (sampleRate);
     master.prepare (sampleRate, maxBlock);
@@ -510,14 +513,20 @@ void AudioEngine::setSession (const SessionSetup& s)
             strips[(size_t) t].reset();
         }
     }
+    for (auto& st : strips) st.setBpm (session.bpm);
     bleed.reset();
+    mixDirty = true;
     sendChangeMessage();
 }
 
 void AudioEngine::setSongName (const juce::String& name)
 {
-    songName = juce::File::createLegalFileName (name.trim()).isEmpty() ? "My Song" : juce::File::createLegalFileName (name.trim());
+    const auto legal = juce::File::createLegalFileName (name.trim());
+    if (legal == songName && ! takes.isEmpty()) return;
+    if (mixDirty) saveMix();
+    songName = legal.isEmpty() ? "My Song" : legal;
     scanTakesOnDisk();
+    loadMix();
 }
 
 juce::File AudioEngine::getSongFolder() const
@@ -532,6 +541,7 @@ void AudioEngine::setTrackSettings (int track, const ChannelSettings& s)
     const juce::ScopedLock sl (lock);
     settings[(size_t) track] = s;
     strips[(size_t) track].setSettings (s);
+    mixDirty = true;
 }
 
 ChannelSettings AudioEngine::getTrackSettings (int track) const
@@ -545,6 +555,7 @@ void AudioEngine::setMasterSettings (const MasterSettings& s)
     const juce::ScopedLock sl (lock);
     masterSettings = s;
     master.setSettings (s);
+    mixDirty = true;
 }
 
 // ============================================================== transport
@@ -581,17 +592,11 @@ bool AudioEngine::startRecording()
     }
 
     // a small JSON sidecar keeps the take's context
-    juce::DynamicObject::Ptr meta = new juce::DynamicObject();
-    meta->setProperty ("bpm", session.bpm);
-    meta->setProperty ("mode", juce::String (toString (session.mode)));
-    juce::Array<juce::var> srcs;
-    for (auto& tr : session.tracks) srcs.add ((int) tr.source);
-    meta->setProperty ("sources", srcs);
-    meta->setProperty ("backing", backingFile.getFullPathName());
-    meta->setProperty ("backingGainDb", session.backingGainDb);
+    pendingTake.mode = juce::String (toString (session.mode));
+    for (auto& tr : session.tracks) pendingTake.sources.add ((int) tr.source);
     pendingTake.backing = backingFile;
     pendingTake.backingGainDb = session.backingGainDb;
-    takeFolder.getChildFile ("take.json").replaceWithText (juce::JSON::toString (juce::var (meta.get())));
+    writeTakeMeta (pendingTake);
 
     position = 0;
     recordedSamples = 0;
@@ -724,6 +729,24 @@ void AudioEngine::scanTakesOnDisk()
         t.bpm = (double) meta.getProperty ("bpm", 0.0);
         t.backing = juce::File (meta.getProperty ("backing", juce::String()).toString());
         t.backingGainDb = (float) (double) meta.getProperty ("backingGainDb", -6.0);
+        t.mode = meta.getProperty ("mode", juce::String()).toString();
+        if (auto* src = meta["sources"].getArray()) for (auto& v : *src) t.sources.add ((int) v);
+        t.chainApplied = (bool) meta.getProperty ("chainApplied", false);
+        t.bandDone = (bool) meta.getProperty ("bandDone", false);
+        t.exported = (bool) meta.getProperty ("exported", false);
+        if (auto* st = meta["stems"].getArray())
+            for (auto& v : *st)
+            {
+                Stem stem;
+                stem.name = v["name"].toString();
+                stem.file = d.getChildFile (v["file"].toString());
+                stem.group = v["group"].toString();
+                stem.gainDb = (float) (double) v.getProperty ("gainDb", 0.0);
+                stem.pan = (float) (double) v.getProperty ("pan", 0.0);
+                stem.mute = (bool) v.getProperty ("mute", false);
+                stem.isVocal = (bool) v.getProperty ("isVocal", false);
+                if (stem.file.existsAsFile()) t.stems.push_back (stem);
+            }
 
         auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav");
         files.sort();
@@ -758,11 +781,12 @@ bool AudioEngine::selectTake (int index)
     const auto& t = takes.getReference (index);
     for (int i = 0; i < juce::jmin (maxTracks, t.trackFiles.size()); ++i)
     {
-        std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (t.trackFiles[i]) };
-        if (r == nullptr) continue;
-        fresh[(size_t) i].setSize (1, (int) r->lengthInSamples);
-        r->read (&fresh[(size_t) i], 0, (int) r->lengthInSamples, 0, true, false);
-        len = juce::jmax (len, (long long) r->lengthInSamples);
+        // imported takes may use another sample rate than the device: resample on load
+        auto b = loadResampled (t.trackFiles[i], sampleRate);
+        if (b.getNumSamples() == 0) continue;
+        fresh[(size_t) i].setSize (1, b.getNumSamples());
+        fresh[(size_t) i].copyFrom (0, 0, b, 0, 0, b.getNumSamples());
+        len = juce::jmax (len, (long long) b.getNumSamples());
     }
 
     if (t.backing.existsAsFile() && t.backing != backingFile)
@@ -771,9 +795,12 @@ bool AudioEngine::selectTake (int index)
         loadBackingTrack (t.backing);
     }
 
+    loadStemsForTake (t);
+
     const juce::ScopedLock sl (lock);
     for (int i = 0; i < maxTracks; ++i) loaded[(size_t) i] = std::move (fresh[(size_t) i]);
     loadedLength = juce::jmax (len, (long long) backing.getNumSamples());
+    for (auto& st : loadedStems) loadedLength = juce::jmax (loadedLength, (long long) st->buffer.getNumSamples());
     selectedTake = index;
     position = 0;
     sendChangeMessage();
@@ -835,12 +862,17 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             else if (s.tracks[(size_t) i].source == SourceType::Vocal && micTrack < 0) micTrack = i;
         }
 
+    bool anySolo = false;
+    for (int i = 0; i < maxTracks; ++i) anySolo |= trackSolo[(size_t) i].load();
+    for (auto& st : t.stems) anySolo |= st.solo;
+
     std::vector<float> zeros ((size_t) block, 0.0f), work ((size_t) block, 0.0f);
     for (int pos = 0; pos < len + tail; pos += block)
     {
         const int n = juce::jmin (block, len + tail - pos);
         for (int i = 0; i < (int) tracks.size() && i < maxTracks; ++i)
         {
+            if (anySolo && ! trackSolo[(size_t) i].load()) continue;
             const auto& b = tracks[(size_t) i];
             const int avail = juce::jlimit (0, n, b.getNumSamples() - pos);
             std::fill (work.begin(), work.end(), 0.0f);
@@ -857,6 +889,30 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
         }
         if (progress && ! progress ((float) pos / (float) (len + tail))) return {};
+    }
+
+    // stems: AI backing vocals through their own chain, instruments / beats straight in
+    for (const auto& st : t.stems)
+    {
+        if (st.mute || (anySolo && ! st.solo)) continue;
+        auto b = loadResampled (st.file, fs);
+        const int n = juce::jmin (b.getNumSamples(), out.getNumSamples());
+        if (n <= 0) continue;
+        if (st.isVocal)
+        {
+            ChannelStrip strip;
+            strip.prepare (fs, block);
+            strip.setSettings (backingVocalSettings (st.gainDb, st.pan));
+            for (int pos = 0; pos < n; pos += block)
+                strip.process (b.getReadPointer (0) + pos, out.getWritePointer (0, pos), out.getWritePointer (1, pos), juce::jmin (block, n - pos));
+        }
+        else
+        {
+            const float g = juce::Decibels::decibelsToGain (st.gainDb);
+            const float ang = (juce::jlimit (-1.0f, 1.0f, st.pan) + 1.0f) * 0.25f * juce::MathConstants<float>::pi;
+            out.addFrom (0, 0, b, 0, 0, n, g * std::cos (ang) * 1.414f);
+            out.addFrom (1, 0, b, 1, 0, n, g * std::sin (ang) * 1.414f);
+        }
     }
 
     // backing track, at the gain used when the take was recorded (or the current one)
@@ -891,15 +947,23 @@ AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::func
         return rd != nullptr ? rd->sampleRate : sampleRate;
     }();
 
+    res = writeMaster (l, r, fs, songName + " - Take " + juce::String (takes[takeIndex].number) + " - Master", progress);
+    if (res.ok) markTake (takeIndex, takes[takeIndex].chainApplied, takes[takeIndex].bandDone, true);
+    return res;
+}
+
+AudioEngine::ExportResult AudioEngine::writeMaster (std::vector<float>& l, std::vector<float>& r, double fs, const juce::String& baseName,
+                                                    std::function<bool (float)> progress)
+{
+    ExportResult res;
     if (progress) progress (0.65f);
     res.master = masterOffline (l, r, fs, getMasterSettings());
     if (progress) progress (0.9f);
 
     auto exports = getSongFolder().getChildFile ("Exports");
     exports.createDirectory();
-    const auto base = songName + " - Take " + juce::String (takes[takeIndex].number) + " - Master";
-    res.wav  = exports.getChildFile (base + ".wav");
-    res.flac = exports.getChildFile (base + ".flac");
+    res.wav  = exports.getChildFile (juce::File::createLegalFileName (baseName) + ".wav");
+    res.flac = exports.getChildFile (juce::File::createLegalFileName (baseName) + ".flac");
 
     const float* chans[2] = { l.data(), r.data() };
     {
@@ -917,6 +981,331 @@ AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::func
     res.ok = true;
     res.message = "Exported to " + exports.getFullPathName();
     return res;
+}
+
+AudioEngine::ExportResult AudioEngine::masterExternalFile (const juce::File& file, std::function<bool (float)> progress)
+{
+    ExportResult res;
+    std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (file) };
+    if (rd == nullptr) { res.message = "Can't read " + file.getFileName(); return res; }
+    juce::AudioBuffer<float> b ((int) juce::jmax (2u, rd->numChannels), (int) rd->lengthInSamples);
+    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+    if (rd->numChannels == 1) b.copyFrom (1, 0, b, 0, 0, b.getNumSamples());
+    std::vector<float> l (b.getReadPointer (0), b.getReadPointer (0) + b.getNumSamples());
+    std::vector<float> r (b.getReadPointer (1), b.getReadPointer (1) + b.getNumSamples());
+    if (progress) progress (0.3f);
+    return writeMaster (l, r, rd->sampleRate, file.getFileNameWithoutExtension() + " - SpasiX Master", progress);
+}
+
+// ============================================================== stems
+
+ChannelSettings AudioEngine::backingVocalSettings (float gainDb, float pan)
+{
+    // backing vocals sit behind the lead: thinner, brighter, more compressed, further back
+    ChannelSettings s;
+    s.hpfOn = true; s.hpfHz = 180.0f;
+    s.lowDb = -2.0f; s.mudDb = -3.0f; s.presenceDb = 1.0f; s.airDb = 4.0f;
+    s.deEssOn = true; s.deEss = { 6500.0f, -34.0f, 10.0f };
+    s.compOn = true; s.comp = { -26.0f, 4.0f, 6.0f, 5.0f, 80.0f, 4.0f };
+    s.reverbSend = 0.32f; s.reverb.roomSize = 0.78f; s.reverb.preDelayMs = 30.0f;
+    s.delaySend = 0.06f;
+    s.faderDb = gainDb; s.pan = pan;
+    return s;
+}
+
+void AudioEngine::loadStemsForTake (const Take& t)
+{
+    std::vector<std::unique_ptr<LoadedStem>> fresh;
+    for (const auto& st : t.stems)
+    {
+        auto ls = std::make_unique<LoadedStem>();
+        ls->info = st;
+        auto b = loadResampled (st.file, sampleRate);
+        if (b.getNumSamples() == 0) continue;
+        if (st.isVocal)
+        {
+            ls->buffer.setSize (1, b.getNumSamples());
+            ls->buffer.copyFrom (0, 0, b, 0, 0, b.getNumSamples());
+            ls->strip = std::make_unique<ChannelStrip>();
+            ls->strip->prepare (sampleRate, blockSize * 4);
+            ls->strip->setSettings (backingVocalSettings (st.gainDb, st.pan));
+            ls->strip->setBypassed (fxBypass.load());
+        }
+        else ls->buffer = std::move (b);
+        fresh.push_back (std::move (ls));
+    }
+    const juce::ScopedLock sl (lock);
+    loadedStems = std::move (fresh);
+}
+
+std::vector<Stem> AudioEngine::getStems() const
+{
+    std::vector<Stem> out;
+    const juce::ScopedLock sl (lock);
+    for (auto& st : loadedStems) out.push_back (st->info);
+    return out;
+}
+
+const juce::AudioBuffer<float>* AudioEngine::getLoadedStem (int i) const
+{
+    return i >= 0 && i < (int) loadedStems.size() ? &loadedStems[(size_t) i]->buffer : nullptr;
+}
+
+void AudioEngine::setStem (int i, const Stem& s)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (i < 0 || i >= (int) loadedStems.size()) return;
+        auto& ls = *loadedStems[(size_t) i];
+        ls.info = s;
+        if (ls.strip != nullptr) ls.strip->setSettings (backingVocalSettings (s.gainDb, s.pan));
+    }
+    if (selectedTake >= 0)
+    {
+        auto& t = takes.getReference (selectedTake);
+        for (auto& st : t.stems)
+            if (st.file == s.file) st = s;
+        saveTakeMeta (selectedTake);
+    }
+}
+
+juce::String AudioEngine::addStems (int takeIndex, const std::vector<StemAudio>& stems, const juce::String& group)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return "Select a take first.";
+    removeStems (takeIndex, group);
+    auto& t = takes.getReference (takeIndex);
+    auto dir = t.folder.getChildFile ("Stems");
+    dir.createDirectory();
+
+    double fs = sampleRate;
+    if (! t.trackFiles.isEmpty())
+        if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (t.trackFiles[0]) }) fs = r->sampleRate;
+
+    juce::WavAudioFormat wav;
+    for (const auto& sa : stems)
+    {
+        const bool stereo = ! sa.right.empty();
+        auto file = dir.getChildFile (juce::File::createLegalFileName (group + " - " + sa.name) + ".wav");
+        auto w = makeWriter (wav, file, fs, stereo ? 2 : 1, 24);
+        if (w == nullptr) return "Could not write " + file.getFullPathName();
+        const float* chans[2] = { sa.left.data(), stereo ? sa.right.data() : nullptr };
+        w->writeFromFloatArrays (chans, stereo ? 2 : 1, (int) sa.left.size());
+        w.reset();
+
+        Stem st;
+        st.name = sa.name; st.file = file; st.group = group;
+        st.gainDb = sa.gainDb; st.pan = sa.pan; st.isVocal = sa.isVocal;
+        t.stems.push_back (st);
+    }
+    if (group == "band" || group == "vocals") t.bandDone = true;
+    saveTakeMeta (takeIndex);
+    if (takeIndex == selectedTake) selectTake (takeIndex);
+    sendChangeMessage();
+    return {};
+}
+
+void AudioEngine::removeStems (int takeIndex, const juce::String& group)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    auto& t = takes.getReference (takeIndex);
+    std::vector<Stem> keep;
+    for (auto& st : t.stems)
+    {
+        if (st.group == group) st.file.deleteFile();
+        else keep.push_back (st);
+    }
+    t.stems = keep;
+    saveTakeMeta (takeIndex);
+}
+
+void AudioEngine::markTake (int takeIndex, bool chainApplied, bool bandDone, bool exported)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    auto& t = takes.getReference (takeIndex);
+    t.chainApplied = chainApplied; t.bandDone = bandDone; t.exported = exported;
+    saveTakeMeta (takeIndex);
+    sendChangeMessage();
+}
+
+void AudioEngine::saveTakeMeta (int takeIndex)
+{
+    if (takeIndex >= 0 && takeIndex < takes.size()) writeTakeMeta (takes.getReference (takeIndex));
+}
+
+void AudioEngine::writeTakeMeta (const Take& t)
+{
+    juce::DynamicObject::Ptr meta = new juce::DynamicObject();
+    meta->setProperty ("bpm", t.bpm);
+    meta->setProperty ("mode", t.mode);
+    juce::Array<juce::var> srcs;
+    for (int v : t.sources) srcs.add (v);
+    meta->setProperty ("sources", srcs);
+    meta->setProperty ("backing", t.backing.getFullPathName());
+    meta->setProperty ("backingGainDb", t.backingGainDb);
+    meta->setProperty ("chainApplied", t.chainApplied);
+    meta->setProperty ("bandDone", t.bandDone);
+    meta->setProperty ("exported", t.exported);
+    juce::Array<juce::var> stems;
+    for (auto& st : t.stems)
+    {
+        juce::DynamicObject::Ptr o = new juce::DynamicObject();
+        o->setProperty ("name", st.name);
+        o->setProperty ("file", st.file.getRelativePathFrom (t.folder));
+        o->setProperty ("group", st.group);
+        o->setProperty ("gainDb", st.gainDb);
+        o->setProperty ("pan", st.pan);
+        o->setProperty ("mute", st.mute);
+        o->setProperty ("isVocal", st.isVocal);
+        stems.add (juce::var (o.get()));
+    }
+    meta->setProperty ("stems", stems);
+    t.folder.getChildFile ("take.json").replaceWithText (juce::JSON::toString (juce::var (meta.get())));
+}
+
+// ============================================================== transport helpers
+
+void AudioEngine::setPositionSec (double sec)
+{
+    if (state == State::Recording || state == State::CountIn) return;
+    const juce::ScopedLock sl (lock);
+    position = juce::jlimit (0LL, juce::jmax (0LL, loadedLength), (long long) (sec * sampleRate));
+    for (auto& s : strips) s.reset();
+    sendChangeMessage();
+}
+
+void AudioEngine::setFxBypass (bool b)
+{
+    fxBypass = b;
+    const juce::ScopedLock sl (lock);
+    for (auto& s : strips) s.setBypassed (b);
+    for (auto& st : loadedStems) if (st->strip != nullptr) st->strip->setBypassed (b);
+    sendChangeMessage();
+}
+
+// ============================================================== import + song persistence
+
+juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles)
+{
+    if (files.isEmpty()) return "No files chosen.";
+    if (state != State::Stopped) stop();
+
+    auto folder = getSongFolder();
+    int number = 1;
+    while (folder.getChildFile ("Take " + juce::String (number)).exists()) ++number;
+    auto takeFolder = folder.getChildFile ("Take " + juce::String (number));
+    if (! takeFolder.createDirectory()) return "Could not create " + takeFolder.getFullPathName();
+
+    const double fs = 48000.0;
+    SessionSetup s;
+    Take t;
+    t.number = number; t.folder = takeFolder; t.recorded = juce::Time::getCurrentTime();
+    juce::WavAudioFormat wav;
+    int vocals = 0, guitars = 0, others = 0;
+
+    for (int i = 0; i < files.size(); ++i)
+    {
+        const auto role = i < roles.size() ? roles[i] : juce::String ("Instrument");
+        auto b = loadResampled (files[i], fs);
+        if (b.getNumSamples() == 0) return "Can't read " + files[i].getFileName();
+
+        if (role.startsWith ("Backing") || (int) s.tracks.size() >= maxTracks)
+        {
+            auto dir = takeFolder.getChildFile ("Stems");
+            dir.createDirectory();
+            auto f = dir.getChildFile (juce::File::createLegalFileName ("import - " + files[i].getFileNameWithoutExtension()) + ".wav");
+            auto w = makeWriter (wav, f, fs, 2, 24);
+            if (w == nullptr) return "Could not write " + f.getFullPathName();
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            Stem st; st.name = files[i].getFileNameWithoutExtension(); st.file = f; st.group = "import"; st.gainDb = 0;
+            t.stems.push_back (st);
+            continue;
+        }
+
+        TrackSetup tr;
+        if (role == "Lead Vocal")  { tr.source = SourceType::Vocal; tr.name = vocals++ == 0 ? "Lead Vocal" : "Vocal " + std::to_string (vocals); }
+        else if (role == "Guitar") { tr.source = SourceType::AcousticGuitarMic; tr.name = guitars++ == 0 ? "Guitar" : "Guitar " + std::to_string (guitars); }
+        else                       { tr.source = SourceType::Generic; tr.name = "Instrument " + std::to_string (++others); }
+        tr.inputChannel = (int) s.tracks.size();
+        s.tracks.push_back (tr);
+
+        // tracks are mono: fold stereo files to the centre
+        juce::AudioBuffer<float> mono (1, b.getNumSamples());
+        mono.clear();
+        mono.addFrom (0, 0, b, 0, 0, b.getNumSamples(), 0.5f);
+        mono.addFrom (0, 0, b, 1, 0, b.getNumSamples(), 0.5f);
+        auto f = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name)) + ".wav");
+        auto w = makeWriter (wav, f, fs, 1, 24);
+        if (w == nullptr) return "Could not write " + f.getFullPathName();
+        w->writeFromAudioSampleBuffer (mono, 0, mono.getNumSamples());
+        t.trackFiles.add (f);
+        t.trackNames.add (juce::String (tr.name));
+        t.sources.add ((int) tr.source);
+        t.lengthSec = juce::jmax (t.lengthSec, b.getNumSamples() / fs);
+    }
+
+    if (s.tracks.empty())
+    {
+        // only a beat / backing: keep it as a stem over an empty vocal track for recording on top
+        s = SessionSetup::defaultsFor (RecordingMode::VocalOnly);
+    }
+    else
+    {
+        s.mode = vocals > 0 && (guitars + others) > 0 ? RecordingMode::SplitRig
+               : vocals > 0 ? RecordingMode::VocalOnly : RecordingMode::GuitarOnly;
+        s.bleedCancel = false;
+    }
+    s.bpm = session.bpm;
+    t.mode = juce::String (toString (s.mode));
+    writeTakeMeta (t);
+    setSession (s);
+    scanTakesOnDisk();
+    for (int i = 0; i < takes.size(); ++i)
+        if (takes[i].number == number) { selectTake (i); break; }
+    return {};
+}
+
+void AudioEngine::saveMix()
+{
+    auto o = SettingsIO::obj();
+    SettingsIO::set (o, "session", SettingsIO::toVar (session));
+    juce::Array<juce::var> tracks;
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& st : settings) tracks.add (SettingsIO::toVar (st));
+    }
+    SettingsIO::set (o, "tracks", tracks);
+    SettingsIO::set (o, "master", SettingsIO::toVar (masterSettings));
+    auto folder = getSongFolder();
+    folder.createDirectory();
+    folder.getChildFile ("mix.json").replaceWithText (juce::JSON::toString (o));
+    mixDirty = false;
+}
+
+void AudioEngine::loadMix()
+{
+    const auto f = getSongFolder().getChildFile ("mix.json");
+    if (! f.existsAsFile()) return;
+    const auto o = juce::JSON::parse (f);
+    if (! o.isObject()) return;
+
+    auto s = SettingsIO::sessionFromVar (o["session"]);
+    const auto backingPath = juce::String (s.backingTrack);
+    {
+        const juce::ScopedLock sl (lock);
+        session = s;
+        if (auto* arr = o["tracks"].getArray())
+            for (int i = 0; i < juce::jmin (maxTracks, arr->size()); ++i)
+            {
+                settings[(size_t) i] = SettingsIO::channelFromVar (arr->getReference (i));
+                strips[(size_t) i].setSettings (settings[(size_t) i]);
+                strips[(size_t) i].setBpm (session.bpm);
+            }
+        masterSettings = SettingsIO::masterFromVar (o["master"]);
+        master.setSettings (masterSettings);
+    }
+    if (backingPath.isNotEmpty() && juce::File (backingPath).existsAsFile()) loadBackingTrack (juce::File (backingPath));
+    mixDirty = false;
+    sendChangeMessage();
 }
 
 // ============================================================== audio callback
@@ -1135,8 +1524,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             }
         }
 
+        bool anySolo = false;
+        for (int t = 0; t < numTracks; ++t) anySolo |= trackSolo[(size_t) t].load();
+        for (auto& ls : loadedStems) anySolo |= ls->info.solo;
+
         for (int t = 0; t < numTracks; ++t)
         {
+            if (anySolo && ! trackSolo[(size_t) t].load()) continue;
             if (playing || monitorFx)
             {
                 strips[(size_t) t].process (scratch.getReadPointer (t), mixL, mixR, numSamples);
@@ -1151,7 +1545,29 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             }
         }
 
-        if (playing && masterPreview)
+        // AI backing vocals, AI band and imported beats
+        if (playing)
+        {
+            const long long pos = position.load() - numSamples;   // position was already advanced
+            for (auto& ls : loadedStems)
+            {
+                if (ls->info.mute || (anySolo && ! ls->info.solo)) continue;
+                const auto& b = ls->buffer;
+                const int avail = (int) juce::jlimit (0LL, (long long) numSamples, (long long) b.getNumSamples() - pos);
+                if (avail <= 0 || pos < 0) continue;
+                if (ls->strip != nullptr)
+                    ls->strip->process (b.getReadPointer (0) + pos, mixL, mixR, avail);
+                else
+                {
+                    const float g = juce::Decibels::decibelsToGain (ls->info.gainDb);
+                    const float ang = (juce::jlimit (-1.0f, 1.0f, ls->info.pan) + 1.0f) * 0.25f * juce::MathConstants<float>::pi;
+                    juce::FloatVectorOperations::addWithMultiply (mixL, b.getReadPointer (0) + pos, g * std::cos (ang) * 1.414f, avail);
+                    juce::FloatVectorOperations::addWithMultiply (mixR, b.getReadPointer (b.getNumChannels() > 1 ? 1 : 0) + pos, g * std::sin (ang) * 1.414f, avail);
+                }
+            }
+        }
+
+        if (playing && masterPreview && ! fxBypass.load())
             master.process (mixL, mixR, numSamples);
     }
 

@@ -15,6 +15,25 @@
 #include <atomic>
 #include <optional>
 
+/** An extra audio layer of a take: AI backing vocals, AI band instruments or an imported beat. */
+struct Stem
+{
+    juce::String name;
+    juce::File file;
+    juce::String group;      // "vocals", "band", "import"
+    float gainDb = 0.0f, pan = 0.0f;
+    bool mute = false, solo = false, isVocal = false;
+};
+
+/** Audio handed to the engine to become stems. Mono when `right` is empty. */
+struct StemAudio
+{
+    juce::String name;
+    std::vector<float> left, right;
+    float gainDb = 0.0f, pan = 0.0f;
+    bool isVocal = false;
+};
+
 /** One recording pass: a folder holding one dry mono WAV per track. */
 struct Take
 {
@@ -27,6 +46,10 @@ struct Take
     juce::Time recorded;
     juce::File backing;          // backing / karaoke track used for this take (may not exist)
     float backingGainDb = -6.0f;
+    juce::String mode;
+    juce::Array<int> sources;
+    std::vector<Stem> stems;
+    bool chainApplied = false, bandDone = false, exported = false;
 
     std::vector<std::optional<spasix::TakeReport>> reports;   // per track, filled by the AI coach
 };
@@ -113,6 +136,30 @@ public:
     bool isMasterPreview() const        { return masterPreview; }
 
     // ------------------------------------------------ transport
+    void setPositionSec (double sec);
+    double getLengthSec() const               { return (double) loadedLength / sampleRate; }
+    void setFxBypass (bool b);                // dry A/B listening
+    bool isFxBypassed() const                 { return fxBypass.load(); }
+    void setTrackSolo (int track, bool on)    { if (track >= 0 && track < maxTracks) trackSolo[(size_t) track] = on; }
+    bool getTrackSolo (int track) const       { return track >= 0 && track < maxTracks && trackSolo[(size_t) track].load(); }
+
+    // ------------------------------------------------ stems (selected take)
+    juce::String addStems (int takeIndex, const std::vector<StemAudio>& stems, const juce::String& group);
+    void removeStems (int takeIndex, const juce::String& group);
+    std::vector<Stem> getStems() const;
+    void setStem (int stemIndex, const Stem& s);
+    const juce::AudioBuffer<float>* getLoadedStem (int stemIndex) const;
+    void saveTakeMeta (int takeIndex);
+    void markTake (int takeIndex, bool chainApplied, bool bandDone, bool exported);
+
+    // ------------------------------------------------ import / persistence
+    /** Creates a take from audio files; roles: "Lead Vocal", "Guitar", "Instrument", "Backing / beat". */
+    juce::String importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles);
+    void saveMix();
+    void loadMix();
+    bool consumeMixDirty()                    { return mixDirty.exchange (false); }
+    static spasix::ChannelSettings backingVocalSettings (float gainDb, float pan);
+
     bool startRecording();
     void startPlayback();
     void stop();
@@ -138,6 +185,8 @@ public:
     /** Renders, masters and writes WAV + FLAC files into <song>/Exports. */
     struct ExportResult { bool ok = false; juce::String message; juce::File wav, flac; spasix::MasterResult master; };
     ExportResult masterAndExport (int takeIndex, std::function<bool (float)> progress = {});
+    /** Masters any stereo file (e.g. a finished mix from another studio). */
+    ExportResult masterExternalFile (const juce::File& file, std::function<bool (float)> progress = {});
 
     // ------------------------------------------------ meters (read from the UI thread)
     float getInputPeak (int track) const    { return inputPeak[(size_t) track].load(); }
@@ -209,6 +258,19 @@ private:
     std::atomic<float> backingGain { 0.5f };
     void addBacking (float* l, float* r, int n, long long pos);
     juce::AudioBuffer<float> loadResampled (const juce::File& f, double targetRate);
+
+    struct LoadedStem
+    {
+        juce::AudioBuffer<float> buffer;          // mono for vocals, stereo for instruments
+        std::unique_ptr<spasix::ChannelStrip> strip;
+        Stem info;
+    };
+    std::vector<std::unique_ptr<LoadedStem>> loadedStems;
+    std::atomic<bool> fxBypass { false }, mixDirty { false };
+    std::array<std::atomic<bool>, maxTracks> trackSolo {};
+    void loadStemsForTake (const Take& t);
+    void writeTakeMeta (const Take& t);
+    ExportResult writeMaster (std::vector<float>& l, std::vector<float>& r, double fs, const juce::String& baseName, std::function<bool (float)> progress);
 
     // playback
     std::array<juce::AudioBuffer<float>, maxTracks> loaded;
