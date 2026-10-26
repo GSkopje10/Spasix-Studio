@@ -1,3 +1,4 @@
+#include "VideoTools.h"
 #include "Pages.h"
 
 using namespace spasix;
@@ -147,22 +148,31 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
     monitorToggle.onClick = [this]
     {
-        if (monitorToggle.getToggleState())
+        const bool on = monitorToggle.getToggleState();
+        if (on && engine.isFeedbackRisk())
         {
-            juce::String why;
-            if (engine.isBluetoothOutput())
-                why = "Bluetooth headphones are 150-300 ms late, so your own voice would come back as an echo.\n\n"
-                      "You'll still hear the backing track and click. For zero-delay monitoring, plug wired headphones into the Scarlett.";
-            else if (engine.isFeedbackRisk())
-                why = "The laptop mic would hear itself through the laptop speakers - that's the echo / howling.\n\nPlug in headphones first.";
-            if (why.isNotEmpty())
-            {
-                monitorToggle.setToggleState (false, juce::dontSendNotification);
-                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Hear myself", why);
-                return;
-            }
+            monitorToggle.setToggleState (false, juce::dontSendNotification);
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Hear myself",
+                "The laptop mic would hear itself through the laptop speakers - that's the echo / howling.\n\nPlug in headphones first.");
+            return;
         }
-        engine.setMonitoring (monitorToggle.getToggleState());
+        if (on && engine.isBluetoothOutput())
+        {
+            monitorToggle.setToggleState (false, juce::dontSendNotification);
+            const float ms = engine.getMeasuredLatencyMs();
+            Theme::confirm ("Hear yourself on Bluetooth",
+                "Bluetooth headphones play everything about " + juce::String (ms > 0 ? juce::roundToInt (ms) : 220)
+                    + " ms late, so you'll hear your own voice slightly behind you - like a short echo.\n\n"
+                      "Your recording is NOT affected: SpasiX lines every take up using your headphone delay.\n"
+                      "If the echo throws you off, switch this off again or lift one ear cup.",
+                "Hear myself anyway", [this]
+                {
+                    engine.setMonitoring (true);
+                    monitorToggle.setToggleState (true, juce::dontSendNotification);
+                });
+            return;
+        }
+        engine.setMonitoring (on);
     };
     monitorFxToggle.setToggleState (engine.isMonitorFx(), juce::dontSendNotification);
     monitorFxToggle.onClick = [this] { engine.setMonitorFx (monitorFxToggle.getToggleState()); };
@@ -252,14 +262,14 @@ static juce::String guessRole (const juce::File& f)
     if (n.contains ("vox") || n.contains ("vocal") || n.contains ("voice") || n.contains ("lead")) return "Lead Vocal";
     if (n.contains ("gtr") || n.contains ("guitar")) return "Guitar";
     if (n.contains ("beat") || n.contains ("instrumental") || n.contains ("backing") || n.contains ("karaoke") || n.contains ("mix")) return "Backing / beat";
-    return "Instrument";
+    return VideoTools::isVideo (f) ? "Lead Vocal" : "Instrument";
 }
 
 void RecordPage::importAudio()
 {
     chooser = std::make_unique<juce::FileChooser> ("Import your recordings (vocals, guitar, beats...)",
                                                    juce::File::getSpecialLocation (juce::File::userMusicDirectory),
-                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;*.mp4;*.mov;*.mkv;*.avi;*.webm");
+                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;" + VideoTools::videoWildcard());
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::canSelectMultipleItems,
                           [this] (const juce::FileChooser& fc)
@@ -270,7 +280,8 @@ void RecordPage::importAudio()
 
         const juce::StringArray roleNames { "Lead Vocal", "Guitar", "Instrument", "Backing / beat" };
         auto* w = new juce::AlertWindow ("Import into a new take",
-                                         "What is on each file? SpasiX creates a track for each one and keeps it in sync.",
+                                         "What is on each file? SpasiX creates a track for each one and keeps it in sync.\n"
+                                         "Videos: SpasiX edits their sound - export from the Master tab to get the video back with the new sound.",
                                          juce::MessageBoxIconType::QuestionIcon);
         for (int i = 0; i < files.size(); ++i)
         {
@@ -286,7 +297,9 @@ void RecordPage::importAudio()
             for (int i = 0; i < files.size(); ++i)
                 if (auto* cb = w->getComboBoxComponent ("f" + juce::String (i))) roles.add (cb->getText());
             stateLabel.setText ("IMPORTING...", juce::dontSendNotification);
+            juce::MouseCursor::showWaitCursor();
             const auto err = engine.importAudioAsTake (files, roles);
+            juce::MouseCursor::hideWaitCursor();
             if (err.isNotEmpty())
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Import", err);
         }), true);

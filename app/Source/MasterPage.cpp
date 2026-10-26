@@ -1,3 +1,4 @@
+#include "VideoTools.h"
 #include "Pages.h"
 
 using namespace spasix;
@@ -78,6 +79,11 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
 
     exportButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
     exportButton.onClick = [this] { exportMaster(); };
+    outsideButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
+    outsideButton.setTooltip ("A mix from another studio, or a video: SpasiX masters its sound and gives you a new WAV / FLAC (and the video with the new sound).");
+    outsideButton.onClick = [this] { masterOutsideFile(); };
+    withVideo.setToggleState (true, juce::dontSendNotification);
+    withVideo.setVisible (false);
     openFolder.onClick = [this]
     {
         auto f = engine.getSongFolder().getChildFile ("Exports");
@@ -89,11 +95,14 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     result.setJustificationType (juce::Justification::topLeft);
     result.setText ("Pick a take in the Record tab, set the destination and press Master & Export.\n"
                     "SpasiX renders every track through its chain, masters to the platform's loudness and writes "
-                    "24-bit WAV + FLAC files.", juce::dontSendNotification);
+                    "24-bit WAV + FLAC files.\n\n"
+                    "Got a finished song from another studio, or a video? Press \"Master a finished song or video\".", juce::dontSendNotification);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &target, &preview, &exportButton, &openFolder, &meter, &progressBar, &result })
+    for (auto* c : std::initializer_list<juce::Component*> { &target, &preview, &exportButton, &openFolder, &outsideButton, &meter, &progressBar, &result })
         addAndMakeVisible (c);
+    addChildComponent (withVideo);
     progressBar.setVisible (false);
+    startTimerHz (2);
     push();
 }
 
@@ -110,6 +119,13 @@ void MasterPage::push()
     meter.setTarget (targetLufs (s.target));
 }
 
+void MasterPage::timerCallback()
+{
+    const int sel = engine.getSelectedTake();
+    const bool hasVideo = sel >= 0 && sel < engine.getTakes().size() && engine.getTakes()[sel].video.existsAsFile();
+    if (withVideo.isVisible() != hasVideo) { withVideo.setVisible (hasVideo); resized(); }
+}
+
 void MasterPage::exportMaster()
 {
     const int take = engine.getSelectedTake();
@@ -119,28 +135,74 @@ void MasterPage::exportMaster()
         result.setText ("Select a take in the Record tab first.", juce::dontSendNotification);
         return;
     }
+    const auto video = engine.getTakes()[take].video;
+    runJob ([eng = &engine, take] (std::function<bool (float)> p) { return eng->masterAndExport (take, p); },
+            withVideo.isVisible() && withVideo.getToggleState() && video.existsAsFile() ? video : juce::File());
+}
+
+void MasterPage::masterOutsideFile()
+{
+    if (busy) return;
+    chooser = std::make_unique<juce::FileChooser> ("Master a finished song or video", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;" + VideoTools::videoWildcard());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+    {
+        const auto file = fc.getResult();
+        if (! file.existsAsFile()) return;
+        const bool isVideo = VideoTools::isVideo (file);
+        runJob ([eng = &engine, file, isVideo] (std::function<bool (float)> p)
+        {
+            if (! isVideo) return eng->masterExternalFile (file, p);
+            // the video's sound goes through the mastering chain, the picture is put back untouched afterwards
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SpasiX " + juce::String (juce::Random::getSystemRandom().nextInt()))
+                           .getChildFile (file.getFileNameWithoutExtension() + ".wav");
+            AudioEngine::ExportResult r;
+            r.message = VideoTools::extractAudio (file, tmp);
+            if (r.message.isEmpty()) r = eng->masterExternalFile (tmp, p);
+            tmp.getParentDirectory().deleteRecursively();
+            return r;
+        }, isVideo ? file : juce::File());
+    });
+}
+
+void MasterPage::runJob (std::function<AudioEngine::ExportResult (std::function<bool (float)>)> job, juce::File video)
+{
     if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
 
     busy = true;
     exportButton.setEnabled (false);
+    outsideButton.setEnabled (false);
     progress = 0;
     progressBar.setVisible (true);
-    result.setText ("Mastering...", juce::dontSendNotification);
+    result.setText (video.existsAsFile() ? "Mastering the sound of " + video.getFileName() + "..." : juce::String ("Mastering..."), juce::dontSendNotification);
 
     juce::Component::SafePointer<MasterPage> safe (this);
-    auto* eng = &engine;
-    juce::Thread::launch ([safe, eng, take]
+    juce::Thread::launch ([safe, job, video]
     {
-        auto res = eng->masterAndExport (take, [safe] (float p)
+        auto setProgress = [safe] (float p)
         {
             juce::MessageManager::callAsync ([safe, p] { if (safe != nullptr) safe->progress = p; });
             return true;
-        });
-        juce::MessageManager::callAsync ([safe, res]
+        };
+        const bool hasVideo = video.existsAsFile();
+        auto res = job ([setProgress, hasVideo] (float p) { return setProgress (hasVideo ? p * 0.8f : p); });
+
+        juce::File videoOut;
+        juce::String videoErr;
+        if (res.ok && hasVideo)
+        {
+            setProgress (0.85f);
+            videoOut = VideoTools::outputFor (video, res.wav.getParentDirectory(), res.wav.getFileNameWithoutExtension() + " (video)");
+            videoErr = VideoTools::replaceAudio (video, res.wav, videoOut);
+            setProgress (1.0f);
+        }
+
+        juce::MessageManager::callAsync ([safe, res, videoOut, videoErr]
         {
             if (safe == nullptr) return;
             safe->busy = false;
             safe->exportButton.setEnabled (true);
+            safe->outsideButton.setEnabled (true);
             safe->progressBar.setVisible (false);
             if (! res.ok) { safe->result.setText (res.message, juce::dontSendNotification); return; }
             juce::String t;
@@ -148,7 +210,10 @@ void MasterPage::exportMaster()
               << "Loudness:   " << juce::String (res.master.lufsBefore, 1) << " LUFS  ->  " << juce::String (res.master.lufsAfter, 1) << " LUFS\n"
               << "True peak:  " << juce::String (res.master.truePeakAfter, 2) << " dBTP\n"
               << "Loudness range:  " << juce::String (res.master.loudnessRangeLu, 1) << " LU\n\n"
-              << res.wav.getFileName() << "\n" << res.flac.getFileName() << "\n\n" << res.message;
+              << res.wav.getFileName() << "\n" << res.flac.getFileName() << "\n";
+            if (videoOut != juce::File())
+                t << (videoErr.isEmpty() ? "VIDEO: " + videoOut.getFileName() + "  (picture untouched, new sound)\n" : "Video not written - " + videoErr + "\n");
+            t << "\n" << res.message;
             safe->result.setText (t, juce::dontSendNotification);
         });
     });
@@ -180,6 +245,10 @@ void MasterPage::resized()
     exportButton.setBounds (btns.removeFromLeft (300));
     btns.removeFromLeft (10);
     openFolder.setBounds (btns.removeFromLeft (200));
+    l.removeFromTop (8);
+    if (withVideo.isVisible()) withVideo.setBounds (l.removeFromTop (28));
+    l.removeFromTop (6);
+    outsideButton.setBounds (l.removeFromTop (40).removeFromLeft (360));
     l.removeFromTop (10);
     progressBar.setBounds (l.removeFromTop (8));
 

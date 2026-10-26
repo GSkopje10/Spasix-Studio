@@ -51,16 +51,47 @@ LatencyTest::LatencyTest (AudioEngine& e) : engine (e)
     tap.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
     tap.onClick = [this] { engine.registerTap(); flash = 1.0f; };
     tap.setTriggeredOnMouseDown (true);
-    addAndMakeVisible (start);
-    addAndMakeVisible (tap);
+
+    delay.setRange (0.0, 500.0, 1.0);
+    delay.setTextValueSuffix (" ms");
+    delay.setColour (juce::Slider::thumbColourId, Theme::gold);
+    delay.setColour (juce::Slider::trackColourId, Theme::goldDeep);
+    delay.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 26);
+    const float current = engine.getMeasuredLatencyMs();
+    delay.setValue (current >= 0 ? current : (engine.isBluetoothOutput() ? 220.0 : 0.0), juce::dontSendNotification);
+    seenResult = engine.getLatencyTestResultMs();
+
+    typical.onClick = [this] { setCandidate (220.0f); };
+    wired.onClick   = [this] { setCandidate (0.0f); };
+    accept.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.5f));
+    accept.onClick = [this]
+    {
+        engine.setMeasuredLatencyMs ((float) delay.getValue());   // saved by the main window and used on every launch
+        if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) dw->exitModalState (1);
+    };
+    for (auto* c : std::initializer_list<juce::Component*> { &start, &tap, &delay, &typical, &wired, &accept }) addAndMakeVisible (c);
     setWantsKeyboardFocus (true);
-    setSize (560, 400);
+    setSize (600, 470);
     startTimerHz (40);
+}
+
+void LatencyTest::setCandidate (float ms) { delay.setValue (ms, juce::dontSendNotification); repaint(); }
+
+void LatencyTest::timerCallback()
+{
+    const float r = engine.getLatencyTestResultMs();
+    if (std::abs (r - seenResult) > 0.01f)
+    {
+        seenResult = r;
+        if (r >= 0) setCandidate (r);
+    }
+    repaint();
 }
 
 bool LatencyTest::keyPressed (const juce::KeyPress& k)
 {
     if (k == juce::KeyPress::spaceKey) { engine.registerTap(); flash = 1.0f; return true; }
+    if (k == juce::KeyPress::returnKey) { accept.triggerClick(); return true; }
     return false;
 }
 
@@ -68,7 +99,7 @@ void LatencyTest::launch (AudioEngine& e)
 {
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (new LatencyTest (e));
-    o.dialogTitle = "Headphone delay test";
+    o.dialogTitle = "Headphone delay";
     o.dialogBackgroundColour = Theme::panelHi;
     o.useNativeTitleBar = true;
     o.resizable = false;
@@ -84,8 +115,8 @@ void LatencyTest::paint (juce::Graphics& g)
     g.drawText ("HOW LATE ARE YOUR HEADPHONES?", r.removeFromTop (28), juce::Justification::centredLeft);
     g.setColour (Theme::textDim);
     g.setFont (Theme::font (14.0f));
-    g.drawFittedText ("Put your headphones on and press Start. You'll hear 10 clicks - tap the TAP button (or the Space bar) "
-                      "exactly when you HEAR each click. SpasiX then lines up every recording with what you hear.",
+    g.drawFittedText ("Option 1: press Start and tap (or press Space) when you HEAR each of the 10 clicks.\n"
+                      "Option 2: just set the value yourself below. Either way press \"Use this delay\" - SpasiX remembers it every time you open the app.",
                       r.removeFromTop (64), juce::Justification::topLeft, 4);
 
     r.removeFromTop (60);   // buttons
@@ -104,14 +135,22 @@ void LatencyTest::paint (juce::Graphics& g)
         flash *= 0.85f;
     }
 
-    r.removeFromTop (16);
-    const float ms = engine.getMeasuredLatencyMs();
+    r.removeFromTop (8);
+    const float res = engine.getLatencyTestResultMs();
     g.setFont (Theme::font (15.0f, true));
-    if (running)       { g.setColour (Theme::cyan);  g.drawText ("Listening for your taps... " + juce::String (engine.getLatencyTestTaps()) + " taps", r.removeFromTop (24), juce::Justification::centredLeft); }
-    else if (ms > 0)   { g.setColour (Theme::green); g.drawFittedText ("Your headphones are " + juce::String (juce::roundToInt (ms)) + " ms late. Recordings will be lined up automatically."
-                                                                       + juce::String (ms > 80 ? "\nThat's Bluetooth delay - fine for hearing the backing track, too late to hear your own voice live." : ""),
-                                                                       r.removeFromTop (60), juce::Justification::topLeft, 3); }
-    else if (ms < -1)  { g.setColour (Theme::amber); g.drawText ("Not enough taps - press Start and try again.", r.removeFromTop (24), juce::Justification::centredLeft); }
+    auto line = r.removeFromTop (40);
+    if (running)        { g.setColour (Theme::cyan);  g.drawText ("Listening for your taps... " + juce::String (engine.getLatencyTestTaps()) + " taps", line, juce::Justification::centredLeft); }
+    else if (res >= 0)  { g.setColour (Theme::green); g.drawFittedText ("Test result: " + juce::String (juce::roundToInt (res)) + " ms - adjust below if you like, then press Use this delay.", line, juce::Justification::centredLeft, 2); }
+    else if (res < -1)  { g.setColour (Theme::amber); g.drawFittedText ("Only a few taps landed. No problem - try again, or set the delay yourself below.", line, juce::Justification::centredLeft, 2); }
+
+    r.removeFromTop (4);
+    g.setColour (Theme::textDim);
+    g.setFont (Theme::font (13.0f, true));
+    g.drawText ("HEADPHONE DELAY", r.removeFromTop (18), juce::Justification::centredLeft);
+    r.removeFromTop (78);   // slider + presets
+    const float cur = engine.getMeasuredLatencyMs();
+    g.setFont (Theme::font (13.0f));
+    g.drawText (cur >= 0 ? "Currently in use: " + juce::String (juce::roundToInt (cur)) + " ms" : "No delay saved yet.", r.removeFromTop (20), juce::Justification::centredLeft);
 }
 
 void LatencyTest::resized()
@@ -122,6 +161,15 @@ void LatencyTest::resized()
     start.setBounds (b.removeFromLeft (160));
     b.removeFromLeft (16);
     tap.setBounds (b.removeFromLeft (220));
+    r.removeFromTop (30 + 8 + 40 + 4 + 18);
+    delay.setBounds (r.removeFromTop (32));
+    r.removeFromTop (8);
+    auto p = r.removeFromTop (34);
+    typical.setBounds (p.removeFromLeft (220));
+    p.removeFromLeft (10);
+    wired.setBounds (p.removeFromLeft (120));
+    r.removeFromTop (28);
+    accept.setBounds (r.removeFromTop (44).removeFromRight (220));
 }
 
 // ======================================================================= setup page
@@ -184,7 +232,7 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         const auto err = engine.setOutputDevice (name);
         if (err.isNotEmpty()) deviceStatus.setText (err, juce::dontSendNotification);
         refreshDevices();
-        if (AudioEngine::isBluetoothName (name) && engine.getMeasuredLatencyMs() <= 0)
+        if (AudioEngine::isBluetoothName (name) && engine.getMeasuredLatencyMs() < 0)
             LatencyTest::launch (engine);   // Bluetooth: measure the delay straight away
     };
 
@@ -271,13 +319,28 @@ void SetupPage::refreshDevices()
 
 void SetupPage::selectMode (RecordingMode m)
 {
-    if (engine.getSession().mode != m || engine.getSession().tracks.empty())
+    if (engine.getSession().mode == m && ! engine.getSession().tracks.empty()) { syncFromEngine(); return; }
+
+    auto apply = [this, m]
     {
         auto s = SessionSetup::defaultsFor (m);
         s.bpm = engine.getSession().bpm;
         engine.setSession (s);
+        syncFromEngine();
+    };
+    if (engine.getState() == AudioEngine::State::Recording || engine.getState() == AudioEngine::State::CountIn)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Recording", "Stop the recording before you change the mode.");
+        syncFromEngine();
+        return;
     }
-    syncFromEngine();
+    if (engine.getTakes().isEmpty() || engine.getSession().tracks.empty()) { apply(); return; }
+
+    syncFromEngine();   // keep the old card lit until the user agrees
+    Theme::confirm ("Switch to " + juce::String (toString (m)) + "?",
+                    "Your tracks and their sound settings (chains, presets) will be set up fresh for the new mode.\n"
+                    "Your recorded takes stay safe on disk.",
+                    "Switch mode", apply);
 }
 
 void SetupPage::syncFromEngine()

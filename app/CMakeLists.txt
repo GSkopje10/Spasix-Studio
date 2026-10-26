@@ -38,7 +38,8 @@ target_sources (SpasiXStudio PRIVATE
     Source/ScarlettPanel.cpp
     Source/Timeline.cpp
     Source/BandPage.cpp
-    Source/PresetLibrary.cpp)
+    Source/PresetLibrary.cpp
+    Source/VideoTools.cpp)
 
 target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_WEB_BROWSER=0

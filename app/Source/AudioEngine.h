@@ -45,6 +45,7 @@ struct Take
     double bpm = 0;
     juce::Time recorded;
     juce::File backing;          // backing / karaoke track used for this take (may not exist)
+    juce::File video;            // the video this take's sound came from (exports can put the new sound back in)
     float backingGainDb = -6.0f;
     juce::String mode;
     juce::Array<int> sources;
@@ -95,6 +96,8 @@ public:
     int  getLatencyTestTaps() const        { return (int) taps.size(); }
     float getMeasuredLatencyMs() const     { return measuredLatencyMs.load(); }   // < 0: not measured
     void setMeasuredLatencyMs (float ms)   { measuredLatencyMs = ms; }
+    /** Result of the last tap test (< 0: none yet, -2: too few taps). Only becomes the delay when the user accepts it. */
+    float getLatencyTestResultMs() const   { return testResultMs.load(); }
     juce::StringArray getInputChannelNames() const;
 
     /** All input devices the current driver can see (interface, laptop mic, headset mic...). */
@@ -239,7 +242,7 @@ private:
     std::atomic<long long> position { 0 }, countInSamples { 0 };
     long long countInTotal = 0;
     long long recordSkip = 0;                       // round-trip latency compensation
-    std::atomic<float> measuredLatencyMs { -1.0f };
+    std::atomic<float> measuredLatencyMs { -1.0f }, testResultMs { -1.0f };
     std::atomic<double> lastCallbackMs { 0.0 };
     long long testInterval = 0, testStart = 0;
     int testClicks = 0;

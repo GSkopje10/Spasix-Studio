@@ -441,7 +441,7 @@ namespace
                 const auto n = output.getText();
                 if (n.isEmpty() || n == engine.getOutputDeviceName()) return;
                 engine.setOutputDevice (n);
-                if (AudioEngine::isBluetoothName (n) && engine.getMeasuredLatencyMs() <= 0) LatencyTest::launch (engine);
+                if (AudioEngine::isBluetoothName (n) && engine.getMeasuredLatencyMs() < 0) LatencyTest::launch (engine);
                 refresh();
             };
             test.onClick = [this] { LatencyTest::launch (engine); };
@@ -456,6 +456,7 @@ namespace
                     return;
                 }
                 engine.setMonitoring (hear.getToggleState());
+                refresh();
             };
             result.setFont (Theme::font (14.0f, true));
             for (auto* c : std::initializer_list<juce::Component*> { &explain, &caption, &output, &test, &result, &hear })
@@ -482,34 +483,38 @@ namespace
                 const int i = output.getSelectedId() - 1;
                 if (i < 0 || i >= outs.size() || outs[i] == engine.getOutputDeviceName()) return;
                 engine.setOutputDevice (outs[i]);
-                if (AudioEngine::isBluetoothName (outs[i]) && engine.getMeasuredLatencyMs() <= 0) LatencyTest::launch (engine);
+                if (AudioEngine::isBluetoothName (outs[i]) && engine.getMeasuredLatencyMs() < 0) LatencyTest::launch (engine);
                 refresh();
             };
 
             const bool bt = engine.isBluetoothOutput();
-            explain.setText (bt
+            const bool handsFree = engine.getOutputDeviceName().containsIgnoreCase ("hands-free") || engine.getOutputDeviceName().containsIgnoreCase ("headset");
+            explain.setText (juce::String (handsFree
+                ? "WARNING: this is the \"Hands-Free\" (phone-call) side of your headphones - it sounds like a telephone and makes "
+                  "your recordings dull. Pick the entry WITHOUT \"Hands-Free\" (often called Stereo / Headphones).\n\n" : "")
+                + (bt
                 ? "BLUETOOTH HEADPHONES\n"
-                  "Bluetooth always arrives 150-300 ms late - physics, not settings. So with Bluetooth you hear the backing track "
-                  "and click, but not your own mic (it would sound like an echo). Lift one ear cup if you like to hear yourself.\n"
-                  "Run the delay test once: SpasiX then lines every recording up perfectly with what you heard.\n\n"
-                  "Want to hear yourself with effects and zero delay? Use wired headphones in the Scarlett's headphone socket."
+                  "Bluetooth always arrives 150-300 ms late - physics, not settings. You can still hear yourself with effects: "
+                  "your voice will just be slightly behind you, like a short echo.\n"
+                  "Set the headphone delay once (test or type it in): SpasiX then lines every recording up with what you heard, "
+                  "and remembers it every time you open the app.\n\n"
+                  "Zero delay: wired headphones in the Scarlett's headphone socket."
                 : "WIRED HEADPHONES (recommended)\n"
                   "Plug headphones into the Scarlett's headphone socket and choose the Scarlett here. "
                   "Then you can hear your voice and guitar with effects while you record.\n\n"
-                  "Never listen on the laptop speakers while a mic is on - that's what causes echo and howling.",
+                  "Never listen on the laptop speakers while a mic is on - that's what causes echo and howling."),
                 false);
-            hear.setEnabled (! bt);
-            hear.setToggleState (engine.isMonitoring() && ! bt, juce::dontSendNotification);
-            hear.setButtonText (bt ? "Hear my own mic (not available on Bluetooth - it would echo)" : "Let me hear myself with effects (headphones on!)");
+            hear.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
+            hear.setButtonText (bt ? "Let me hear myself with effects (arrives slightly late on Bluetooth)" : "Let me hear myself with effects (headphones on!)");
             refreshResult();
         }
 
         void refreshResult()
         {
             const float ms = engine.getMeasuredLatencyMs();
-            if (ms > 0) { result.setText ("Measured headphone delay: " + juce::String (juce::roundToInt (ms)) + " ms - compensated automatically.", juce::dontSendNotification);
+            if (ms >= 0) { result.setText ("Headphone delay: " + juce::String (juce::roundToInt (ms)) + " ms - compensated automatically.", juce::dontSendNotification);
                           result.setColour (juce::Label::textColourId, Theme::green); }
-            else if (engine.isBluetoothOutput()) { result.setText ("Run the delay test so your takes line up.", juce::dontSendNotification);
+            else if (engine.isBluetoothOutput()) { result.setText ("Set the headphone delay (button above) so your takes line up.", juce::dontSendNotification);
                                                    result.setColour (juce::Label::textColourId, Theme::amber); }
             else result.setText ({}, juce::dontSendNotification);
         }
@@ -533,7 +538,7 @@ namespace
         juce::TextEditor explain;
         juce::Label caption { {}, "LISTEN ON" }, result;
         juce::ComboBox output;
-        juce::TextButton test { "Headphone delay test" };
+        juce::TextButton test { "Set headphone delay..." };
         juce::ToggleButton hear;
     };
 

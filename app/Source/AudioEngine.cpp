@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "VideoTools.h"
 #include "SettingsIO.h"
 
 using namespace spasix;
@@ -299,7 +300,6 @@ juce::String AudioEngine::setOutputDevice (const juce::String& name)
             if (auto* type = deviceManager.getCurrentDeviceTypeObject())
                 err = bridge.open (*type, name, sampleRate);
     }
-    if (err.isEmpty() && isBluetoothName (name)) monitorOn = false;   // live mic through Bluetooth arrives ~200 ms late
     sendChangeMessage();
     return err;
 }
@@ -338,20 +338,22 @@ void AudioEngine::finishLatencyTest()
     std::vector<double> delays;
     {
         const juce::ScopedLock sl (lock);
+        const double intervalMs = (double) juce::jmax (1LL, testInterval) * 1000.0 / sampleRate;
         for (auto t : taps)
         {
+            if (t < testStart) continue;
             const long long k = (t - testStart) / juce::jmax (1LL, testInterval);
-            if (t < testStart || k >= testClicks) continue;
-            const double ms = (double) (t - (testStart + k * testInterval)) * 1000.0 / sampleRate;
-            if (ms > 15.0 && ms < 600.0) delays.push_back (ms);   // a tap must come after its click
+            double ms = (double) (t - (testStart + k * testInterval)) * 1000.0 / sampleRate;
+            if (ms > intervalMs - 120.0) ms -= intervalMs;   // a slightly early tap belongs to the next click
+            if (ms > -80.0 && ms < 650.0) delays.push_back (juce::jmax (0.0, ms));
         }
     }
-    if (delays.size() >= 4)
+    if (delays.size() >= 3)
     {
         std::sort (delays.begin(), delays.end());
-        measuredLatencyMs = (float) delays[delays.size() / 2];
+        testResultMs = (float) delays[delays.size() / 2];
     }
-    else measuredLatencyMs = -2.0f;   // failed: not enough taps
+    else testResultMs = -2.0f;   // too few taps - the previous delay stays in use
     sendChangeMessage();
 }
 
@@ -729,6 +731,7 @@ void AudioEngine::scanTakesOnDisk()
         t.bpm = (double) meta.getProperty ("bpm", 0.0);
         t.backing = juce::File (meta.getProperty ("backing", juce::String()).toString());
         t.backingGainDb = (float) (double) meta.getProperty ("backingGainDb", -6.0);
+        if (const auto v = meta.getProperty ("video", juce::String()).toString(); juce::File::isAbsolutePath (v)) t.video = juce::File (v);
         t.mode = meta.getProperty ("mode", juce::String()).toString();
         if (auto* src = meta["sources"].getArray()) for (auto& v : *src) t.sources.add ((int) v);
         t.chainApplied = (bool) meta.getProperty ("chainApplied", false);
@@ -1142,6 +1145,7 @@ void AudioEngine::writeTakeMeta (const Take& t)
     meta->setProperty ("sources", srcs);
     meta->setProperty ("backing", t.backing.getFullPathName());
     meta->setProperty ("backingGainDb", t.backingGainDb);
+    meta->setProperty ("video", t.video.getFullPathName());
     meta->setProperty ("chainApplied", t.chainApplied);
     meta->setProperty ("bandDone", t.bandDone);
     meta->setProperty ("exported", t.exported);
@@ -1205,8 +1209,19 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
     for (int i = 0; i < files.size(); ++i)
     {
         const auto role = i < roles.size() ? roles[i] : juce::String ("Instrument");
-        auto b = loadResampled (files[i], fs);
-        if (b.getNumSamples() == 0) return "Can't read " + files[i].getFileName();
+        juce::AudioBuffer<float> b;
+        if (VideoTools::isVideo (files[i]))
+        {
+            // take the sound out of the video; the picture stays where it is and gets the new sound on export
+            auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SpasiX video " + juce::String (juce::Random::getSystemRandom().nextInt()) + ".wav");
+            const auto err = VideoTools::extractAudio (files[i], tmp);
+            if (err.isNotEmpty()) { takeFolder.deleteRecursively(); return err; }
+            b = loadResampled (tmp, fs);
+            tmp.deleteFile();
+            if (t.video == juce::File()) t.video = files[i];
+        }
+        else b = loadResampled (files[i], fs);
+        if (b.getNumSamples() == 0) { takeFolder.deleteRecursively(); return "Can't read " + files[i].getFileName(); }
 
         if (role.startsWith ("Backing") || (int) s.tracks.size() >= maxTracks)
         {

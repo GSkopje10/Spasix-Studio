@@ -39,10 +39,12 @@ public:
     static void launch (AudioEngine& e);
 
 private:
-    void timerCallback() override { repaint(); }
+    void timerCallback() override;
+    void setCandidate (float ms);
     AudioEngine& engine;
-    juce::TextButton start { "Start test" }, tap { "TAP" };
-    float flash = 0;
+    juce::TextButton start { "Start test" }, tap { "TAP" }, accept { "Use this delay" }, typical { "Typical Bluetooth (220 ms)" }, wired { "Wired (0 ms)" };
+    juce::Slider delay { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    float flash = 0, seenResult = -1.0f;
 };
 
 class SetupPage : public juce::Component, private juce::ChangeListener, private juce::Timer
@@ -339,7 +341,7 @@ private:
     std::vector<float> trail;
 };
 
-class MasterPage : public juce::Component
+class MasterPage : public juce::Component, private juce::Timer
 {
 public:
     explicit MasterPage (AudioEngine&);
@@ -349,13 +351,19 @@ public:
 private:
     void push();
     void exportMaster();
+    void masterOutsideFile();
+    void runJob (std::function<AudioEngine::ExportResult (std::function<bool (float)>)> job, juce::File video);
+    void timerCallback() override;
 
     AudioEngine& engine;
     juce::ComboBox target;
     Knob glue { "Glue", 0, 100, 50, " %", 1 }, warmth { "Tape Warmth", 0, 100, 20, " %", 1 }, bright { "Brightness", -100, 100, 0, "", 1 },
          lowEnd { "Low End", -100, 100, 0, "", 1 }, width { "Width", 0, 200, 110, " %", 1 };
     juce::ToggleButton preview { "Preview master on playback" };
-    juce::TextButton exportButton { "Master & Export  (WAV + FLAC)" }, openFolder { "Open export folder" };
+    juce::TextButton exportButton { "Master & Export  (WAV + FLAC)" }, openFolder { "Open export folder" },
+                     outsideButton { "Master a finished song or video..." };
+    juce::ToggleButton withVideo { "Also export the video with the new sound" };
+    std::unique_ptr<juce::FileChooser> chooser;
     LoudnessView meter;
     double progress = 0;
     juce::ProgressBar progressBar { progress };
