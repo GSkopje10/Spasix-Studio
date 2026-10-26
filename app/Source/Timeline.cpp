@@ -42,7 +42,9 @@ std::vector<Timeline::Row> Timeline::buildRows() const
         if (sel < 0 || sel >= engine.getTakes().size() || ! engine.getTakes()[sel].trackFiles.isEmpty()) return out;
     }
     // a loaded take shows its own tracks (an imported song or a One Mic take may differ from today's setup)
-    const int sel = engine.getSelectedTake();
+    int sel = engine.getSelectedTake();
+    const bool songTake = sel >= 0 && sel < engine.getTakes().size() && engine.getTakes()[sel].trackFiles.isEmpty();
+    if (recordingsOnly && songTake) sel = -1;
     const bool showTake = sel >= 0 && sel < engine.getTakes().size() && engine.getState() != AudioEngine::State::Recording
                           && engine.getState() != AudioEngine::State::CountIn;
     const int numTracks = showTake ? engine.getTakes()[sel].trackFiles.size() : (int) s.tracks.size();
@@ -67,7 +69,7 @@ std::vector<Timeline::Row> Timeline::buildRows() const
         r.solo = engine.getTrackSolo (t);
         out.push_back (r);
     }
-    const auto stems = engine.getStems();
+    const auto stems = (recordingsOnly && songTake) ? std::vector<Stem> {} : engine.getStems();
     for (int i = 0; i < (int) stems.size(); ++i)
     {
         Row r;
@@ -209,7 +211,7 @@ void Timeline::paint (juce::Graphics& g)
         g.setColour (r.colour);
         g.fillRoundedRectangle (header.removeFromLeft (4.0f), 2.0f);
         auto text = header.reduced (8, 4);
-        auto buttons = text.removeFromRight (52);
+        auto buttons = text.removeFromRight (80);
         g.setColour (r.mute ? Theme::textDim : Theme::text);
         g.setFont (Theme::font (13.5f, true));
         g.drawText (r.name, text.removeFromTop (juce::jmin (20.0f, text.getHeight() * 0.55f)), juce::Justification::centredLeft);
@@ -233,6 +235,15 @@ void Timeline::paint (juce::Graphics& g)
         g.drawText ("M", mBox, juce::Justification::centred);
         g.setColour (r.solo ? Theme::bg0 : Theme::text);
         g.drawText ("S", sBox, juce::Justification::centred);
+        if (! compact && (r.track < 0 || engine.getLoadedTrack (r.track) != nullptr))
+        {
+            buttons.removeFromLeft (4);
+            auto xBox = buttons.removeFromLeft (24).withSizeKeepingCentre (22, 18);
+            g.setColour (Theme::red.withAlpha (0.35f));
+            g.fillRoundedRectangle (xBox, 4.0f);
+            g.setColour (Theme::text);
+            g.drawText ("X", xBox, juce::Justification::centred);
+        }
 
         g.setColour (Theme::bg1);
         g.fillRect (row);
@@ -296,9 +307,22 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     if (i < 0 || i >= (int) rows.size()) return;
     const auto& r = rows[(size_t) i];
     const float localX = e.position.x;
-    const float buttonsLeft = headerW - 4 - 8 - 52;
+    const float buttonsLeft = headerW - 4 - 8 - 80;
     const bool onMute = localX >= buttonsLeft && localX < buttonsLeft + 26;
     const bool onSolo = localX >= buttonsLeft + 28 && localX < buttonsLeft + 54;
+    const bool onDelete = localX >= buttonsLeft + 56 && localX < buttonsLeft + 82;
+    if (onDelete && (r.track < 0 || engine.getLoadedTrack (r.track) != nullptr) && engine.getSelectedTake() >= 0)
+    {
+        const int take = engine.getSelectedTake();
+        const auto ref = r;
+        Theme::confirm ("Delete " + r.name + "?", "This removes the recording / part from your computer. It can't be undone.", "Delete",
+                        [this, take, ref]
+                        {
+                            if (ref.track >= 0) engine.deleteTrack (take, ref.track);
+                            else engine.deleteStem (take, ref.stem);
+                        });
+        return;
+    }
     if (! onMute && ! onSolo) return;
 
     if (r.track >= 0)

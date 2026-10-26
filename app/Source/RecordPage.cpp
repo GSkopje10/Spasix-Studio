@@ -134,6 +134,7 @@ void TrackLane::paint (juce::Graphics& g)
 
 RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
 {
+    timeline.setRecordingsOnly (true);
     songLabel.setFont (Theme::font (12.0f, true));
     songLabel.setColour (juce::Label::textColourId, Theme::textDim);
     songName.setText (engine.getSongName(), false);
@@ -349,8 +350,52 @@ void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
     takeList.repaint();
 }
 
+void RecordPage::checkInputs()
+{
+    const auto chk = engine.takeInputCheck();
+    if (! chk.pending || chk.take < 0 || chk.take >= engine.getTakes().size()) return;
+    const auto take = engine.getTakes()[chk.take];
+    const auto& sess = engine.getSession();
+    auto inputOf = [&] (int t) { return "Input " + juce::String ((t < (int) sess.tracks.size() ? sess.tracks[(size_t) t].inputChannel : t) + 1); };
+    auto nameOf = [&] (int t) { return t < take.trackNames.size() ? take.trackNames[t] : "Track " + juce::String (t + 1); };
+
+    if (chk.active.size() == 1)
+    {
+        const int a = chk.active.front();
+        juce::StringArray silent;
+        for (int t : chk.silent) silent.add (nameOf (t) + " (" + inputOf (t) + ")");
+        auto* w = new juce::AlertWindow ("Only " + inputOf (a) + " had sound",
+            "This take only has sound on " + inputOf (a) + " - the '" + nameOf (a) + "' track.\n"
+            + silent.joinIntoString (", ") + " recorded silence.\n\nWhat was plugged into " + inputOf (a) + "?\n"
+            "SpasiX will name and treat the track correctly, remove the silent one, and record the same way next time.",
+            juce::MessageBoxIconType::QuestionIcon);
+        w->addButton ("My guitar", 1);
+        w->addButton ("My voice / mic", 2);
+        w->addButton ("Leave it", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        const int takeIndex = chk.take;
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, takeIndex, a] (int r)
+        {
+            if (r == 1) engine.keepOnlyTrack (takeIndex, a, spasix::SourceType::AcousticGuitarDI, "Guitar");
+            else if (r == 2) engine.keepOnlyTrack (takeIndex, a, spasix::SourceType::Vocal, "Lead Vocal");
+        }), true);
+    }
+    else
+    {
+        juce::StringArray silent;
+        for (int t : chk.silent) silent.add (nameOf (t));
+        const auto list = chk.silent;
+        const int takeIndex = chk.take;
+        Theme::confirm ("Silent track", silent.joinIntoString (", ") + " recorded silence (nothing plugged in, or the gain is down). Remove it from this take?",
+                        "Remove", [this, takeIndex, list]
+                        {
+                            for (auto it = list.rbegin(); it != list.rend(); ++it) engine.deleteTrack (takeIndex, *it);
+                        });
+    }
+}
+
 void RecordPage::timerCallback()
 {
+    if (engine.getState() == AudioEngine::State::Stopped) checkInputs();
     const auto st = engine.getState();
     timeLabel.setText (formatTime (engine.getPositionSec()), juce::dontSendNotification);
     juce::String s;

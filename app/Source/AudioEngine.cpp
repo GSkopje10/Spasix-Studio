@@ -502,6 +502,9 @@ void AudioEngine::prepareProcessors()
     }
     bleed.prepare (sampleRate);
     master.prepare (sampleRate, maxBlock);
+    safety.prepare (sampleRate, 2, 1.5f);
+    safety.setCeilingDb (-1.0f);
+    safety.setReleaseMs (80.0f);
     stemTmpL.assign ((size_t) juce::jmax (8192, maxBlock), 0.0f);
     stemTmpR.assign ((size_t) juce::jmax (8192, maxBlock), 0.0f);
     for (auto& ls : loadedStems) if (ls->hasChain) ls->chain.set (ls->info.rack, sampleRate, juce::jmax (8192, maxBlock));
@@ -535,7 +538,11 @@ void AudioEngine::setSession (const SessionSetup& s)
         const bool sourceChanged = (size_t) t >= oldSources.size() || oldSources[(size_t) t] != session.tracks[(size_t) t].source;
         if (modeChanged || sourceChanged)
         {
-            settings[(size_t) t] = defaultSettingsFor (session.tracks[(size_t) t].source);
+            // recordings start clean: what the mic heard, no effects until you add them
+            ChannelSettings clean;
+            clean.hpfOn = false;
+            clean.compOn = false;
+            settings[(size_t) t] = clean;
             strips[(size_t) t].setSettings (settings[(size_t) t]);
             strips[(size_t) t].reset();
         }
@@ -702,6 +709,79 @@ void AudioEngine::finishRecording()
     pendingTake.reports.resize ((size_t) pendingTake.trackFiles.size());
     takes.add (pendingTake);
     selectTake (takes.size() - 1);
+
+    // which inputs actually got sound? (a guitar in the vocal input leaves the other track silent)
+    InputCheck c;
+    c.take = takes.size() - 1;
+    for (int t = 0; t < juce::jmin (maxTracks, pendingTake.trackFiles.size()); ++t)
+    {
+        const auto& b = loaded[(size_t) t];
+        const float pk = b.getNumSamples() > 0 ? b.getMagnitude (0, 0, b.getNumSamples()) : 0.0f;
+        (pk < juce::Decibels::decibelsToGain (-45.0f) ? c.silent : c.active).push_back (t);
+    }
+    c.pending = ! c.silent.empty() && ! c.active.empty();
+    if (c.pending) inputCheck = c;
+}
+
+void AudioEngine::deleteTrack (int takeIndex, int track)
+{
+    if (state != State::Stopped) stop();
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    auto t = takes[takeIndex];
+    if (track < 0 || track >= t.trackFiles.size()) return;
+    if (t.trackFiles.size() == 1 && t.stems.empty()) { t.folder.deleteRecursively(); scanTakesOnDisk(); if (takes.size() > 0) selectTake (takes.size() - 1); return; }
+    t.trackFiles[track].deleteFile();
+    if (track < t.sources.size()) t.sources.remove (track);
+    writeTakeMeta (t);
+    scanTakesOnDisk();
+    for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
+}
+
+void AudioEngine::deleteStem (int takeIndex, int stem)
+{
+    if (state != State::Stopped) stop();
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    auto t = takes[takeIndex];
+    // the loaded list skips retired band parts: find the stem by file
+    const auto shown = getStems();
+    if (stem < 0 || stem >= (int) shown.size()) return;
+    const auto file = shown[(size_t) stem].file;
+    for (size_t i = 0; i < t.stems.size(); ++i)
+        if (t.stems[i].file == file) { t.stems.erase (t.stems.begin() + (long) i); break; }
+    file.deleteFile();
+    if (t.trackFiles.isEmpty() && t.stems.empty()) { t.folder.deleteRecursively(); scanTakesOnDisk(); return; }
+    writeTakeMeta (t);
+    scanTakesOnDisk();
+    for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
+}
+
+void AudioEngine::keepOnlyTrack (int takeIndex, int track, SourceType source, const juce::String& name)
+{
+    if (state != State::Stopped) stop();
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    auto t = takes[takeIndex];
+    if (track < 0 || track >= t.trackFiles.size()) return;
+    const auto keep = t.trackFiles[track];
+    for (int i = 0; i < t.trackFiles.size(); ++i) if (i != track) t.trackFiles[i].deleteFile();
+    const auto renamed = t.folder.getChildFile (juce::File::createLegalFileName (name) + ".wav");
+    if (renamed != keep) { renamed.deleteFile(); keep.moveFileTo (renamed); }
+    t.sources.clear();
+    t.sources.add ((int) source);
+    writeTakeMeta (t);
+
+    // next takes record the same way: this input, this kind of source
+    auto s = session;
+    TrackSetup tr;
+    tr.name = name.toStdString();
+    tr.source = source;
+    tr.inputChannel = track < (int) session.tracks.size() ? session.tracks[(size_t) track].inputChannel : track;
+    s.tracks = { tr };
+    s.mode = source == SourceType::Vocal ? RecordingMode::VocalOnly : RecordingMode::GuitarOnly;
+    s.bleedCancel = false;
+    setSession (s);
+
+    scanTakesOnDisk();
+    for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
 }
 
 double AudioEngine::getPositionSec() const { return (double) position.load() / sampleRate; }
@@ -1370,6 +1450,7 @@ void AudioEngine::saveMix()
     }
     SettingsIO::set (o, "tracks", tracks);
     SettingsIO::set (o, "master", SettingsIO::toVar (masterSettings));
+    SettingsIO::set (o, "cleanDefaults", true);
     auto folder = getSongFolder();
     folder.createDirectory();
     folder.getChildFile ("mix.json").replaceWithText (juce::JSON::toString (o));
@@ -1392,6 +1473,25 @@ void AudioEngine::loadMix()
             for (int i = 0; i < juce::jmin (maxTracks, arr->size()); ++i)
             {
                 settings[(size_t) i] = SettingsIO::channelFromVar (arr->getReference (i));
+                // older versions put an automatic chain on every new track; if it's still exactly that, start clean
+                if (! o.hasProperty ("cleanDefaults") && i < (int) session.tracks.size())
+                {
+                    const auto def = defaultSettingsFor (session.tracks[(size_t) i].source);
+                    auto same = [] (const ChannelSettings& a, const ChannelSettings& d)
+                    {
+                        auto va = SettingsIO::toVar (a), vd = SettingsIO::toVar (d);
+                        for (auto* k : { "faderDb", "pan", "mute" }) { va.getDynamicObject()->removeProperty (k); vd.getDynamicObject()->removeProperty (k); }
+                        return juce::JSON::toString (va) == juce::JSON::toString (vd);
+                    };
+                    if (same (settings[(size_t) i], def))
+                    {
+                        ChannelSettings clean;
+                        clean.hpfOn = false;
+                        clean.compOn = false;
+                        clean.faderDb = settings[(size_t) i].faderDb; clean.pan = settings[(size_t) i].pan; clean.mute = settings[(size_t) i].mute;
+                        settings[(size_t) i] = clean;
+                    }
+                }
                 strips[(size_t) i].setSettings (settings[(size_t) i]);
                 strips[(size_t) i].setBpm (session.bpm);
             }
@@ -1678,6 +1778,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             master.process (mixL, mixR, numSamples);
     }
 
+    // what you hear: volume, then a transparent safety limiter (exports are rendered separately and never touched)
+    {
+        const float g = outputGain.load();
+        juce::FloatVectorOperations::multiply (mixL, g, numSamples);
+        juce::FloatVectorOperations::multiply (mixR, g, numSamples);
+        safety.process (mixL, mixR, numSamples);
+    }
     meterLufs.process (mixL, mixR, numSamples);
     masterLufs = meterLufs.getLufs();
     masterPeakL = juce::jmax (bufferPeak (mixL, numSamples), masterPeakL.load() * 0.9f);

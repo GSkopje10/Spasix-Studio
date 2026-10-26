@@ -158,6 +158,7 @@ public:
     void importAudio();
     std::vector<int> recordedTakes() const;
     void visibilityChanged() override;
+    void checkInputs();
     std::function<void (const juce::File& wholeSong)> onImported;   // after a successful import; the file when it was one finished song
 private:
     void deleteTake();

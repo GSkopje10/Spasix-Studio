@@ -131,6 +131,19 @@ MainComponent::MainComponent()
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
     engine.setMonitoring (false);   // never start by playing the mic back
+    engine.setOutputVolumeDb ((float) props().getDoubleValue ("outputVolumeDb", -6.0));
+    volume.setSliderStyle (juce::Slider::LinearHorizontal);
+    volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 58, 20);
+    volume.setRange (-40.0, 6.0, 0.5);
+    volume.setTextValueSuffix (" dB");
+    volume.setDoubleClickReturnValue (true, -6.0);
+    volume.setValue (engine.getOutputVolumeDb(), juce::dontSendNotification);
+    volume.setTooltip ("How loud you hear it (speakers / headphones). Doesn't change your recordings or exports.");
+    volume.onValueChange = [this] { engine.setOutputVolumeDb ((float) volume.getValue()); props().setValue ("outputVolumeDb", volume.getValue()); };
+    volumeLabel.setFont (Theme::font (11.0f, true));
+    volumeLabel.setColour (juce::Label::textColourId, Theme::textDim);
+    addAndMakeVisible (volume);
+    addAndMakeVisible (volumeLabel);
     engine.loadMix();               // the song's chains, tracks and master settings
 
     guide = std::make_unique<GuideOverlay> (engine,
@@ -199,7 +212,7 @@ void MainComponent::setMode (Mode m)
     else if (m == Mode::Import) { modePages = { &sound, &master }; tabs.setNames ({ "Sound", "Master & Export" }); }
     else modePages.clear();
     for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
-                                                             &transportInfo, &meterL, &meterR, &homeButton })
+                                                             &transportInfo, &meterL, &meterR, &homeButton, &volume, &volumeLabel })
         c->setVisible (m != Mode::Home);
     recButton.setVisible (rec);
     guideButton.setVisible (rec);
@@ -458,6 +471,10 @@ void MainComponent::resized()
     fxButton.setBounds (t2.removeFromLeft (80));
     t2.removeFromLeft (16);
     auto meters = t2.removeFromRight (200);
+    t2.removeFromRight (12);
+    auto vol = t2.removeFromRight (210);
+    volumeLabel.setBounds (vol.removeFromLeft (58));
+    volume.setBounds (vol);
     meterL.setBounds (meters.removeFromTop (meters.getHeight() / 2).reduced (0, 3));
     meterR.setBounds (meters.reduced (0, 3));
     t2.removeFromRight (12);

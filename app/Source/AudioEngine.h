@@ -155,6 +155,21 @@ public:
     // ------------------------------------------------ stems (selected take)
     juce::String addStems (int takeIndex, const std::vector<StemAudio>& stems, const juce::String& group);
     void removeStems (int takeIndex, const juce::String& group);
+
+    /** Deletes one recorded track (its file) from a take; the take goes when its last track goes. */
+    void deleteTrack (int takeIndex, int track);
+    /** Deletes one stem (AI part / imported file) from a take. */
+    void deleteStem (int takeIndex, int stem);
+    /** After a take where only one input had sound: keep that track as `name` / `source`, drop the silent ones. */
+    void keepOnlyTrack (int takeIndex, int track, spasix::SourceType source, const juce::String& name);
+
+    /** Set after a recording when some inputs were silent and others weren't (the UI asks what was plugged in). */
+    struct InputCheck { bool pending = false; int take = -1; std::vector<int> silent, active; };
+    InputCheck takeInputCheck() { auto c = inputCheck; inputCheck = {}; return c; }
+
+    /** What you hear: output volume (dB) with a safety limiter so speakers never get a harsh, clipped sound. */
+    void setOutputVolumeDb (float db)   { outputGain = juce::Decibels::decibelsToGain (db); }
+    float getOutputVolumeDb() const     { return juce::Decibels::gainToDecibels (outputGain.load()); }
     std::vector<Stem> getStems() const;
     void setStem (int stemIndex, const Stem& s);
     const juce::AudioBuffer<float>* getLoadedStem (int stemIndex) const;
@@ -238,13 +253,16 @@ private:
     std::array<spasix::ChannelSettings, maxTracks> settings;
     spasix::BleedCanceller bleed;
     spasix::MasteringChain master;
+    spasix::Limiter safety;
+    std::atomic<float> outputGain { 0.5f };   // -6 dB: comfortable on laptop speakers
+    InputCheck inputCheck;
     spasix::MasterSettings masterSettings;
     spasix::MomentaryLoudness meterLufs;
 
     juce::AudioBuffer<float> scratch, mixBuffer;
 
     std::atomic<State> state { State::Stopped };
-    std::atomic<bool> monitorOn { false }, monitorFx { true }, clickOn { false }, countInOn { true }, masterPreview { false };
+    std::atomic<bool> monitorOn { false }, monitorFx { false }, clickOn { false }, countInOn { true }, masterPreview { false };
     std::atomic<long long> position { 0 }, countInSamples { 0 };
     long long countInTotal = 0;
     long long recordSkip = 0;                       // round-trip latency compensation

@@ -652,8 +652,8 @@ namespace
         }
 
         juce::String title() const override    { return "Choose your sound"; }
-        juce::String subtitle() const override { return "A starting point for every track. Change it any time in Mix - or let the AI Producer tune it to your voice."; }
-        void entered() override                { if (state.styleChosen) apply (state.style); else apply (SoundStyle::Pop); }
+        juce::String subtitle() const override { return "Optional. Your recordings are always clean - this only picks a starting sound you can change on the Sound tab."; }
+        void entered() override                { if (state.styleChosen) apply (state.style); }   // nothing is applied until you pick one
 
         void apply (SoundStyle style)
         {

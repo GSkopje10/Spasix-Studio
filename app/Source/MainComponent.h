@@ -89,7 +89,8 @@ private:
     std::unique_ptr<GuideOverlay> guide;
     juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" };
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
-    juce::Label transportInfo, deviceInfo, nextText;
+    juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
+    juce::Slider volume;
     juce::TextButton nextButton, fxButton { "FX ON" };
     std::function<void()> nextAction;
     Timeline overview { engine };
