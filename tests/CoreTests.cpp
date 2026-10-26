@@ -421,6 +421,101 @@ int main()
         CHECK (correct >= 6);
     });
 
+    // A generated live performance: strummed chords that drift in tempo, quiet intro, verses, louder repeated chorus, bridge.
+    struct GenSong { std::vector<float> audio; std::vector<double> beats; std::vector<SectionType> barType; };
+    auto makeSong = [] (double bpm, double driftPct, bool triplet, int keyShift, unsigned seed)
+    {
+        GenSong g;
+        std::mt19937 rng (seed);
+        std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+        const int verse[4][3] = { { 60, 64, 67 }, { 57, 60, 64 }, { 53, 57, 60 }, { 55, 59, 62 } };   // C Am F G
+        const int chorus[4][3] = { { 53, 57, 60 }, { 55, 59, 62 }, { 60, 64, 67 }, { 52, 55, 59 } };  // F G C Em
+        const int bridge[4][3] = { { 57, 60, 64 }, { 52, 55, 59 }, { 53, 57, 60 }, { 53, 57, 60 } };  // Am Em F F
+        struct Part { SectionType t; int bars; float level; const int (*prog)[3]; };
+        const std::vector<Part> form { { SectionType::Intro, 4, 0.35f, verse }, { SectionType::Verse, 8, 0.6f, verse }, { SectionType::Chorus, 8, 1.0f, chorus },
+                                       { SectionType::Verse, 8, 0.6f, verse }, { SectionType::Chorus, 8, 1.0f, chorus }, { SectionType::Bridge, 4, 0.7f, bridge },
+                                       { SectionType::Chorus, 8, 1.0f, chorus } };
+        // beat times with a slow tempo drift, like a live player
+        double t = 0.3;
+        int totalBars = 0;
+        for (auto& p : form) totalBars += p.bars;
+        for (int b = 0; b <= totalBars * 4; ++b)
+        {
+            g.beats.push_back (t);
+            const double local = bpm * (1.0 + driftPct / 100.0 * std::sin (2.0 * kPi * b / 48.0));
+            t += 60.0 / local;
+        }
+        g.audio.assign ((size_t) ((t + 1.0) * fs), 0.0f);
+        int bar = 0;
+        for (auto& p : form)
+            for (int k = 0; k < p.bars; ++k, ++bar)
+            {
+                g.barType.push_back (p.t);
+                const auto& ch = p.prog[k % 4];
+                for (int q = 0; q < 4; ++q)
+                {
+                    const double b0 = g.beats[(size_t) (bar * 4 + q)], b1 = g.beats[(size_t) (bar * 4 + q + 1)];
+                    const int subs = triplet ? 3 : 2;
+                    for (int sub = 0; sub < subs; ++sub)
+                    {
+                        const double st = b0 + (b1 - b0) * sub / subs;
+                        const float acc = (sub == 0 ? 1.0f : 0.45f) * (q == 0 ? 1.15f : 1.0f) * p.level;
+                        const size_t s0 = (size_t) (st * fs);
+                        for (size_t i = 0; i < (size_t) (0.6 * fs) && s0 + i < g.audio.size(); ++i)
+                        {
+                            const double tt = (double) i / fs;
+                            float v = 0;
+                            for (int n = 0; n < 3; ++n)
+                            {
+                                const double hz = 440.0 * std::pow (2.0, (ch[n] + keyShift - 69) / 12.0);
+                                const double strum = n * 0.012;
+                                if (tt < strum) continue;
+                                for (int h = 1; h <= 4; ++h) v += (float) (0.06 / h * std::sin (2.0 * kPi * hz * h * (tt - strum)));
+                            }
+                            v *= (float) std::exp (-tt * 6.0);
+                            if (i < (size_t) (0.004 * fs)) v += 0.15f * u (rng) * acc;   // pick noise
+                            g.audio[s0 + i] += v * acc;
+                        }
+                    }
+                }
+            }
+        return g;
+    };
+
+    test ("song analysis follows live tempo, finds the beat, feel and chorus (any song)", [&]
+    {
+        struct Case { double bpm, drift; bool triplet; int key; };
+        for (const Case c : { Case { 72, 3, false, 0 }, Case { 96, 2, false, 5 }, Case { 120, 2, false, -3 }, Case { 64, 3, true, 2 } })
+        {
+            const auto g = makeSong (c.bpm, c.drift, c.triplet, c.key, 7);
+            const auto s = analyseSong ({ g.audio.data() }, (int) g.audio.size(), fs);
+            // beats: every true beat has a tracked beat close to it
+            int hit = 0;
+            for (double tb : g.beats)
+            {
+                double best = 1e9;
+                for (double b : s.beats) best = std::min (best, std::abs (b - tb));
+                if (best < 0.06) ++hit;
+            }
+            const double ratio = s.bpm / c.bpm;
+            int chorusRight = 0, bars = 0;
+            for (int b = 0; b < (int) g.barType.size(); ++b)
+            {
+                const double mid = 0.5 * (g.beats[(size_t) b * 4] + g.beats[(size_t) b * 4 + 4]);
+                const auto* sc = s.sectionAt (s.barAt (mid));
+                const bool isChorus = sc != nullptr && sc->type == SectionType::Chorus;
+                chorusRight += isChorus == (g.barType[(size_t) b] == SectionType::Chorus) ? 1 : 0;
+                ++bars;
+            }
+            std::printf ("    %.0f bpm%s -> %.1f bpm, feel %s, beats %d/%zu, chorus bars right %d/%d, %zu sections\n", c.bpm, c.triplet ? " 12/8" : "",
+                         s.bpm, s.tripletFeel ? "12/8" : "straight", hit, g.beats.size(), chorusRight, bars, s.sections.size());
+            CHECK (std::abs (ratio - 1.0) < 0.06);
+            CHECK (hit > (int) g.beats.size() * 85 / 100);
+            CHECK (s.tripletFeel == c.triplet);
+            CHECK (chorusRight > bars * 75 / 100);
+        }
+    });
+
     test ("PSOLA shifts pitch, keeps length", []
     {
         auto v = singNotes ({ 57 }, 1.5, 0.0, 0.3f);
@@ -435,32 +530,62 @@ int main()
         CHECK_NEAR (sum / std::max (1, voiced), expect, 6.0);
     });
 
-    test ("backing vocals and arrangement render", []
+    test ("backing vocal plan follows sections and style; stems render clean", []
     {
-        auto v = singNotes ({ 60, 62, 64, 65, 67, 65, 64, 62 }, 0.6, 0.2, 0.3f);
+        auto v = singNotes ({ 60, 62, 64, 65, 67, 65, 64, 62, 60, 64, 67, 72 }, 0.6, 0.25, 0.3f);
         SongAnalysis s; s.bpm = 100; s.keyRoot = 0; s.keyMinor = false; s.durationSec = v.size() / fs;
-        for (int b = 0; b < 3; ++b) { Chord c; c.root = b == 1 ? 7 : 0; s.chords.push_back (c); s.barEnergy.push_back (b == 2 ? 1.0f : 0.2f); }
+        for (double t = 0; t < s.durationSec + 2.0; t += 0.6) s.beats.push_back (t);
+        for (int b = 0; b < 4; ++b) { Chord c; c.root = b == 1 ? 7 : (b == 3 ? 5 : 0); s.chords.push_back (c); s.barEnergy.push_back (b >= 2 ? 1.0f : 0.3f); }
+        s.sections = { { SectionType::Verse, 0, 2, 1 }, { SectionType::Chorus, 2, 2, 1 } };
+
+        for (int style = 0; style <= (int) ProductionStyle::Modern; ++style)
         {
-            BackingVocalOptions loud; loud.harmonyAbove = false;   // default: only the louder parts
-            const auto st = makeBackingVocals (v.data(), (int) v.size(), fs, s, loud);
-            double e = 0; for (float x : st[0].audio) e += (double) x * x;
-            CHECK (e > 1.0);   // a steady performance still gets backing vocals
+            const auto plan = suggestBackingVocals (s, (ProductionStyle) style);
+            CHECK (plan.sections.size() == 2 && plan.reasons.size() == 2);
+            CHECK (plan.sections[1].any());                         // every style sings on the chorus
+            CHECK (plan.sections[1].harmonyHigh || plan.sections[1].harmonyLow);
         }
-        BackingVocalOptions bo; bo.loudPartsOnly = false; bo.harmonyBelow = true;
-        const auto bv = makeBackingVocals (v.data(), (int) v.size(), fs, s, bo);
-        CHECK (bv.size() == 4);
+        // pop: nothing in verse 1, doubles + harmony on the chorus - and silence where the plan says so
+        const auto plan = suggestBackingVocals (s, ProductionStyle::Pop);
+        CHECK (! plan.sections[0].any());
+        const auto bv = makeBackingVocals (v.data(), (int) v.size(), fs, s, plan);
+        CHECK (bv.size() >= 3);
+        const int chorusStart = (int) (s.barStart (2) * fs) + (int) (0.2 * fs), verseEnd = (int) (s.barStart (2) * fs) - (int) (0.2 * fs);
         for (auto& st : bv)
         {
-            bool fin = true; double e = 0;
-            for (float x : st.audio) { fin &= std::isfinite (x); e += (double) x * x; }
+            bool fin = true; double eVerse = 0, eChorus = 0;
+            for (size_t i = 0; i < st.audio.size(); ++i)
+            {
+                fin &= std::isfinite (st.audio[i]);
+                if ((int) i < verseEnd) eVerse += (double) st.audio[i] * st.audio[i];
+                else if ((int) i > chorusStart) eChorus += (double) st.audio[i] * st.audio[i];
+            }
             CHECK (fin);
-            CHECK (e > 1.0);
+            CHECK (eChorus > 0.5);
+            CHECK (eVerse < eChorus * 0.01);
         }
-        for (int style = 0; style <= (int) SoundStyle::LoFi; ++style)
+        // harmony above stays above the lead, in a chord tone
+        BackingVocalPlan all; all.sections = { SectionVocals { false, true, false, false, false }, SectionVocals { false, true, false, false, false } };
+        const auto h = makeBackingVocals (v.data(), (int) v.size(), fs, s, all);
+        const auto fl = trackPitch (v.data(), (int) v.size(), fs), fh = trackPitch (h[0].audio.data(), (int) h[0].audio.size(), fs);
+        int above = 0, cnt = 0;
+        for (size_t i = 0; i < std::min (fl.size(), fh.size()); ++i)
+            if (fl[i].hz > 0 && fh[i].hz > 0 && fl[i].confidence > 0.8f && fh[i].confidence > 0.8f) { ++cnt; above += fh[i].hz > fl[i].hz * 1.12f ? 1 : 0; }
+        CHECK (cnt > 50 && above > cnt * 8 / 10);
+
+        // echoes answer after lines, not on top of them
+        BackingVocalPlan ech; ech.sections = { SectionVocals { false, false, false, false, true }, SectionVocals { false, false, false, false, true } };
+        auto lines = singNotes ({ 60, 64, 67, 65, 62, 60 }, 0.7, 0.6, 0.3f);   // sung lines with breaths between them
+        const auto e = makeBackingVocals (lines.data(), (int) lines.size(), fs, s, ech);
+        double ee = 0; for (float x : e[0].audio) ee += (double) x * x;
+        CHECK (e.size() == 1 && e[0].name == "Echoes" && ee > 0.01);
+
+        for (int style = 0; style <= (int) ProductionStyle::Modern; ++style)
         {
-            ArrangeOptions ao; ao.style = (SoundStyle) style;
+            ArrangeOptions ao; ao.style = (ProductionStyle) style;
             const auto stems = arrangeSong (s, fs, (int) v.size(), ao);
             CHECK (stems.size() == 4);
+            CHECK (stems[0].name == instrumentNames ((ProductionStyle) style)[0]);
             for (auto& st : stems)
             {
                 bool fin = true; float pk = 0;
@@ -469,6 +594,37 @@ int main()
                 CHECK (pk > 0.001f && pk < 2.0f);
             }
         }
+    });
+
+    test ("AI band hits the live beat, not a fixed grid", [&]
+    {
+        const auto g = makeSong (84, 4, false, 0, 3);
+        const auto s = analyseSong ({ g.audio.data() }, (int) g.audio.size(), fs);
+        ArrangeOptions ao; ao.style = ProductionStyle::Pop; ao.bass = ao.keys = ao.pad = false; ao.energy = 1.0f;
+        const auto stems = arrangeSong (s, fs, (int) g.audio.size(), ao);
+        CHECK (stems.size() == 1);
+        if (stems.empty()) return;
+        // find drum onsets and compare with the true (drifting) beats
+        const auto& d = stems[0].left;
+        const int hop = (int) (0.005 * fs);
+        std::vector<double> onsets;
+        double prev = 0;
+        for (size_t i = 0; i + (size_t) hop < d.size(); i += (size_t) hop)
+        {
+            double e = 0; for (int k = 0; k < hop; ++k) e += (double) d[i + (size_t) k] * d[i + (size_t) k];
+            if (e > prev * 4.0 && e > 1e-3) onsets.push_back ((double) i / fs);
+            prev = e;
+        }
+        int close = 0, cnt = 0;
+        for (double o : onsets)
+        {
+            double best = 1e9;
+            for (double tb : g.beats) best = std::min (best, std::abs (o - tb));
+            for (size_t k = 0; k + 1 < g.beats.size(); ++k) best = std::min (best, std::abs (o - 0.5 * (g.beats[k] + g.beats[k + 1])));
+            ++cnt; close += best < 0.04 ? 1 : 0;
+        }
+        std::printf ("    %d drum hits, %d on the live beat grid\n", cnt, close);
+        CHECK (cnt > 50 && close > cnt * 85 / 100);
     });
 
     test ("AI ranks chains for a voice", []

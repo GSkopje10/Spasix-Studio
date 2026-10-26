@@ -36,11 +36,26 @@ std::vector<Timeline::Row> Timeline::buildRows() const
 {
     std::vector<Row> out;
     const auto& s = engine.getSession();
-    for (int t = 0; t < (int) s.tracks.size() && t < AudioEngine::maxTracks; ++t)
+    // a loaded take shows its own tracks (an imported song or a One Mic take may differ from today's setup)
+    const int sel = engine.getSelectedTake();
+    const bool showTake = sel >= 0 && sel < engine.getTakes().size() && engine.getState() != AudioEngine::State::Recording
+                          && engine.getState() != AudioEngine::State::CountIn;
+    const int numTracks = showTake ? engine.getTakes()[sel].trackFiles.size() : (int) s.tracks.size();
+    for (int t = 0; t < numTracks && t < AudioEngine::maxTracks; ++t)
     {
         Row r;
-        r.name = juce::String (s.tracks[(size_t) t].name);
-        r.sub = spasix::toString (s.tracks[(size_t) t].source);
+        if (showTake)
+        {
+            const auto& tk = engine.getTakes().getReference (sel);
+            r.name = tk.trackNames[t];
+            r.sub = t < tk.sources.size() ? juce::String (spasix::toString ((spasix::SourceType) tk.sources[t]))
+                                          : (t < (int) s.tracks.size() ? juce::String (spasix::toString (s.tracks[(size_t) t].source)) : juce::String());
+        }
+        else
+        {
+            r.name = juce::String (s.tracks[(size_t) t].name);
+            r.sub = spasix::toString (s.tracks[(size_t) t].source);
+        }
         r.colour = trackColour (t);
         r.track = t;
         r.mute = engine.getTrackSettings (t).mute;
@@ -52,7 +67,8 @@ std::vector<Timeline::Row> Timeline::buildRows() const
     {
         Row r;
         r.name = stems[(size_t) i].name;
-        r.sub = stems[(size_t) i].group == "vocals" ? "AI backing vocal" : stems[(size_t) i].group == "band" ? "AI band" : "Imported";
+        r.sub = stems[(size_t) i].group == "vocals" ? "AI backing vocal" : stems[(size_t) i].group == "band" ? "AI band"
+              : stems[(size_t) i].group == "song" ? "Full song (stereo)" : "Imported";
         r.colour = stemColour (stems[(size_t) i]);
         r.stem = i;
         r.mute = stems[(size_t) i].mute;

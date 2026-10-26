@@ -217,6 +217,23 @@ private:
 
 // ======================================================================= AI Band
 
+/** The AI's backing vocal plan, one row per song section: click a section name to correct its type,
+    click a part to switch it on / off. */
+class SectionPlanView : public juce::Component
+{
+public:
+    void set (const spasix::SongAnalysis* s, spasix::BackingVocalPlan* p) { song = s; plan = p; repaint(); }
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    std::function<void()> onPlanChanged, onSectionsChanged;
+    static constexpr int rowH = 34;
+
+private:
+    const spasix::SongAnalysis* song = nullptr;
+    spasix::BackingVocalPlan* plan = nullptr;
+    juce::Rectangle<float> chip (int row, int part) const;
+};
+
 class BandPage : public juce::Component, private juce::ChangeListener, private juce::Timer
 {
 public:
@@ -228,30 +245,38 @@ public:
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
-    void analyse (std::function<void()> then = {});
+    void analyse (double tempoHint = 0, std::function<void()> then = {});
+    void selectStyle (spasix::ProductionStyle s);
+    void suggestPlan();
     void createVocals();
     void createBand();
     void setBusy (const juce::String& what);
     std::vector<std::vector<float>> readTracks (const Take& t, double& fs, int& n) const;
+    int leadTrack (const Take& t) const;
 
     AudioEngine& engine;
     spasix::SongAnalysis song;
+    spasix::BackingVocalPlan plan;
+    spasix::ProductionStyle productionStyle = spasix::ProductionStyle::Pop;
     int analysedTake = -1;
     bool busy = false;
     float spin = 0;
     juce::String busyText;
     unsigned variation = 1;
+    std::vector<double> taps;
 
-    juce::TextButton analyseButton { "Analyse song" }, halfButton { "Tempo / 2" }, doubleButton { "Tempo x 2" };
-    juce::TextButton vocalsButton { "Create backing vocals" }, bandButton { "Create my band" }, variationButton { "New variation" };
+    juce::OwnedArray<juce::TextButton> styleButtons;
+    juce::Label styleInfo;
+    juce::TextButton analyseButton { "Analyse song" }, halfButton { "Tempo / 2" }, doubleButton { "Tempo x 2" }, tapButton { "Tap tempo" };
+    juce::TextButton vocalsButton { "Sing my backing vocals" }, suggestButton { "AI suggestion" };
+    juce::TextButton bandButton { "Create my band" }, variationButton { "New variation" };
     juce::TextButton skipButton { "Skip - keep it just me" }, playButton { "Play" }, stopButton { "Stop" };
-    juce::ToggleButton doubles { "Doubles (left + right)" }, harmonyUp { "Harmony a 3rd above" }, harmonyDown { "Harmony below" },
-                       octave { "Octave below" }, choruses { "Only in the louder parts (choruses)" };
-    juce::ToggleButton drums { "Drums" }, bass { "Bass" }, keys { "Keys" }, pad { "Pad / strings" };
-    juce::ComboBox style;
+    SectionPlanView planView;
+    juce::Viewport planScroll;
+    juce::ToggleButton drums { "Drums" }, bass { "Bass" }, keys { "Keys" }, pad { "Pad" };
     juce::Slider energy;
-    juce::Label energyLabel { {}, "Energy" }, status;
-    juce::Rectangle<int> songPanel, vocalPanel, bandPanel;
+    juce::Label energyLabel { {}, "ENERGY" }, status, planHint;
+    juce::Rectangle<int> styleRow, songPanel, vocalPanel, bandPanel;
 };
 
 // ======================================================================= Mix

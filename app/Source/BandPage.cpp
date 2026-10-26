@@ -5,10 +5,138 @@
 
 using namespace spasix;
 
+// ======================================================================= section plan view
+
+namespace
+{
+    const char* partNames[5] = { "Doubles", "Harmony high", "Harmony low", "Octave low", "Echoes" };
+
+    bool& partRef (SectionVocals& v, int part)
+    {
+        switch (part)
+        {
+            case 0: return v.doubles;
+            case 1: return v.harmonyHigh;
+            case 2: return v.harmonyLow;
+            case 3: return v.octaveLow;
+            default: return v.echoes;
+        }
+    }
+
+    juce::Colour sectionColour (SectionType t)
+    {
+        switch (t)
+        {
+            case SectionType::Intro:     return Theme::cyan.withAlpha (0.6f);
+            case SectionType::Verse:     return Theme::violet;
+            case SectionType::PreChorus: return Theme::magenta;
+            case SectionType::Chorus:    return Theme::gold;
+            case SectionType::Bridge:    return Theme::green;
+            case SectionType::Outro:     return Theme::cyan.withAlpha (0.6f);
+        }
+        return Theme::violet;
+    }
+
+    void renumber (SongAnalysis& s)
+    {
+        int counts[6] = {};
+        for (auto& sc : s.sections) sc.number = ++counts[(int) sc.type];
+    }
+}
+
+juce::Rectangle<float> SectionPlanView::chip (int row, int part) const
+{
+    const float x0 = 150.0f, w = (getWidth() - x0) / 5.0f;
+    return { x0 + part * w + 2, (float) (row * rowH + 26 + 4), w - 4, (float) rowH - 8 };
+}
+
+void SectionPlanView::paint (juce::Graphics& g)
+{
+    if (song == nullptr || plan == nullptr || song->sections.empty()) return;
+    g.setFont (Theme::font (11.0f, true));
+    g.setColour (Theme::textDim);
+    g.drawText ("SECTION", 0, 0, 140, 22, juce::Justification::centredLeft);
+    for (int p = 0; p < 5; ++p) g.drawText (juce::String (partNames[p]).toUpperCase(), chip (0, p).withY (0).withHeight (22).toNearestInt(), juce::Justification::centred);
+
+    for (int r = 0; r < (int) song->sections.size() && r < (int) plan->sections.size(); ++r)
+    {
+        const auto& sc = song->sections[(size_t) r];
+        auto row = juce::Rectangle<float> (0, (float) (r * rowH + 26), (float) getWidth(), (float) rowH);
+        if (r % 2 == 0) { g.setColour (Theme::bg1.withAlpha (0.5f)); g.fillRoundedRectangle (row, 6.0f); }
+        auto name = row.withWidth (140).reduced (4, 4);
+        g.setColour (sectionColour (sc.type).withAlpha (0.25f));
+        g.fillRoundedRectangle (name, 6.0f);
+        g.setColour (sectionColour (sc.type));
+        g.fillRoundedRectangle (name.withWidth (4), 2.0f);
+        g.setColour (Theme::text);
+        g.setFont (Theme::font (13.0f, true));
+        g.drawText (juce::String (sc.name()), name.withTrimmedLeft (10).withTrimmedRight (40), juce::Justification::centredLeft);
+        g.setColour (Theme::textDim);
+        g.setFont (Theme::font (10.0f));
+        g.drawText ("bar " + juce::String (sc.firstBar + 1), name.withTrimmedRight (4), juce::Justification::centredRight);
+
+        for (int p = 0; p < 5; ++p)
+        {
+            const bool on = partRef (plan->sections[(size_t) r], p);
+            auto c = chip (r, p);
+            g.setColour (on ? Theme::magenta.withAlpha (0.75f) : Theme::bg1);
+            g.fillRoundedRectangle (c, 6.0f);
+            g.setColour (on ? Theme::text : Theme::line);
+            g.drawRoundedRectangle (c, 6.0f, 1.0f);
+            g.setFont (Theme::font (12.0f, on));
+            g.drawText (on ? "ON" : "-", c, juce::Justification::centred);
+        }
+    }
+}
+
+void SectionPlanView::mouseDown (const juce::MouseEvent& e)
+{
+    if (song == nullptr || plan == nullptr) return;
+    const int r = (e.y - 26) / rowH;
+    if (r < 0 || r >= (int) song->sections.size() || r >= (int) plan->sections.size()) return;
+    if (e.x < 140)
+    {
+        // correct the section type: the AI can mistake a quiet chorus for a verse
+        juce::PopupMenu m;
+        m.addSectionHeader ("This part is a...");
+        for (int t = 0; t <= (int) SectionType::Outro; ++t)
+            m.addItem (t + 1, toString ((SectionType) t), true, song->sections[(size_t) r].type == (SectionType) t);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this, r] (int res)
+        {
+            if (res <= 0 || song == nullptr) return;
+            auto* s = const_cast<SongAnalysis*> (song);
+            s->sections[(size_t) r].type = (SectionType) (res - 1);
+            renumber (*s);
+            if (onSectionsChanged) onSectionsChanged();
+            repaint();
+        });
+        return;
+    }
+    for (int p = 0; p < 5; ++p)
+        if (chip (r, p).contains (e.position))
+        {
+            auto& v = partRef (plan->sections[(size_t) r], p);
+            v = ! v;
+            if (onPlanChanged) onPlanChanged();
+            repaint();
+            return;
+        }
+}
+
+// ======================================================================= band page
+
 BandPage::BandPage (AudioEngine& e) : engine (e)
 {
-    for (int i = 0; i <= (int) SoundStyle::LoFi; ++i) style.addItem (toString ((SoundStyle) i), i + 1);
-    style.setSelectedId (1, juce::dontSendNotification);
+    for (int i = 0; i <= (int) ProductionStyle::Modern; ++i)
+    {
+        auto* b = styleButtons.add (new juce::TextButton (toString ((ProductionStyle) i)));
+        b->setClickingTogglesState (false);
+        b->onClick = [this, i] { selectStyle ((ProductionStyle) i); };
+        addAndMakeVisible (b);
+    }
+    styleInfo.setFont (Theme::font (14.0f));
+    styleInfo.setColour (juce::Label::textColourId, Theme::text);
+
     energy.setSliderStyle (juce::Slider::LinearHorizontal);
     energy.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     energy.setRange (0.0, 1.0, 0.01);
@@ -17,16 +145,36 @@ BandPage::BandPage (AudioEngine& e) : engine (e)
     energyLabel.setColour (juce::Label::textColourId, Theme::textDim);
     status.setFont (Theme::font (14.0f, true));
     status.setJustificationType (juce::Justification::centredLeft);
+    planHint.setFont (Theme::font (13.0f));
+    planHint.setColour (juce::Label::textColourId, Theme::textDim);
+    planHint.setJustificationType (juce::Justification::topLeft);
 
-    for (auto* t : { &doubles, &harmonyUp, &choruses, &drums, &bass, &keys, &pad }) t->setToggleState (true, juce::dontSendNotification);
+    for (auto* t : { &drums, &bass, &keys, &pad }) t->setToggleState (true, juce::dontSendNotification);
 
     analyseButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     vocalsButton.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.4f));
     bandButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
 
     analyseButton.onClick = [this] { analyse(); };
-    halfButton.onClick = [this] { if (song.bpm > 0) { song.bpm /= 2; repaint(); } };
-    doubleButton.onClick = [this] { if (song.bpm > 0) { song.bpm *= 2; repaint(); } };
+    halfButton.onClick = [this] { if (song.bpm > 0) analyse (song.bpm / 2.0); };
+    doubleButton.onClick = [this] { if (song.bpm > 0) analyse (song.bpm * 2.0); };
+    tapButton.setTooltip ("Tap along with your song 4 times or more - SpasiX re-tracks the beat at your tempo.");
+    tapButton.setTriggeredOnMouseDown (true);
+    tapButton.onClick = [this]
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        if (! taps.empty() && now - taps.back() > 2.5) taps.clear();
+        taps.push_back (now);
+        if (taps.size() < 4) { status.setText ("Keep tapping... " + juce::String ((int) taps.size()), juce::dontSendNotification); return; }
+        std::vector<double> d;
+        for (size_t i = 1; i < taps.size(); ++i) d.push_back (taps[i] - taps[i - 1]);
+        std::sort (d.begin(), d.end());
+        const double bpm = 60.0 / d[d.size() / 2];
+        status.setText ("Tapped " + juce::String (bpm, 1) + " bpm", juce::dontSendNotification);
+        if (taps.size() >= 6) { taps.clear(); analyse (bpm); }
+    };
+    suggestButton.setTooltip ("Reset the plan to what the AI suggests for this song and style.");
+    suggestButton.onClick = [this] { suggestPlan(); };
     vocalsButton.onClick = [this] { createVocals(); };
     bandButton.onClick = [this] { createBand(); };
     variationButton.onClick = [this] { ++variation; createBand(); };
@@ -38,27 +186,72 @@ BandPage::BandPage (AudioEngine& e) : engine (e)
     };
     playButton.onClick = [this] { engine.startPlayback(); };
     stopButton.onClick = [this] { engine.stop(); };
+    planView.onSectionsChanged = [this] { suggestPlan(); repaint(); };
+    planScroll.setViewedComponent (&planView, false);
+    planScroll.setScrollBarsShown (true, false);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &analyseButton, &halfButton, &doubleButton, &vocalsButton, &bandButton, &variationButton,
-                                                             &skipButton, &playButton, &stopButton, &doubles, &harmonyUp, &harmonyDown, &octave,
-                                                             &choruses, &drums, &bass, &keys, &pad, &style, &energy, &energyLabel, &status })
+    for (auto* c : std::initializer_list<juce::Component*> { &styleInfo, &analyseButton, &halfButton, &doubleButton, &tapButton, &vocalsButton, &suggestButton,
+                                                             &bandButton, &variationButton, &skipButton, &playButton, &stopButton, &planScroll, &planHint,
+                                                             &drums, &bass, &keys, &pad, &energy, &energyLabel, &status })
         addAndMakeVisible (c);
+    selectStyle (ProductionStyle::Pop);
     engine.addChangeListener (this);
     startTimerHz (20);
 }
 
 BandPage::~BandPage() { engine.removeChangeListener (this); }
 
+void BandPage::selectStyle (ProductionStyle s)
+{
+    productionStyle = s;
+    for (int i = 0; i < styleButtons.size(); ++i)
+    {
+        const bool on = i == (int) s;
+        styleButtons[i]->setColour (juce::TextButton::buttonColourId, on ? Theme::goldDeep : Theme::bg1);
+        styleButtons[i]->setColour (juce::TextButton::textColourOffId, on ? Theme::text : Theme::textDim);
+    }
+    styleInfo.setText (describe (s), juce::dontSendNotification);
+    const auto names = instrumentNames (s);
+    drums.setButtonText (juce::String (names[0]).fromFirstOccurrenceOf ("AI ", false, false));
+    bass.setButtonText (juce::String (names[1]).fromFirstOccurrenceOf ("AI ", false, false));
+    keys.setButtonText (juce::String (names[2]).fromFirstOccurrenceOf ("AI ", false, false));
+    pad.setButtonText (juce::String (names[3]).fromFirstOccurrenceOf ("AI ", false, false));
+    suggestPlan();
+}
+
+void BandPage::suggestPlan()
+{
+    plan = suggestBackingVocals (song, productionStyle);
+    planView.set (&song, &plan);
+    if (song.sections.empty())
+        planHint.setText ("Analyse your song: SpasiX finds the verses and choruses and suggests where backing vocals go.", juce::dontSendNotification);
+    else
+    {
+        juce::StringArray why;
+        for (auto& r : plan.reasons) why.addIfNotAlreadyThere ("- " + juce::String (r));
+        planHint.setText ("AI SUGGESTION (" + juce::String (toString (productionStyle)) + "): click a part to switch it on / off, click a section name to correct it.\n" + why.joinIntoString ("\n"),
+                          juce::dontSendNotification);
+    }
+    repaint();
+}
+
 void BandPage::changeListenerCallback (juce::ChangeBroadcaster*)
 {
-    if (engine.getSelectedTake() != analysedTake) { song = SongAnalysis(); analysedTake = -2; repaint(); }
+    if (engine.getSelectedTake() != analysedTake && analysedTake != -1)
+    {
+        song = SongAnalysis();
+        analysedTake = -1;
+        suggestPlan();
+    }
 }
 
 void BandPage::timerCallback()
 {
     if (busy) { spin += 0.15f; repaint (status.getBounds().expanded (40, 4)); }
     const bool haveTake = engine.getSelectedTake() >= 0;
-    for (auto* b : { &analyseButton, &vocalsButton, &bandButton, &variationButton, &skipButton }) b->setEnabled (haveTake && ! busy);
+    const bool analysed = haveTake && analysedTake == engine.getSelectedTake() && song.bpm > 0;
+    for (auto* b : { &analyseButton, &vocalsButton, &bandButton, &skipButton }) b->setEnabled (haveTake && ! busy);
+    for (auto* b : { &halfButton, &doubleButton, &tapButton, &suggestButton, &variationButton }) b->setEnabled (analysed && ! busy);
 }
 
 void BandPage::setBusy (const juce::String& what)
@@ -74,45 +267,67 @@ std::vector<std::vector<float>> BandPage::readTracks (const Take& t, double& fs,
     std::vector<std::vector<float>> out;
     juce::AudioFormatManager fm; fm.registerBasicFormats();
     n = 0;
-    for (auto& f : t.trackFiles)
+    auto add = [&] (const juce::File& f)
     {
         std::unique_ptr<juce::AudioFormatReader> r { fm.createReaderFor (f) };
-        if (r == nullptr) { out.emplace_back(); continue; }
-        juce::AudioBuffer<float> b (1, (int) r->lengthInSamples);
-        r->read (&b, 0, (int) r->lengthInSamples, 0, true, false);
+        if (r == nullptr) { out.emplace_back(); return; }
+        juce::AudioBuffer<float> b ((int) juce::jmax (1u, r->numChannels), (int) r->lengthInSamples);
+        r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
+        if (b.getNumChannels() > 1) { b.addFrom (0, 0, b, 1, 0, b.getNumSamples()); b.applyGain (0, 0, b.getNumSamples(), 0.5f); }
         fs = r->sampleRate;
         n = juce::jmax (n, b.getNumSamples());
         out.emplace_back (b.getReadPointer (0), b.getReadPointer (0) + b.getNumSamples());
-    }
+    };
+    for (auto& f : t.trackFiles) add (f);
+    // a song imported as one stereo file: analyse that
+    if (t.trackFiles.isEmpty()) for (auto& st : t.stems) if (st.group == "song" || st.group == "import") add (st.file);
     for (auto& v : out) v.resize ((size_t) n, 0.0f);
     return out;
 }
 
-void BandPage::analyse (std::function<void()> then)
+int BandPage::leadTrack (const Take& take) const
+{
+    const auto& sess = engine.getSession();
+    for (int i = 0; i < take.trackNames.size(); ++i)
+    {
+        const auto src = i < take.sources.size() ? (SourceType) take.sources[i]
+                                                 : (i < (int) sess.tracks.size() ? sess.tracks[(size_t) i].source : SourceType::Generic);
+        if (src == SourceType::Vocal || src == SourceType::OneMicCombined || src == SourceType::PhoneOrLaptopMic
+            || take.trackNames[i].containsIgnoreCase ("vocal")) return i;
+    }
+    return -1;
+}
+
+void BandPage::analyse (double tempoHint, std::function<void()> then)
 {
     const int ti = engine.getSelectedTake();
     if (ti < 0 || busy) return;
-    setBusy ("Listening to your song: tempo, key and chords...");
+    setBusy (tempoHint > 0 ? "Following your song at " + juce::String (tempoHint, 1) + " bpm..." : juce::String ("Listening to your song: beat, key, chords and sections..."));
     const auto take = engine.getTakes()[ti];
-    const double knownBpm = take.bpm;
+    // the tempo is only known for sure when the take was recorded to the click
+    const double knownBpm = tempoHint > 0 || ! take.clickUsed ? 0.0 : take.bpm;
     juce::Component::SafePointer<BandPage> safe (this);
-    juce::Thread::launch ([safe, take, knownBpm, ti, then, this]
+    juce::Thread::launch ([safe, take, knownBpm, tempoHint, ti, then, this]
     {
         double fs = 48000; int n = 0;
         const auto tracks = readTracks (take, fs, n);
         std::vector<const float*> ptrs;
         for (auto& v : tracks) if (! v.empty()) ptrs.push_back (v.data());
-        auto result = analyseSong (ptrs, n, fs, knownBpm);
+        auto result = analyseSong (ptrs, n, fs, knownBpm, 4, tempoHint);
         juce::MessageManager::callAsync ([safe, result, ti, then]
         {
             if (safe == nullptr) return;
             safe->song = result;
             safe->analysedTake = ti;
             safe->setBusy ({});
-            safe->status.setText ("Found: " + juce::String (result.bpm, 1) + " bpm, " + juce::String (result.keyName())
-                                  + ". Check the chords below - then add vocals or a band.", juce::dontSendNotification);
+            int choruses = 0;
+            for (auto& sc : result.sections) choruses += sc.type == SectionType::Chorus ? 1 : 0;
+            safe->status.setText ("Found " + juce::String (result.bpm, 1) + " bpm" + (result.tripletFeel ? " (12/8 feel)" : "") + ", " + juce::String (result.keyName())
+                                  + ", " + juce::String ((int) result.sections.size()) + " sections, " + juce::String (choruses) + " chorus"
+                                  + (choruses == 1 ? "" : "es") + ". Wrong tempo? Use x2, / 2 or Tap.", juce::dontSendNotification);
             safe->status.setColour (juce::Label::textColourId, Theme::green);
-            safe->repaint();
+            safe->suggestPlan();
+            safe->resized();
             if (then) then();
         });
     });
@@ -122,38 +337,32 @@ void BandPage::createVocals()
 {
     const int ti = engine.getSelectedTake();
     if (ti < 0 || busy) return;
-    if (analysedTake != ti) { analyse ([this] { createVocals(); }); return; }
+    if (analysedTake != ti) { analyse (0, [this] { createVocals(); }); return; }
 
     const auto take = engine.getTakes()[ti];
-    int lead = -1;
-    const auto& sess = engine.getSession();
-    for (int i = 0; i < take.trackNames.size(); ++i)
-    {
-        const bool vocalByType = i < take.sources.size() ? (SourceType) take.sources[i] == SourceType::Vocal
-                                                         : (i < (int) sess.tracks.size() && sess.tracks[(size_t) i].source == SourceType::Vocal);
-        if (vocalByType || take.trackNames[i].containsIgnoreCase ("vocal")) { lead = i; break; }
-    }
+    const int lead = leadTrack (take);
     if (lead < 0)
     {
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Backing vocals",
-            "This take has no vocal track. Record (or import) a lead vocal first - the harmonies are built from your voice.");
+            take.trackFiles.isEmpty() ? "This take is a finished song. Backing vocals are sung from a separate lead vocal track - import or record your vocal on its own."
+                                      : "This take has no vocal track. Record (or import) a lead vocal first - the harmonies are built from your voice.");
         return;
     }
+    bool anyPart = false;
+    for (auto& v : plan.sections) anyPart |= v.any();
+    if (! anyPart && ! song.sections.empty()) { status.setText ("The plan is empty - switch on a part, or press AI suggestion.", juce::dontSendNotification); return; }
 
     auto go = [this, ti, take, lead]
     {
-        BackingVocalOptions o;
-        o.doubles = doubles.getToggleState(); o.harmonyAbove = harmonyUp.getToggleState();
-        o.harmonyBelow = harmonyDown.getToggleState(); o.octaveBelow = octave.getToggleState();
-        o.loudPartsOnly = choruses.getToggleState();
         const auto s = song;
+        const auto p = plan;
         setBusy ("Singing your backing vocals... (this takes a moment)");
         juce::Component::SafePointer<BandPage> safe (this);
-        juce::Thread::launch ([safe, ti, take, lead, o, s, this]
+        juce::Thread::launch ([safe, ti, take, lead, s, p, this]
         {
             double fs = 48000; int n = 0;
             const auto tracks = readTracks (take, fs, n);
-            const auto stems = makeBackingVocals (tracks[(size_t) lead].data(), n, fs, s, o);
+            const auto stems = makeBackingVocals (tracks[(size_t) lead].data(), n, fs, s, p);
             std::vector<StemAudio> out;
             for (auto& st : stems) out.push_back ({ juce::String (st.name), st.audio, {}, st.gainDb, st.pan, true });
             juce::MessageManager::callAsync ([safe, ti, out]
@@ -161,35 +370,45 @@ void BandPage::createVocals()
                 if (safe == nullptr) return;
                 const auto err = safe->engine.addStems (ti, out, "vocals");
                 safe->setBusy ({});
-                safe->status.setText (err.isEmpty() ? juce::String ((int) out.size()) + " backing vocal parts added - press Play to hear them." : err,
+                safe->status.setText (err.isEmpty() ? juce::String ((int) out.size()) + " backing vocal parts added - press Play. Adjust them in the Mix tab." : err,
                                       juce::dontSendNotification);
                 safe->status.setColour (juce::Label::textColourId, err.isEmpty() ? Theme::green : Theme::red);
             });
         });
     };
 
-    bool existing = false;
-    for (auto& st : take.stems) existing |= st.group == "vocals";
-    if (existing) Theme::confirm ("Replace backing vocals?", "This take already has AI backing vocals. Create new ones instead?", "Replace", go);
-    else go();
+    const auto src = lead < take.sources.size() ? (SourceType) take.sources[lead] : SourceType::Vocal;
+    auto checkExisting = [this, take, go]
+    {
+        bool existing = false;
+        for (auto& st : take.stems) existing |= st.group == "vocals";
+        if (existing) Theme::confirm ("Replace backing vocals?", "This take already has AI backing vocals. Create new ones instead?", "Replace", go);
+        else go();
+    };
+    if (src == SourceType::OneMicCombined || src == SourceType::PhoneOrLaptopMic)
+        Theme::confirm ("One mic for voice and guitar",
+                        "Your voice and guitar are on the same track, so the backing singers would copy the guitar too and sound smeared.\n"
+                        "For clean harmonies record the vocal on its own (Vocals + Guitar mode, or vocals over a backing track).",
+                        "Try anyway", checkExisting);
+    else checkExisting();
 }
 
 void BandPage::createBand()
 {
     const int ti = engine.getSelectedTake();
     if (ti < 0 || busy) return;
-    if (analysedTake != ti) { analyse ([this] { createBand(); }); return; }
+    if (analysedTake != ti) { analyse (0, [this] { createBand(); }); return; }
 
     auto go = [this, ti]
     {
         ArrangeOptions o;
-        o.style = (SoundStyle) (style.getSelectedId() - 1);
+        o.style = productionStyle;
         o.drums = drums.getToggleState(); o.bass = bass.getToggleState(); o.keys = keys.getToggleState(); o.pad = pad.getToggleState();
         o.energy = (float) energy.getValue();
         o.seed = variation;
         const auto s = song;
         const auto take = engine.getTakes()[ti];
-        setBusy ("Your band is playing along... (this takes a moment)");
+        setBusy ("Your " + juce::String (toString (productionStyle)) + " band is playing along... (this takes a moment)");
         juce::Component::SafePointer<BandPage> safe (this);
         juce::Thread::launch ([safe, ti, take, o, s, this]
         {
@@ -203,7 +422,7 @@ void BandPage::createBand()
                 if (safe == nullptr) return;
                 const auto err = safe->engine.addStems (ti, out, "band");
                 safe->setBusy ({});
-                safe->status.setText (err.isEmpty() ? "Band added: " + juce::String ((int) out.size()) + " instruments. Press Play - try New variation for another take."
+                safe->status.setText (err.isEmpty() ? "Band added: " + juce::String ((int) out.size()) + " instruments following your timing. Press Play - New variation for another take."
                                                     : err, juce::dontSendNotification);
                 safe->status.setColour (juce::Label::textColourId, err.isEmpty() ? Theme::green : Theme::red);
             });
@@ -219,49 +438,58 @@ void BandPage::createBand()
 void BandPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, songPanel.toFloat(), "1. Your song", Theme::violet);
-    Theme::drawPanel (g, vocalPanel.toFloat(), "2. AI backing vocals", Theme::magenta);
+    Theme::drawPanel (g, vocalPanel.toFloat(), "2. AI backing vocals - where they sing", Theme::magenta);
     Theme::drawPanel (g, bandPanel.toFloat(), "3. AI band", Theme::gold);
 
-    // song facts + chord chips
+    g.setColour (Theme::textDim);
+    g.setFont (Theme::font (11.0f, true));
+    g.drawText ("PRODUCTION STYLE", styleRow.removeFromTop (16), juce::Justification::centredLeft);
+
     auto r = songPanel.reduced (20, 14).withTrimmedTop (34 + 44 + 8).toFloat();
     if (song.bpm <= 0 || analysedTake != engine.getSelectedTake())
     {
         g.setColour (Theme::textDim);
         g.setFont (Theme::font (14.0f));
         g.drawFittedText (engine.getSelectedTake() < 0 ? "Record or import a take first." :
-                          "Press Analyse: SpasiX finds the tempo, key and chords of your take. The AI vocals and band follow them.",
-                          r.toNearestInt(), juce::Justification::topLeft, 4);
-        return;
+                          "Press Analyse: SpasiX follows your timing beat by beat, finds the key, chords, verses and choruses. "
+                          "The backing vocals and band follow them.",
+                          r.toNearestInt(), juce::Justification::topLeft, 5);
     }
-    auto facts = r.removeFromTop (60);
-    auto fact = [&] (juce::Rectangle<float> a, const juce::String& label, const juce::String& value)
+    else
     {
-        g.setColour (Theme::bg1); g.fillRoundedRectangle (a.reduced (3), 8.0f);
+        auto facts = r.removeFromTop (60);
+        auto fact = [&] (juce::Rectangle<float> a, const juce::String& label, const juce::String& value)
+        {
+            g.setColour (Theme::bg1); g.fillRoundedRectangle (a.reduced (3), 8.0f);
+            g.setColour (Theme::textDim); g.setFont (Theme::font (11.0f, true));
+            g.drawText (label, a.removeFromTop (a.getHeight() * 0.42f), juce::Justification::centredBottom);
+            g.setColour (Theme::text); g.setFont (Theme::font (17.0f, true));
+            g.drawText (value, a, juce::Justification::centred);
+        };
+        const float fw = facts.getWidth() / 3.0f;
+        fact (facts.removeFromLeft (fw), "TEMPO", juce::String (song.bpm, 1));
+        fact (facts.removeFromLeft (fw), "KEY", juce::String (song.keyName()));
+        fact (facts, "FEEL", song.tripletFeel ? "12/8" : "4/4");
+        r.removeFromTop (42);   // tempo buttons
         g.setColour (Theme::textDim); g.setFont (Theme::font (11.0f, true));
-        g.drawText (label, a.removeFromTop (a.getHeight() * 0.42f), juce::Justification::centredBottom);
-        g.setColour (Theme::text); g.setFont (Theme::font (18.0f, true));
-        g.drawText (value, a, juce::Justification::centred);
-    };
-    const float fw = facts.getWidth() / 3.0f;
-    fact (facts.removeFromLeft (fw), "TEMPO", juce::String (song.bpm, 1) + " bpm");
-    fact (facts.removeFromLeft (fw), "KEY", juce::String (song.keyName()));
-    fact (facts, "BARS", juce::String ((int) song.chords.size()));
-    r.removeFromTop (42);   // tempo buttons
-    g.setColour (Theme::textDim); g.setFont (Theme::font (11.0f, true));
-    g.drawText ("CHORDS (one per bar)", r.removeFromTop (18), juce::Justification::centredLeft);
-    const float cw = 52.0f, ch = 30.0f;
-    float x = r.getX(), y = r.getY();
-    for (size_t i = 0; i < song.chords.size(); ++i)
-    {
-        if (x + cw > r.getRight()) { x = r.getX(); y += ch + 6; }
-        if (y + ch > r.getBottom()) break;
-        const float e = i < song.barEnergy.size() ? song.barEnergy[i] : 0.5f;
-        auto chip = juce::Rectangle<float> (x, y, cw - 6, ch);
-        g.setColour (Theme::violet.withAlpha (0.15f + 0.45f * e));
-        g.fillRoundedRectangle (chip, 6.0f);
-        g.setColour (Theme::text); g.setFont (Theme::font (13.0f, true));
-        g.drawText (juce::String (song.chords[i].name()), chip, juce::Justification::centred);
-        x += cw;
+        g.drawText ("CHORDS BY SECTION", r.removeFromTop (18), juce::Justification::centredLeft);
+        const float cw = 46.0f, ch = 26.0f;
+        float x = r.getX(), y = r.getY();
+        for (int i = 0; i < song.numBars(); ++i)
+        {
+            const Section* sc = song.sectionAt (i);
+            if (sc != nullptr && sc->firstBar == i && i > 0) { x = r.getX(); y += ch + 10; }
+            if (x + cw > r.getRight()) { x = r.getX(); y += ch + 4; }
+            if (y + ch > r.getBottom()) break;
+            auto chipR = juce::Rectangle<float> (x, y, cw - 4, ch);
+            const auto col = sc != nullptr ? sectionColour (sc->type) : Theme::violet;
+            g.setColour (col.withAlpha (0.25f));
+            g.fillRoundedRectangle (chipR, 5.0f);
+            if (sc != nullptr && sc->firstBar == i) { g.setColour (col); g.fillRoundedRectangle (chipR.withWidth (3), 1.5f); }
+            g.setColour (Theme::text); g.setFont (Theme::font (12.0f, true));
+            g.drawText (juce::String (song.chords[(size_t) i].name()), chipR, juce::Justification::centred);
+            x += cw;
+        }
     }
 
     if (busy)
@@ -286,41 +514,56 @@ void BandPage::resized()
     status.setBounds (bottom);
     r.removeFromBottom (10);
 
-    const int w = r.getWidth() / 3;
-    songPanel = r.removeFromLeft (w).withTrimmedRight (6);
-    vocalPanel = r.removeFromLeft (w).reduced (6, 0);
-    bandPanel = r.withTrimmedLeft (6);
+    styleRow = r.removeFromTop (60);
+    {
+        auto sr = styleRow.withTrimmedTop (18);
+        for (auto* b : styleButtons) { b->setBounds (sr.removeFromLeft (120).reduced (0, 2)); sr.removeFromLeft (8); }
+        sr.removeFromLeft (10);
+        styleInfo.setBounds (sr);
+    }
+    r.removeFromTop (8);
+
+    const int w = r.getWidth();
+    songPanel = r.removeFromLeft (w * 30 / 100).withTrimmedRight (6);
+    bandPanel = r.removeFromRight (w * 24 / 100).withTrimmedLeft (6);
+    vocalPanel = r.reduced (6, 0);
 
     {
         auto p = songPanel.reduced (20, 14).withTrimmedTop (34);
-        analyseButton.setBounds (p.removeFromTop (40).removeFromLeft (200));
+        analyseButton.setBounds (p.removeFromTop (40).removeFromLeft (180));
         p.removeFromTop (8 + 60 + 4);
         auto tb = p.removeFromTop (34);
-        halfButton.setBounds (tb.removeFromLeft (110));
+        const int bw = (tb.getWidth() - 16) / 3;
+        halfButton.setBounds (tb.removeFromLeft (bw));
         tb.removeFromLeft (8);
-        doubleButton.setBounds (tb.removeFromLeft (110));
+        doubleButton.setBounds (tb.removeFromLeft (bw));
+        tb.removeFromLeft (8);
+        tapButton.setBounds (tb);
     }
     {
         auto p = vocalPanel.reduced (20, 14).withTrimmedTop (34);
-        for (auto* t : { &doubles, &harmonyUp, &harmonyDown, &octave, &choruses }) { t->setBounds (p.removeFromTop (30)); p.removeFromTop (4); }
-        p.removeFromTop (12);
-        vocalsButton.setBounds (p.removeFromTop (44).removeFromLeft (260));
+        auto b = p.removeFromBottom (44);
+        vocalsButton.setBounds (b.removeFromLeft (240));
+        b.removeFromLeft (8);
+        suggestButton.setBounds (b.removeFromLeft (140));
+        p.removeFromBottom (10);
+        const int rows = juce::jmax (1, (int) song.sections.size());
+        const int fullH = 26 + rows * SectionPlanView::rowH;
+        const int tableH = juce::jmin (p.getHeight() * 6 / 10, fullH);
+        planScroll.setBounds (p.removeFromTop (tableH));
+        planView.setSize (planScroll.getWidth() - (fullH > tableH ? planScroll.getScrollBarThickness() : 0), fullH);
+        p.removeFromTop (8);
+        planHint.setBounds (p);
     }
     {
         auto p = bandPanel.reduced (20, 14).withTrimmedTop (34);
-        style.setBounds (p.removeFromTop (34).removeFromLeft (220));
-        p.removeFromTop (10);
-        auto row1 = p.removeFromTop (30);
-        drums.setBounds (row1.removeFromLeft (row1.getWidth() / 2)); bass.setBounds (row1);
-        auto row2 = p.removeFromTop (30);
-        keys.setBounds (row2.removeFromLeft (row2.getWidth() / 2)); pad.setBounds (row2);
+        for (auto* t : { &drums, &bass, &keys, &pad }) { t->setBounds (p.removeFromTop (30)); p.removeFromTop (2); }
         p.removeFromTop (8);
         energyLabel.setBounds (p.removeFromTop (18));
         energy.setBounds (p.removeFromTop (28));
         p.removeFromTop (12);
-        auto b = p.removeFromTop (44);
-        bandButton.setBounds (b.removeFromLeft (190));
-        b.removeFromLeft (8);
-        variationButton.setBounds (b.removeFromLeft (150));
+        bandButton.setBounds (p.removeFromTop (44));
+        p.removeFromTop (8);
+        variationButton.setBounds (p.removeFromTop (38));
     }
 }

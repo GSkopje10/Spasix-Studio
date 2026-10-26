@@ -590,6 +590,7 @@ bool AudioEngine::startRecording()
     pendingTake.number = number;
     pendingTake.folder = takeFolder;
     pendingTake.bpm = session.bpm;
+    pendingTake.clickUsed = clickOn.load();
     pendingTake.recorded = juce::Time::getCurrentTime();
 
     juce::WavAudioFormat wav;
@@ -742,6 +743,7 @@ void AudioEngine::scanTakesOnDisk()
         t.recorded = d.getCreationTime();
         const auto meta = juce::JSON::parse (d.getChildFile ("take.json"));
         t.bpm = (double) meta.getProperty ("bpm", 0.0);
+        t.clickUsed = (bool) meta.getProperty ("click", false);
         t.backing = juce::File (meta.getProperty ("backing", juce::String()).toString());
         t.backingGainDb = (float) (double) meta.getProperty ("backingGainDb", -6.0);
         if (const auto v = meta.getProperty ("video", juce::String()).toString(); juce::File::isAbsolutePath (v)) t.video = juce::File (v);
@@ -1169,6 +1171,7 @@ void AudioEngine::writeTakeMeta (const Take& t)
 {
     juce::DynamicObject::Ptr meta = new juce::DynamicObject();
     meta->setProperty ("bpm", t.bpm);
+    meta->setProperty ("click", t.clickUsed);
     meta->setProperty ("mode", t.mode);
     juce::Array<juce::var> srcs;
     for (int v : t.sources) srcs.add (v);

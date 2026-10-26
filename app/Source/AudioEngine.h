@@ -43,6 +43,7 @@ struct Take
     juce::Array<juce::File> trackFiles;
     double lengthSec = 0;
     double bpm = 0;
+    bool clickUsed = false;      // recorded to the click: bpm is exact and the first beat is at 0
     juce::Time recorded;
     juce::File backing;          // backing / karaoke track used for this take (may not exist)
     juce::File video;            // the video this take's sound came from (exports can put the new sound back in)
