@@ -71,7 +71,12 @@ juce::String AudioEngine::autoSetup()
         for (auto& name : names)
         {
             const bool focusrite = isFocusriteName (name);
-            const int score = rank (type->getTypeName()) + (focusrite ? 0 : 10);
+            // a Scarlett shows up as several devices on Windows: we want the pair the mic and guitar are in
+            int pair = 0;
+            if (name.containsIgnoreCase ("Loopback")) pair = 8;                                   // the computer's own sound
+            else if (name.containsIgnoreCase ("3 + 4") || name.containsIgnoreCase ("3+4")) pair = 3; // back-panel line inputs
+            else if (name.containsIgnoreCase ("1 + 2") || name.containsIgnoreCase ("1+2")) pair = -1;
+            const int score = rank (type->getTypeName()) * 2 + (focusrite ? pair : 20);
             if (score < bestScore) { bestScore = score; bestType = type->getTypeName(); bestDevice = name; }
         }
     }
@@ -153,6 +158,7 @@ juce::StringArray AudioEngine::getAllInputDevices()
 
 bool AudioEngine::isFocusriteName (const juce::String& n)
 {
+    if (n.containsIgnoreCase ("Loopback")) return false;   // the Scarlett's loopback is the computer's own playback
     // with the Focusrite driver: "Analogue 1 + 2 (Focusrite USB Audio)" / "... (Scarlett 4i4 4th Gen)";
     // with Windows' own USB driver the name can be generic, e.g. "Analogue 1 + 2 (USB Audio)"
     return n.containsIgnoreCase ("Focusrite") || n.containsIgnoreCase ("Scarlett")
