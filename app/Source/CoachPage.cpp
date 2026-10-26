@@ -1,4 +1,5 @@
 #include "Pages.h"
+#include "PresetLibrary.h"
 
 using namespace spasix;
 
@@ -17,17 +18,47 @@ TrackReportView::TrackReportView (AudioEngine& e, int tk, int tr) : engine (e), 
     applyButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     applyButton.onClick = [this]
     {
-        if (take >= engine.getTakes().size()) return;
-        auto& t = engine.getTakes().getReference (take);
-        if (track >= (int) t.reports.size() || ! t.reports[(size_t) track].has_value()) return;
-        const auto sug = suggestChain (*t.reports[(size_t) track], engine.getTrackSettings (track));
-        engine.setTrackSettings (track, sug.settings);
-        appliedText = "AI CHAIN APPLIED\n";
-        for (auto& c : sug.changes) appliedText << "  - " << juce::String (c) << "\n";
-        resized();
-        engine.sendChangeMessage();
+        if (auto* rep = report())
+        {
+            const auto sug = suggestChain (*rep, engine.getTrackSettings (track));
+            apply (sug.settings, "AI CHAIN APPLIED", sug.changes);
+        }
     };
-    addAndMakeVisible (applyButton);
+    bestButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.25f));
+    bestButton.onClick = [this] { findBestChain(); };
+    beforeButton.onClick = [this] { engine.setFxBypass (true);  if (engine.getState() != AudioEngine::State::Playing) engine.startPlayback(); refreshButtons(); };
+    afterButton.onClick  = [this] { engine.setFxBypass (false); if (engine.getState() != AudioEngine::State::Playing) engine.startPlayback(); refreshButtons(); };
+    beforeButton.setClickingTogglesState (false);
+    for (size_t i = 0; i < useButtons.size(); ++i)
+    {
+        useButtons[i].setButtonText ("Use #" + juce::String ((int) i + 1));
+        useButtons[i].onClick = [this, i]
+        {
+            if (i >= matches.size()) return;
+            const auto* rep = report();
+            auto settings = matches[i].settings;
+            std::vector<std::string> changes { "Chain: " + matches[i].name + " (" + std::to_string (matches[i].score) + "% match)" };
+            if (rep != nullptr)
+            {
+                const auto sug = suggestChain (*rep, settings);
+                if (settings.inserts.empty()) { settings = sug.settings; changes.insert (changes.end(), sug.changes.begin(), sug.changes.end()); }
+                else
+                {
+                    // an imported chain keeps its own EQ / dynamics / space: only fix gain staging and missing air
+                    settings.inputGainDb = sug.settings.inputGainDb;
+                    settings.exciter = sug.settings.exciter;
+                    changes.push_back ("Input gain set for your level; exciter " + std::to_string ((int) (settings.exciter * 100)) + "%.");
+                }
+            }
+            apply (settings, "CHAIN APPLIED", changes);
+        };
+        addChildComponent (useButtons[i]);
+    }
+
+    const auto src = track < (int) engine.getSession().tracks.size() ? engine.getSession().tracks[(size_t) track].source : SourceType::Generic;
+    bestButton.setVisible (PresetLibrary::acceptsImportedChains (src));
+    for (auto* c : std::initializer_list<juce::Component*> { &applyButton, &beforeButton, &afterButton }) addAndMakeVisible (c);
+    addChildComponent (bestButton);
 
     const auto& t = engine.getTakes().getReference (take);   // constructed only for valid takes
     if (track < t.trackFiles.size())
@@ -39,14 +70,100 @@ TrackReportView::TrackReportView (AudioEngine& e, int tk, int tr) : engine (e), 
             r->read (&wave, 0, (int) r->lengthInSamples, 0, true, false);
         }
     }
+    refreshButtons();
+}
+
+const TakeReport* TrackReportView::report() const
+{
+    if (take >= engine.getTakes().size()) return nullptr;
+    const auto& t = engine.getTakes().getReference (take);
+    if (track >= (int) t.reports.size() || ! t.reports[(size_t) track].has_value()) return nullptr;
+    return &*t.reports[(size_t) track];
+}
+
+void TrackReportView::apply (const ChannelSettings& s, const juce::String& title, const std::vector<std::string>& changes)
+{
+    engine.setTrackSettings (track, s);
+    appliedText = title + "\n";
+    for (auto& c : changes) appliedText << "  - " << juce::String (c) << "\n";
+    if (take < engine.getTakes().size())
+    {
+        const auto& t = engine.getTakes().getReference (take);
+        engine.markTake (take, true, t.bandDone, t.exported);
+    }
+    refreshButtons();
+    resized();
+}
+
+void TrackReportView::refreshButtons()
+{
+    const bool haveReport = report() != nullptr;
+    const bool applied = take < engine.getTakes().size() && engine.getTakes().getReference (take).chainApplied && appliedText.isNotEmpty();
+    applyButton.setEnabled (haveReport && ! applied);
+    applyButton.setButtonText (applied ? "Applied - listen below" : "Apply AI Chain");
+    bestButton.setEnabled (haveReport && ! ranking);
+    bestButton.setButtonText (ranking ? "Listening through every chain..." : "Find the best chain for my voice");
+    beforeButton.setToggleState (engine.isFxBypassed(), juce::dontSendNotification);
+    afterButton.setToggleState (! engine.isFxBypassed(), juce::dontSendNotification);
+    for (size_t i = 0; i < useButtons.size(); ++i) useButtons[i].setVisible (i < matches.size());
+}
+
+void TrackReportView::findBestChain()
+{
+    const auto* rep = report();
+    if (rep == nullptr || ranking || wave.getNumSamples() == 0) return;
+    ranking = true;
+    refreshButtons();
+
+    std::vector<ChainCandidate> cands;
+    const auto src = track < (int) engine.getSession().tracks.size() ? engine.getSession().tracks[(size_t) track].source : SourceType::Vocal;
+    for (auto& e : PresetLibrary::forSource (src)) cands.push_back ({ e.name.toStdString(), e.settings, e.isEffect });
+
+    const auto audio = std::vector<float> (wave.getReadPointer (0), wave.getReadPointer (0) + wave.getNumSamples());
+    const auto r = *rep;
+    double fs = engine.getSampleRate();
+    if (take < engine.getTakes().size() && track < engine.getTakes()[take].trackFiles.size())
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (engine.getTakes()[take].trackFiles[track]) }) fs = rd->sampleRate;
+    }
+    juce::Component::SafePointer<TrackReportView> safe (this);
+    juce::Thread::launch ([safe, audio, r, cands, fs]
+    {
+        auto ranked = rankChains (audio.data(), (int) audio.size(), fs, r, cands);
+        juce::MessageManager::callAsync ([safe, ranked]
+        {
+            if (safe == nullptr) return;
+            safe->ranking = false;
+            safe->matches.assign (ranked.begin(), ranked.begin() + (long) std::min<size_t> (3, ranked.size()));
+            juce::String t = "BEST CHAINS FOR YOUR VOICE\n";
+            for (size_t i = 0; i < safe->matches.size(); ++i)
+                t << "  #" << (int) (i + 1) << "  " << juce::String (safe->matches[i].name) << "   " << safe->matches[i].score << "% match   - "
+                  << juce::String (safe->matches[i].why) << "\n";
+            safe->appliedText = t;
+            safe->refreshButtons();
+            safe->resized();
+        });
+    });
 }
 
 void TrackReportView::resized()
 {
     auto r = getLocalBounds().reduced (20, 16);
     r.removeFromTop (30 + 120 + 10 + 70 + 12 + 70 + 10);   // title, score row, metrics, waveform
-    auto bottom = r.removeFromBottom (44);
-    applyButton.setBounds (bottom.removeFromLeft (200).withSizeKeepingCentre (200, 38));
+    auto bottom = r.removeFromBottom (40);
+    applyButton.setBounds (bottom.removeFromLeft (190).reduced (0, 2));
+    bottom.removeFromLeft (8);
+    if (bestButton.isVisible()) { bestButton.setBounds (bottom.removeFromLeft (270).reduced (0, 2)); bottom.removeFromLeft (8); }
+    afterButton.setBounds (bottom.removeFromRight (110).reduced (0, 2));
+    bottom.removeFromRight (6);
+    beforeButton.setBounds (bottom.removeFromRight (110).reduced (0, 2));
+    if (! matches.empty())
+    {
+        auto useRow = r.removeFromBottom (36);
+        r.removeFromBottom (4);
+        for (auto& u : useButtons) { u.setBounds (useRow.removeFromLeft (100).reduced (0, 2)); useRow.removeFromLeft (6); }
+    }
 
     if (take >= engine.getTakes().size()) return;
     const auto& t = engine.getTakes().getReference (take);

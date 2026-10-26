@@ -27,18 +27,17 @@ StripPanel::StripPanel (AudioEngine& e, int t)
 {
     const auto src = t < (int) engine.getSession().tracks.size() ? engine.getSession().tracks[(size_t) t].source : SourceType::Generic;
 
-    const auto presets = presetsFor (src);
-    for (int i = 0; i < (int) presets.size(); ++i) preset.addItem (presets[(size_t) i]->name, i + 1);
+    juce::ignoreUnused (src);
     preset.setTextWhenNothingSelected ("Custom");
-    preset.setSelectedId (1, juce::dontSendNotification);   // track defaults are the first preset
-    preset.onChange = [this, src]
+    reloadPresets();
+    preset.onChange = [this]
     {
         if (loading) return;
-        const auto list = presetsFor (src);
         const int i = preset.getSelectedId() - 1;
-        if (i < 0 || i >= (int) list.size()) return;
-        auto s = list[(size_t) i]->settings;
+        if (i < 0 || i >= (int) entries.size()) return;
+        auto s = entries[(size_t) i].settings;
         s.inputGainDb = engine.getTrackSettings (track).inputGainDb;   // keep the gain staging for this take
+        if (s.chainName.empty()) s.chainName = entries[(size_t) i].name.toStdString();
         engine.setTrackSettings (track, s);
         refreshFromEngine();
     };
@@ -93,10 +92,38 @@ StripPanel::StripPanel (AudioEngine& e, int t)
     startTimerHz (30);
 }
 
+void StripPanel::reloadPresets()
+{
+    const auto src = track < (int) engine.getSession().tracks.size() ? engine.getSession().tracks[(size_t) track].source : SourceType::Generic;
+    entries = PresetLibrary::forSource (src);
+    const juce::ScopedValueSetter<bool> svs (loading, true);
+    preset.clear (juce::dontSendNotification);
+    juce::String group;
+    for (int i = 0; i < (int) entries.size(); ++i)
+    {
+        if (entries[(size_t) i].group != group)
+        {
+            group = entries[(size_t) i].group;
+            preset.addSectionHeading (group == "SpasiX" ? "SpasiX presets" : group == "Cubase" ? "Your Cubase chains" : "Creative effects");
+        }
+        preset.addItem (entries[(size_t) i].name, i + 1);
+    }
+}
+
 void StripPanel::refreshFromEngine()
 {
     const juce::ScopedValueSetter<bool> svs (loading, true);
     const auto s = engine.getTrackSettings (track);
+    {
+        int sel = 0;
+        for (int i = 0; i < (int) entries.size(); ++i) if (entries[(size_t) i].name.toStdString() == s.chainName) sel = i + 1;
+        if (sel > 0) preset.setSelectedId (sel, juce::dontSendNotification); else preset.setText ("Custom", juce::dontSendNotification);
+        // an imported rack replaces the built-in EQ / dynamics: those knobs don't apply
+        const bool rack = ! s.inserts.empty();
+        for (auto* k : { &low, &mud, &presence, &air, &comp, &deEss, &warmth }) k->setEnabled (! rack);
+        for (auto* b : { &deEssToggle, &compToggle }) b->setEnabled (! rack);
+        rackInfo = rack ? "Chain: " + juce::String (s.chainName) + "  -  " + juce::String ((int) s.inserts.size()) + " effects in the rack" : juce::String();
+    }
     input.setValueSilently (s.inputGainDb);
     lowCut.setValueSilently (s.hpfHz);
     low.setValueSilently (s.lowDb);
@@ -168,6 +195,12 @@ void StripPanel::paint (juce::Graphics& g)
     const auto& sess = engine.getSession();
     const juce::String name = track < (int) sess.tracks.size() ? juce::String (sess.tracks[(size_t) track].name) : "Track";
     Theme::drawPanel (g, getLocalBounds().toFloat(), name, track == 0 ? Theme::violet : Theme::gold);
+    if (rackInfo.isNotEmpty())
+    {
+        g.setColour (Theme::gold);
+        g.setFont (Theme::font (12.5f, true));
+        g.drawText (rackInfo, getLocalBounds().reduced (18, 14).withTrimmedTop (2).removeFromTop (26).withTrimmedLeft (200), juce::Justification::centredRight);
+    }
 
     // gain reduction read-out beside the meter
     auto m = meterArea.toFloat();
@@ -222,8 +255,77 @@ void StripPanel::resized()
 
 // ======================================================================= mix page
 
+// ======================================================================= stem strip
+
+StemStrip::StemStrip (AudioEngine& e, int i) : engine (e), index (i)
+{
+    const auto stems = engine.getStems();
+    if (i < (int) stems.size())
+    {
+        volume.setValueSilently (stems[(size_t) i].gainDb);
+        pan.setValueSilently (stems[(size_t) i].pan * 100.0);
+        mute.setToggleState (stems[(size_t) i].mute, juce::dontSendNotification);
+    }
+    volume.onChange = [this] (double) { push(); };
+    pan.onChange = [this] (double) { push(); };
+    mute.onClick = [this] { push(); };
+    addAndMakeVisible (volume); addAndMakeVisible (pan); addAndMakeVisible (mute);
+}
+
+void StemStrip::push()
+{
+    auto stems = engine.getStems();
+    if (index >= (int) stems.size()) return;
+    auto s = stems[(size_t) index];
+    s.gainDb = (float) volume.slider.getValue();
+    s.pan = (float) pan.slider.getValue() / 100.0f;
+    s.mute = mute.getToggleState();
+    engine.setStem (index, s);
+}
+
+void StemStrip::paint (juce::Graphics& g)
+{
+    const auto stems = engine.getStems();
+    const auto name = index < (int) stems.size() ? stems[(size_t) index].name : juce::String ("Stem");
+    const auto group = index < (int) stems.size() ? stems[(size_t) index].group : juce::String();
+    Theme::drawPanel (g, getLocalBounds().toFloat(), name, group == "vocals" ? Theme::magenta : group == "band" ? Theme::gold : Theme::cyan);
+}
+
+void StemStrip::resized()
+{
+    auto r = getLocalBounds().reduced (12, 10);
+    r.removeFromTop (30);
+    mute.setBounds (r.removeFromBottom (26));
+    volume.setBounds (r.removeFromLeft (r.getWidth() / 2));
+    pan.setBounds (r);
+}
+
+// ======================================================================= mix page
+
 MixPage::MixPage (AudioEngine& e) : engine (e)
 {
+    importPresets.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.3f));
+    importPresets.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Choose Cubase track presets (.trackpreset)",
+                                                       juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.trackpreset");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc)
+        {
+            const auto files = fc.getResults();
+            if (files.isEmpty()) return;
+            const auto msg = PresetLibrary::importFiles (files);
+            for (auto* st : strips) { st->reloadPresets(); st->refreshFromEngine(); }
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Cubase presets",
+                msg + "\n\nFind them in each vocal track's preset list, or let the AI Producer pick the best one for your voice.");
+        });
+    };
+    presetInfo.setFont (Theme::font (13.0f));
+    presetInfo.setColour (juce::Label::textColourId, Theme::textDim);
+    addAndMakeVisible (importPresets);
+    addAndMakeVisible (presetInfo);
+
     viewport.setViewedComponent (&content, false);
     viewport.setScrollBarsShown (true, false);
     addAndMakeVisible (viewport);
@@ -238,6 +340,7 @@ void MixPage::changeListenerCallback (juce::ChangeBroadcaster*)
     // rebuild when the track layout or source types change
     int sig = (int) engine.getSession().mode * 100;
     for (auto& t : engine.getSession().tracks) sig = sig * 7 + (int) t.source;
+    sig = sig * 31 + (int) engine.getStems().size() * 1000 + engine.getSelectedTake();
     if (sig != builtFor) rebuild();
     else for (auto* s : strips) s->refreshFromEngine();
 }
@@ -245,11 +348,18 @@ void MixPage::changeListenerCallback (juce::ChangeBroadcaster*)
 void MixPage::rebuild()
 {
     strips.clear();
+    stemStrips.clear();
     int sig = (int) engine.getSession().mode * 100;
     for (auto& t : engine.getSession().tracks) sig = sig * 7 + (int) t.source;
+    sig = sig * 31 + (int) engine.getStems().size() * 1000 + engine.getSelectedTake();
     builtFor = sig;
     for (int t = 0; t < (int) engine.getSession().tracks.size() && t < AudioEngine::maxTracks; ++t)
         content.addAndMakeVisible (strips.add (new StripPanel (engine, t)));
+    const int ns = (int) engine.getStems().size();
+    for (int i = 0; i < ns; ++i) content.addAndMakeVisible (stemStrips.add (new StemStrip (engine, i)));
+    const int n = (int) PresetLibrary::imported().size();
+    presetInfo.setText (n > 0 ? juce::String (n) + " imported Cubase chains available in the vocal preset lists."
+                              : "Got Cubase vocal chains? Import your .trackpreset files - SpasiX recreates them.", juce::dontSendNotification);
     resized();
 }
 
@@ -258,12 +368,25 @@ void MixPage::paint (juce::Graphics&) {}
 void MixPage::resized()
 {
     auto r = getLocalBounds().reduced (16);
+    auto top = r.removeFromTop (36);
+    importPresets.setBounds (top.removeFromLeft (230).reduced (0, 2));
+    top.removeFromLeft (12);
+    presetInfo.setBounds (top);
+    r.removeFromTop (8);
     viewport.setBounds (r);
     if (strips.isEmpty()) return;
     // two strips share the page; with more lines each keeps a comfortable height and the page scrolls
-    const int h = strips.size() <= 2 ? (r.getHeight() - 12 * (strips.size() - 1)) / strips.size() : 340;
-    const int w = r.getWidth() - (strips.size() > 2 ? viewport.getScrollBarThickness() + 4 : 0);
-    content.setSize (w, strips.size() * (h + 12) - 12);
+    const bool scroll = strips.size() > 2 || ! stemStrips.isEmpty();
+    const int h = ! scroll ? (r.getHeight() - 12 * (strips.size() - 1)) / strips.size() : 330;
+    const int w = r.getWidth() - (scroll ? viewport.getScrollBarThickness() + 4 : 0);
+    const int stemH = stemStrips.isEmpty() ? 0 : 190 + 12;
+    content.setSize (w, strips.size() * (h + 12) - 12 + stemH);
     int y = 0;
     for (auto* s : strips) { s->setBounds (0, y, w, h); y += h + 12; }
+    if (! stemStrips.isEmpty())
+    {
+        const int sw = juce::jmin (220, (w - 8 * (stemStrips.size() - 1)) / stemStrips.size());
+        int x = 0;
+        for (auto* st : stemStrips) { st->setBounds (x, y, sw, 190); x += sw + 8; }
+    }
 }

@@ -211,6 +211,11 @@ void MainComponent::timerCallback()
         if (engine.consumeMixDirty()) engine.saveMix();
     }
     if ((saveCounter % 8) == 0) updateNextStep();
+    if (fxButton.getToggleState() == engine.isFxBypassed())
+    {
+        fxButton.setToggleState (! engine.isFxBypassed(), juce::dontSendNotification);
+        fxButton.setButtonText (engine.isFxBypassed() ? "DRY" : "FX ON");
+    }
 }
 
 void MainComponent::updateNextStep()

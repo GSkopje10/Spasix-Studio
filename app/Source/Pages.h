@@ -3,6 +3,7 @@
 #include "AudioEngine.h"
 #include "StudioTheme.h"
 #include "Timeline.h"
+#include "PresetLibrary.h"
 
 #include "spasix/Music.h"
 
@@ -165,9 +166,18 @@ public:
     void setScoreAnimation (float a) { scoreAnim = a; repaint(); }
 
 private:
+    void apply (const spasix::ChannelSettings& s, const juce::String& title, const std::vector<std::string>& changes);
+    void findBestChain();
+    void refreshButtons();
+    const spasix::TakeReport* report() const;
+
     AudioEngine& engine;
     int take, track;
-    juce::TextButton applyButton { "Apply AI Chain" };
+    juce::TextButton applyButton { "Apply AI Chain" }, bestButton { "Find the best chain for my voice" },
+                     beforeButton { "Hear before" }, afterButton { "Hear after" };
+    std::array<juce::TextButton, 3> useButtons;
+    std::vector<spasix::ChainMatch> matches;
+    bool ranking = false;
     juce::TextEditor issuesText;
     juce::String appliedText;
     juce::AudioBuffer<float> wave;
@@ -267,6 +277,26 @@ private:
     LevelMeter outMeter;
     juce::Rectangle<int> meterArea;
     bool loading = false;
+    juce::String rackInfo;
+    std::vector<PresetLibrary::Entry> entries;
+public:
+    void reloadPresets();
+};
+
+/** Volume / pan / mute for an AI or imported stem. */
+class StemStrip : public juce::Component
+{
+public:
+    StemStrip (AudioEngine& e, int stemIndex);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void push();
+    AudioEngine& engine;
+    int index;
+    Knob volume { "Volume", -30, 6, 0, " dB", 0.5 }, pan { "Pan", -100, 100, 0, "", 1 };
+    juce::ToggleButton mute { "Mute" };
 };
 
 class MixPage : public juce::Component, private juce::ChangeListener
@@ -286,6 +316,10 @@ private:
     juce::Viewport viewport;
     juce::Component content;
     juce::OwnedArray<StripPanel> strips;
+    juce::OwnedArray<StemStrip> stemStrips;
+    juce::TextButton importPresets { "Import Cubase presets..." };
+    juce::Label presetInfo;
+    std::unique_ptr<juce::FileChooser> chooser;
     int builtFor = -1;
 };
 

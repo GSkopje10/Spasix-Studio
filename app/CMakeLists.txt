@@ -37,7 +37,8 @@ target_sources (SpasiXStudio PRIVATE
     Source/OutputBridge.cpp
     Source/ScarlettPanel.cpp
     Source/Timeline.cpp
-    Source/BandPage.cpp)
+    Source/BandPage.cpp
+    Source/PresetLibrary.cpp)
 
 target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_WEB_BROWSER=0
