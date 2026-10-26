@@ -64,7 +64,8 @@ MainComponent::MainComponent()
     : meterL ([this] { return engine.getMasterPeakL(); }, false),
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
-    pages = { &setup, &record, &sound, &master };
+    pages = { &setup, &record, &sound, &master, &pool };
+    pool.onOpenTake = [this] { goTo (&sound); };
     for (auto* p : pages) addChildComponent (p);
     addAndMakeVisible (tabs);
     tabs.onChange = [this] (int i) { showPage (i); };
@@ -260,8 +261,8 @@ void MainComponent::setMode (Mode m)
     if (m == Mode::Home) { for (auto* p : pages) p->setVisible (false); home.toFront (false); }
     const bool rec = m == Mode::Record;
     sound.setSongMode (m == Mode::Import);
-    if (rec)       { modePages = { &setup, &record, &sound, &master }; tabs.setNames ({ "Setup", "Record", "Sound", "Master & Export" }); }
-    else if (m == Mode::Import) { modePages = { &sound, &master }; tabs.setNames ({ "Sound", "Master & Export" }); }
+    if (rec)       { modePages = { &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Setup", "Record", "Sound", "Master & Export", "Pool" }); }
+    else if (m == Mode::Import) { modePages = { &sound, &master, &pool }; tabs.setNames ({ "Sound", "Master & Export", "Pool" }); }
     else modePages.clear();
     for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
                                                              &transportInfo, &meterL, &meterR, &homeButton, &saveButton, &volume, &volumeLabel })

@@ -40,7 +40,8 @@ target_sources (SpasiXStudio PRIVATE
     Source/BandPage.cpp
     Source/SoundPage.cpp
     Source/PresetLibrary.cpp
-    Source/VideoTools.cpp)
+    Source/VideoTools.cpp
+    Source/PoolPage.cpp)
 
 target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_WEB_BROWSER=0

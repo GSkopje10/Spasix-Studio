@@ -101,6 +101,7 @@ private:
     juce::TextButton playButton { "Play" }, stopButton { "Stop" }, original { "BEFORE" }, improved { "AFTER" }, mastered { "AFTER + MASTER" };
     juce::Label listenInfo, status, rackTitle, emptyText, summary;
     int summaryTick = 0;
+    bool batchApplying = false;   // the AI applies several presets at once: save one version, not one per track
     juce::ToggleButton bleedToggle { "Remove the guitar from the vocal mic" };
     juce::TextButton levelButton { "AI: perfect levels" }, bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
 
@@ -111,7 +112,7 @@ private:
     juce::Component moduleHolder;
     juce::Viewport moduleView;
     juce::OwnedArray<ModuleCard> moduleCards;
-    juce::TextButton addEffect { "+ Add effect" }, clearRack { "Remove all effects" };
+    juce::TextButton addEffect { "+ Add effect" }, clearRack { "Remove all effects" }, saveVersion { "Save as version..." };
 
     juce::ListBox browser;
     struct BrowserRow { bool header; juce::String text; int entry; };

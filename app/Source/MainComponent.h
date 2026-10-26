@@ -2,6 +2,7 @@
 
 #include "GuideOverlay.h"
 #include "SoundPage.h"
+#include "PoolPage.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
@@ -87,7 +88,8 @@ private:
     SoundPage sound { engine };
     CoachPage coach { engine };   // shown in a window from the Sound page ("AI check my take")
     MasterPage master { engine };
-    std::array<juce::Component*, 4> pages {};
+    PoolPage pool { engine };
+    std::array<juce::Component*, 5> pages {};
     HomeScreen home;
 
     juce::ApplicationProperties appProps;

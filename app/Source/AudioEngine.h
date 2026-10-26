@@ -194,6 +194,21 @@ public:
     bool hasUnsavedChanges() const   { return unsavedChanges; }
     bool consumeMixDirty()                    { return mixDirty.exchange (false); }
     bool isMixDirty() const                   { return mixDirty.load(); }
+
+    // ---- compare versions (Pool): up to 4 files, switch A / B / C / D at the same moment in the song
+    static constexpr int compareSlots = 4;
+    juce::String setCompareFile (int slot, const juce::File& f, const juce::String& name);   // error text, empty when ok
+    void clearCompare (int slot);
+    void setCompareActive (int slot)          { compareActive = juce::jlimit (0, compareSlots - 1, slot); }
+    int  getCompareActive() const             { return compareActive.load(); }
+    void playCompare (bool on);
+    bool isComparePlaying() const             { return comparePlaying.load(); }
+    double getComparePosSec() const           { return (double) comparePos.load() / sampleRate; }
+    double getCompareLengthSec() const;
+    void seekCompare (double sec)             { comparePos = (long long) (juce::jmax (0.0, sec) * sampleRate); }
+    void setCompareLevelMatch (bool on)       { compareLevelMatch = on; }
+    bool isCompareLevelMatch() const          { return compareLevelMatch.load(); }
+    juce::String getCompareName (int slot) const { return slot >= 0 && slot < compareSlots ? compareNames[(size_t) slot] : juce::String(); }
     /** AI balance: vocal rider + the guitar dips a little while you sing (on by default, saved with the song). */
     void setBalanceOn (bool on)               { balanceOn = on; mixDirty = true; }
     bool isBalanceOn() const                  { return balanceOn.load(); }
@@ -221,7 +236,18 @@ public:
     void scanTakesOnDisk();
 
     /** Mixes the take through the track chains (+ bleed cancelling), offline. */
-    juce::AudioBuffer<float> renderMix (int takeIndex, std::function<bool (float)> progress = {});
+    juce::AudioBuffer<float> renderMix (int takeIndex, std::function<bool (float)> progress = {},
+                                       const std::array<spasix::ChannelSettings, 4>* trackSettings = nullptr);
+
+    // ---- versions: every sound you try on a take is kept (the recording itself never changes)
+    struct Version { juce::File file; juce::String name; juce::Time saved; bool favourite = false; bool original = false; };
+    std::vector<Version> getVersions (int takeIndex) const;            // "Original (dry)" first, then newest first
+    juce::File saveVersion (int takeIndex, const juce::String& name, bool autoName = false);   // the current sound of every track
+    bool loadVersion (int takeIndex, const Version& v);                  // puts that sound back on the tracks
+    void renameVersion (const Version& v, const juce::String& name);
+    void setVersionFavourite (const Version& v, bool fav);
+    juce::String describeCurrentSound() const;                           // "Soul Ballad Vocal + Warm Acoustic Body"
+    std::array<spasix::ChannelSettings, 4> settingsOfVersion (const Version& v) const;
 
     /** Renders, masters and writes WAV + FLAC files into <song>/Exports. */
     struct ExportResult { bool ok = false; juce::String message; juce::File wav, flac; spasix::MasterResult master; };
@@ -348,6 +374,13 @@ private:
     std::array<std::atomic<int>, maxTracks> historyPos {};
     std::array<float, maxTracks> historyAccum {};
     int historyCounter = 0;
+
+    std::array<juce::AudioBuffer<float>, compareSlots> compareBuf;
+    std::array<juce::String, compareSlots> compareNames;
+    std::array<float, compareSlots> compareGain { 1, 1, 1, 1 };
+    std::atomic<int> compareActive { 0 };
+    std::atomic<long long> comparePos { 0 };
+    std::atomic<bool> comparePlaying { false }, compareLevelMatch { true };
 
     std::atomic<int> previewGen { 0 };
     juce::ThreadPool previewPool { 1 };   // last member: its jobs stop before anything else goes away

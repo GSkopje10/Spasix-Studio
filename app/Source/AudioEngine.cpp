@@ -597,6 +597,54 @@ void AudioEngine::setMasterSettings (const MasterSettings& s)
     if (masterPreview) updatePreviewLoudness();
 }
 
+juce::String AudioEngine::setCompareFile (int slot, const juce::File& f, const juce::String& name)
+{
+    if (slot < 0 || slot >= compareSlots) return "No free slot.";
+    auto buf = loadResampled (f, sampleRate);
+    if (buf.getNumSamples() == 0) return "Can't read " + f.getFileName();
+    if (buf.getNumChannels() == 1) { buf.setSize (2, buf.getNumSamples(), true); buf.copyFrom (1, 0, buf, 0, 0, buf.getNumSamples()); }
+    // level match: every version plays at the same loudness, so you judge the sound, not the volume
+    double p = 0; long long cnt = 0;
+    const int block = juce::jmax (1, (int) (sampleRate * 0.4));
+    std::vector<double> blocks;
+    for (int s = 0; s + block <= buf.getNumSamples(); s += block)
+    {
+        double e = 0;
+        for (int c = 0; c < 2; ++c) { const float* x = buf.getReadPointer (c) + s; for (int i = 0; i < block; ++i) e += (double) x[i] * x[i]; }
+        blocks.push_back (e / (2.0 * block));
+    }
+    const double mx = blocks.empty() ? 0.0 : *std::max_element (blocks.begin(), blocks.end());
+    for (auto e : blocks) if (e > mx * 0.01) { p += e; ++cnt; }
+    const float rmsDb = cnt > 0 ? (float) (10.0 * std::log10 (p / (double) cnt + 1e-12)) : -30.0f;
+    const float gain = juce::Decibels::decibelsToGain (juce::jlimit (-24.0f, 12.0f, -16.0f - rmsDb));
+    const juce::ScopedLock sl (lock);
+    compareBuf[(size_t) slot] = std::move (buf);
+    compareNames[(size_t) slot] = name;
+    compareGain[(size_t) slot] = gain;
+    return {};
+}
+
+void AudioEngine::clearCompare (int slot)
+{
+    if (slot < 0 || slot >= compareSlots) return;
+    const juce::ScopedLock sl (lock);
+    compareBuf[(size_t) slot].setSize (0, 0);
+    compareNames[(size_t) slot].clear();
+}
+
+void AudioEngine::playCompare (bool on)
+{
+    if (on && state != State::Stopped) stop();
+    comparePlaying = on;
+}
+
+double AudioEngine::getCompareLengthSec() const
+{
+    int n = 0;
+    for (auto& b : compareBuf) n = juce::jmax (n, b.getNumSamples());
+    return (double) n / sampleRate;
+}
+
 void AudioEngine::updatePreviewLoudness()
 {
     const int ti = selectedTake;
@@ -621,6 +669,7 @@ void AudioEngine::updatePreviewLoudness()
 
 bool AudioEngine::startRecording()
 {
+    comparePlaying = false;
     if (state != State::Stopped) stop();
 
     const juce::ScopedLock sl (lock);
@@ -690,6 +739,7 @@ bool AudioEngine::startRecording()
 
 void AudioEngine::startPlayback()
 {
+    comparePlaying = false;
     if (state == State::Recording || state == State::CountIn) stop();
     const juce::ScopedLock sl (lock);
     if (loadedLength <= 0) return;
@@ -704,6 +754,7 @@ void AudioEngine::startPlayback()
 
 void AudioEngine::stop()
 {
+    comparePlaying = false;
     const auto prev = state.load();
     state = State::Stopped;
 
@@ -1026,6 +1077,125 @@ const juce::AudioBuffer<float>* AudioEngine::getLoadedTrack (int track) const
 
 // ============================================================== offline rendering
 
+// ============================================================== versions
+
+juce::String AudioEngine::describeCurrentSound() const
+{
+    juce::StringArray parts;
+    const int sel = selectedTake;
+    const int n = sel >= 0 && sel < takes.size() ? juce::jmin ((int) maxTracks, takes[sel].trackFiles.size()) : 0;
+    for (int t = 0; t < n; ++t)
+    {
+        const auto& s = settings[(size_t) t];
+        const auto rack = s.inserts.empty() ? toRack (s).inserts : s.inserts;
+        const bool fx = std::any_of (rack.begin(), rack.end(), [] (const ModuleSettings& m) { return ! m.bypass; });
+        parts.add (fx ? (s.chainName.empty() ? juce::String ("custom") : juce::String (s.chainName)) : juce::String ("dry"));
+    }
+    bool anyFx = false;
+    for (auto& p : parts) anyFx |= p != "dry";
+    if (parts.isEmpty()) return "My sound";
+    return anyFx ? parts.joinIntoString (" + ") : juce::String ("No presets (dry mix)");
+}
+
+juce::File AudioEngine::saveVersion (int takeIndex, const juce::String& name, bool autoName)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return {};
+    const auto dir = takes[takeIndex].folder.getChildFile ("Versions");
+    dir.createDirectory();
+    auto o = SettingsIO::obj();
+    juce::Array<juce::var> tr;
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& st : settings) tr.add (SettingsIO::toVar (st));
+    }
+    SettingsIO::set (o, "name", name);
+    SettingsIO::set (o, "auto", autoName);
+    SettingsIO::set (o, "saved", juce::Time::getCurrentTime().toISO8601 (true));
+    SettingsIO::set (o, "tracks", tr);
+    SettingsIO::set (o, "master", SettingsIO::toVar (masterSettings));
+    SettingsIO::set (o, "balance", balanceOn.load());
+    SettingsIO::set (o, "bleed", session.bleedCancel);
+    // an automatic version with the same sound is updated, not duplicated
+    juce::File f;
+    if (autoName)
+        for (auto& v : getVersions (takeIndex))
+            if (! v.original && v.name == name) { f = v.file; SettingsIO::set (o, "favourite", v.favourite); break; }
+    if (f == juce::File()) f = dir.getNonexistentChildFile ("version", ".json", false);
+    f.replaceWithText (juce::JSON::toString (o));
+    return f;
+}
+
+std::vector<AudioEngine::Version> AudioEngine::getVersions (int takeIndex) const
+{
+    std::vector<Version> out;
+    if (takeIndex < 0 || takeIndex >= takes.size()) return out;
+    Version orig;
+    orig.name = "Original - as recorded (dry)";
+    orig.saved = takes[takeIndex].recorded;
+    orig.original = true;
+    out.push_back (orig);
+    std::vector<Version> rest;
+    for (auto& f : takes[takeIndex].folder.getChildFile ("Versions").findChildFiles (juce::File::findFiles, false, "*.json"))
+    {
+        const auto o = juce::JSON::parse (f);
+        if (! o.isObject()) continue;
+        Version v;
+        v.file = f;
+        v.name = o["name"].toString();
+        v.saved = juce::Time::fromISO8601 (o["saved"].toString());
+        v.favourite = (bool) o["favourite"];
+        rest.push_back (v);
+    }
+    std::sort (rest.begin(), rest.end(), [] (const Version& a, const Version& b)
+    {
+        if (a.favourite != b.favourite) return a.favourite;
+        return a.saved > b.saved;
+    });
+    out.insert (out.end(), rest.begin(), rest.end());
+    return out;
+}
+
+std::array<ChannelSettings, 4> AudioEngine::settingsOfVersion (const Version& v) const
+{
+    std::array<ChannelSettings, 4> out;
+    for (auto& s : out) { s.hpfOn = false; s.compOn = false; }   // the original: clean
+    if (v.original) { for (int t = 0; t < 4; ++t) { out[(size_t) t].faderDb = settings[(size_t) t].faderDb; } return out; }
+    const auto o = juce::JSON::parse (v.file);
+    if (auto* arr = o["tracks"].getArray())
+        for (int i = 0; i < juce::jmin (4, arr->size()); ++i) out[(size_t) i] = SettingsIO::channelFromVar (arr->getReference (i));
+    return out;
+}
+
+bool AudioEngine::loadVersion (int takeIndex, const Version& v)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return false;
+    const auto all = settingsOfVersion (v);
+    for (int t = 0; t < maxTracks; ++t) setTrackSettings (t, all[(size_t) t]);
+    if (! v.original)
+    {
+        const auto o = juce::JSON::parse (v.file);
+        if (o.hasProperty ("master")) setMasterSettings (SettingsIO::masterFromVar (o["master"]));
+        if (o.hasProperty ("balance")) balanceOn = (bool) o["balance"];
+    }
+    mixDirty = true;
+    sendChangeMessage();
+    return true;
+}
+
+void AudioEngine::renameVersion (const Version& v, const juce::String& name)
+{
+    if (v.original || ! v.file.existsAsFile()) return;
+    auto o = juce::JSON::parse (v.file);
+    if (auto* d = o.getDynamicObject()) { d->setProperty ("name", name); d->setProperty ("auto", false); v.file.replaceWithText (juce::JSON::toString (o)); }
+}
+
+void AudioEngine::setVersionFavourite (const Version& v, bool fav)
+{
+    if (v.original || ! v.file.existsAsFile()) return;
+    auto o = juce::JSON::parse (v.file);
+    if (auto* d = o.getDynamicObject()) { d->setProperty ("favourite", fav); v.file.replaceWithText (juce::JSON::toString (o)); }
+}
+
 std::array<int, AudioEngine::maxTracks> AudioEngine::rolesFor (const Take& t) const
 {
     std::array<int, maxTracks> roles {};
@@ -1040,7 +1210,7 @@ std::array<int, AudioEngine::maxTracks> AudioEngine::rolesFor (const Take& t) co
     return roles;
 }
 
-juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress)
+juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress, const std::array<ChannelSettings, 4>* trackSettings)
 {
     juce::AudioBuffer<float> out;
     if (takeIndex < 0 || takeIndex >= takes.size()) return out;
@@ -1089,7 +1259,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     {
         const juce::ScopedLock sl (lock);
         s = session;
-        for (int i = 0; i < maxTracks; ++i) { offline[(size_t) i].prepare (fs, block); offline[(size_t) i].setSettings (settings[(size_t) i]); }
+        for (int i = 0; i < maxTracks; ++i) { offline[(size_t) i].prepare (fs, block); offline[(size_t) i].setSettings (trackSettings != nullptr ? (*trackSettings)[(size_t) i] : settings[(size_t) i]); }
     }
 
     // bleed cleaning follows what each track of THIS take is (not the current setup)
@@ -1945,6 +2115,27 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
 
         if (playing && masterPreview && ! fxBypass.load())
             master.process (mixL, mixR, numSamples);
+    }
+
+    // comparing versions in the Pool: the chosen version replaces everything else
+    if (comparePlaying.load())
+    {
+        juce::FloatVectorOperations::clear (mixL, numSamples);
+        juce::FloatVectorOperations::clear (mixR, numSamples);
+        const int a = compareActive.load();
+        const auto& b = compareBuf[(size_t) a];
+        const long long pos = comparePos.load();
+        const int avail = (int) juce::jlimit (0LL, (long long) numSamples, (long long) b.getNumSamples() - pos);
+        if (avail > 0)
+        {
+            const float g = compareLevelMatch.load() ? compareGain[(size_t) a] : 1.0f;
+            juce::FloatVectorOperations::copyWithMultiply (mixL, b.getReadPointer (0) + pos, g, avail);
+            juce::FloatVectorOperations::copyWithMultiply (mixR, b.getReadPointer (1) + pos, g, avail);
+        }
+        comparePos += numSamples;
+        int longest = 0;
+        for (auto& cb : compareBuf) longest = juce::jmax (longest, cb.getNumSamples());
+        if (comparePos.load() >= longest) { comparePlaying = false; comparePos = 0; }
     }
 
     // what you hear: volume, then a transparent safety limiter (exports are rendered separately and never touched)

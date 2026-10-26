@@ -475,6 +475,24 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     moduleView.setScrollBarsShown (false, true);
     addEffect.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     addEffect.onClick = [this] { addEffectMenu(); };
+    saveVersion.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.55f));
+    saveVersion.setTooltip ("Keep the sound you have now (every track's presets, effects and volumes) as a named version - find it in the Pool to load or compare.");
+    saveVersion.onClick = [this]
+    {
+        const int sel = engine.getSelectedTake();
+        if (sel < 0) return;
+        auto* w = new juce::AlertWindow ("Save as version", "Name this sound - it's saved with today's date. Your recording is never changed.", juce::MessageBoxIconType::QuestionIcon);
+        w->addTextEditor ("name", engine.describeCurrentSound(), "Name:");
+        w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, sel] (int res)
+        {
+            const auto name = w->getTextEditorContents ("name").trim();
+            if (res != 1 || name.isEmpty()) return;
+            engine.saveVersion (sel, name);
+            setStatus ("Saved version '" + name + "' - open the Pool to load it or compare it with others.", Theme::green);
+        }), true);
+    };
     clearRack.onClick = [this]
     {
         if (! selected.valid() || rackOf (selected).empty()) return;
@@ -490,7 +508,7 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     cubaseButton.onClick = [this] { importCubase(); };
 
     for (auto* c : std::initializer_list<juce::Component*> { &timeline, &playButton, &stopButton, &original, &improved, &mastered, &listenInfo, &status,
-                                                             &levelButton, &bvButton, &checkButton, &importButton, &trackView, &rackTitle, &moduleView, &addEffect, &clearRack,
+                                                             &levelButton, &bvButton, &checkButton, &importButton, &trackView, &rackTitle, &moduleView, &addEffect, &clearRack, &saveVersion,
                                                              &browser, &aiButton, &cubaseButton, &browserHint, &emptyText, &summary, &bleedToggle })
         addAndMakeVisible (c);
     engine.addChangeListener (this);
@@ -714,7 +732,14 @@ void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
         const bool clears = e.group == "For the whole song" && e.settings.inserts.empty();
         setRack (r, clears ? std::vector<ModuleSettings> {} : toStereoRack (e.settings), clears ? juce::String() : e.name);
     }
-    setStatus ("Added to " + nameOf (r) + ":  " + MixSummary::chain (rackOf (r), e.name) + ".  Press BEFORE / AFTER to compare.", Theme::green);
+    juce::String saved;
+    if (r.track >= 0 && engine.getSelectedTake() >= 0 && ! batchApplying)
+    {
+        // every sound you try is kept as a version (Pool > Versions) - named after the presets, dated
+        engine.saveVersion (engine.getSelectedTake(), engine.describeCurrentSound(), true);
+        saved = "  Saved as a version in the Pool.";
+    }
+    setStatus ("Added to " + nameOf (r) + ":  " + MixSummary::chain (rackOf (r), e.name) + ".  Press BEFORE / AFTER to compare." + saved, Theme::green);
 }
 
 void SoundPage::select (TrackRef r)
@@ -1229,12 +1254,15 @@ void SoundPage::autoPickTake()
             const int sel = safe->engine.getSelectedTake();
             if (sel < 0 || safe->engine.getTakes()[sel].number != number) return;   // you moved on to another take
             juce::StringArray done;
+            safe->batchApplying = true;
             for (auto& [j, pick] : picks)
             {
                 if (! safe->rackOf (j.ref).empty()) continue;   // you already chose something yourself
                 safe->applyEntry (j.ref, pick);
                 done.add (j.name + ": " + pick.name);
             }
+            safe->batchApplying = false;
+            if (! done.isEmpty()) safe->engine.saveVersion (sel, "AI pick: " + safe->engine.describeCurrentSound(), true);
             safe->autoLevel (true);
             if (done.isEmpty()) return;
             const auto msg = "AI added the best preset - " + done.joinIntoString (",  ") + ".  Your recording stays dry: press BEFORE / AFTER to compare.";
@@ -1399,6 +1427,9 @@ void SoundPage::resized()
         addEffect.setBounds (top.removeFromRight (140).reduced (0, 2));
         top.removeFromRight (6);
         clearRack.setBounds (top.removeFromRight (160).reduced (0, 2));
+        top.removeFromRight (6);
+        saveVersion.setVisible (! songMode);
+        if (! songMode) { saveVersion.setBounds (top.removeFromRight (170).reduced (0, 2)); top.removeFromRight (6); }
         rackTitle.setBounds (top);
         p.removeFromTop (6);
         moduleView.setBounds (p);
