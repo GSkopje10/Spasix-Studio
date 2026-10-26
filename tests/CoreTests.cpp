@@ -1,3 +1,4 @@
+#include <algorithm>
 // Core engine tests - no framework needed, run with ctest or directly.
 
 #include "spasix/Analysis.h"
@@ -87,6 +88,31 @@ int main()
         Biquad lp2; lp2.setCoeffs (BiquadCoeffs::lowPass (fs, 1000, 0.707));
         auto lo = sine (100, 0.5, 0.5f);     lp2.process (lo.data(), (int) lo.size());
         CHECK (rmsDb (hi, 4800) < rmsDb (lo, 4800) - 35.0f);
+    });
+
+    test ("signature unplugged preset: insert chain, cuts the box tone, stays clean", []
+    {
+        const Preset* sig = nullptr;
+        for (auto* p : presetsFor (SourceType::OneMicCombined)) if (p->name == "Signature Unplugged Soul") sig = p;
+        CHECK (sig != nullptr);
+        if (sig == nullptr) return;
+        CHECK (sig->settings.inserts.size() >= 5);
+        auto run = [&] (double hz)
+        {
+            ChannelStrip st; st.prepare (fs, 512);
+            auto s = sig->settings; s.reverbSend = 0; s.delaySend = 0; s.exciter = 0; s.doubler = 0;
+            s.inserts.erase (std::remove_if (s.inserts.begin(), s.inserts.end(), [] (const ModuleSettings& m) { return m.type == ModuleType::Compressor || m.type == ModuleType::Saturation; }), s.inserts.end());
+            st.setSettings (s);
+            auto in = sine (hz, 1.0, 0.05f);
+            std::vector<float> l (in.size(), 0.0f), r (in.size(), 0.0f);
+            for (size_t i = 0; i < in.size(); i += 512)
+                st.process (in.data() + i, l.data() + i, r.data() + i, (int) std::min<size_t> (512, in.size() - i));
+            for (float v : l) if (! std::isfinite (v)) return -999.0f;
+            return rmsDb (l, 4800) - rmsDb (in, 4800);
+        };
+        const float box = run (315), clarity = run (5200);
+        CHECK (box < -3.0f);
+        CHECK (clarity > box + 5.0f);
     });
 
     test ("compressor static curve", []

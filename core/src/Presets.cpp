@@ -1,5 +1,6 @@
 #include "spasix/ChannelStrip.h"
 
+
 namespace spasix
 {
 
@@ -22,7 +23,49 @@ namespace
         Builder& delay (float send, float ms, float fb, bool ping = true) { s.delaySend = send; s.delay.timeMs = ms; s.delay.feedback = fb; s.delay.pingPong = ping; return *this; }
         Builder& reverb (float send, float size, float damp, float preMs) { s.reverbSend = send; s.reverb.roomSize = size; s.reverb.damping = damp; s.reverb.preDelayMs = preMs; return *this; }
         Builder& fader (float db)                                { s.faderDb = db; return *this; }
+        Builder& extras (float exciter, float doubler)           { s.exciter = exciter; s.doubler = doubler; return *this; }
+        Builder& insert (const ModuleSettings& m)                { s.inserts.push_back (m); return *this; }
+        Builder& chain (const char* name)                        { s.chainName = name; return *this; }
     };
+
+    ModuleSettings eqModule (std::initializer_list<EqBand> bands, const char* label)
+    {
+        ModuleSettings m;
+        m.type = ModuleType::EQ;
+        size_t i = 0;
+        for (auto b : bands) if (i < m.bands.size()) { b.on = true; m.bands[i++] = b; }
+        m.label = label;
+        return m;
+    }
+
+    ModuleSettings compModule (float thr, float ratio, float att, float rel, float makeup, const char* label)
+    {
+        ModuleSettings m;
+        m.type = ModuleType::Compressor;
+        m.comp = { thr, ratio, 6.0f, att, rel, makeup };
+        m.label = label;
+        return m;
+    }
+
+    ModuleSettings deEssModule (float hz, float thr, float maxDb)
+    {
+        ModuleSettings m;
+        m.type = ModuleType::DeEsser;
+        m.deEss = { hz, thr, maxDb };
+        m.label = "De-Esser";
+        return m;
+    }
+
+    ModuleSettings colourModule (ModuleType t, float drive, float mix, float freqHz, const char* label)
+    {
+        ModuleSettings m;
+        m.type = t;
+        m.drive = drive;
+        m.mix = mix;
+        m.freqHz = freqHz;
+        m.label = label;
+        return m;
+    }
 
     Preset make (const char* name, const char* desc, SourceType src, const Builder& b) { return { name, desc, src, b.s }; }
 
@@ -48,6 +91,23 @@ namespace
         v.push_back (make ("Big Hall Anthem", "Huge and epic for big choruses. Long hall, wide delays.", S::Vocal,
                            Builder().hpf (95).eq (0, -2.0f, 2.5f, 3.0f).deEss (6500, -30, 7).comp (-20, 3.5f, 10, 120, 4).peakCatcher()
                                     .warmth (0.25f).delay (0.15f, 375, 0.35f).reverb (0.32f, 0.9f, 0.4f, 55)));
+        // Same voice fingerprint as "Signature Unplugged Soul" (box ~315 Hz, honk ~1.3 kHz, needs clarity at 5 kHz),
+        // for the vocal mic on its own line: no guitar to make room for, so gentler cuts and a more upfront leveler.
+        v.push_back (make ("Signature Soul Vocal", "Your voice on its own mic: warm chest, no boxiness or honk, clear words, soft air and a warm plate.", S::Vocal,
+                           Builder().hpf (75).chain ("Signature Soul Vocal")
+                                    .insert (eqModule ({ { true, EqBand::Peak,   315.0f,  -3.0f, 2.5f },
+                                                         { true, EqBand::Peak,   1300.0f, -2.5f, 1.6f },
+                                                         { true, EqBand::LowCut, 75.0f,    0.0f, 0.7f } }, "Clean-up EQ"))
+                                    .insert (deEssModule (6800.0f, -30.0f, 7.0f))
+                                    .insert (compModule (-22.0f, 3.0f, 12.0f, 140.0f, 4.0f, "Leveler"))
+                                    .insert (compModule (-12.0f, 6.0f, 1.5f, 60.0f, 0.0f, "Peak catcher"))
+                                    .insert (eqModule ({ { true, EqBand::LowShelf,  150.0f,  1.5f, 0.7f },
+                                                         { true, EqBand::Peak,      3200.0f, 1.0f, 1.5f },
+                                                         { true, EqBand::Peak,      5200.0f, 2.5f, 2.0f },
+                                                         { true, EqBand::HighShelf, 10000.0f, 2.5f, 0.7f } }, "Tone EQ"))
+                                    .insert (colourModule (ModuleType::Saturation, 0.25f, 0.5f, 0.0f, "Tape colour"))
+                                    .extras (0.1f, 0.0f)
+                                    .delay (0.08f, 375, 0.25f).reverb (0.22f, 0.65f, 0.5f, 40)));
         v.push_back (make ("Lo-fi Bedroom", "Vintage, band-limited character with heavy warmth.", S::Vocal,
                            Builder().hpf (200).freqs (150, 450, 2000, 7000).eq (0, -1.0f, 3.0f, -6.0f).comp (-22, 4.0f, 10, 140, 5)
                                     .warmth (0.7f).reverb (0.15f, 0.5f, 0.7f, 20)));
@@ -89,6 +149,25 @@ namespace
         v.push_back (make ("Coffeehouse Live", "Warm, roomy and relaxed, like a small venue.", S::OneMicCombined,
                            Builder().hpf (80).eq (0.5f, -2.0f, 1.5f, 1.0f).deEss (7000, -30, 5).comp (-20, 3.0f, 15, 160, 3)
                                     .warmth (0.3f).reverb (0.25f, 0.5f, 0.55f, 20)));
+        // Tuned on a real one-mic unplugged cover (voice + acoustic guitar, untreated):
+        // low-mid build-up around 320 Hz and a nasal bump near 1.3 kHz, a hole at 3-5 kHz,
+        // F#3-G#4 voice with some sharp "s". Fix those first, then add depth, colour, air and space.
+        v.push_back (make ("Signature Unplugged Soul", "Made from your own unplugged cover: keeps the depth and colour of your voice, clears the boxy room tone, opens the top and puts you in a warm plate.", S::OneMicCombined,
+                           Builder().hpf (65).chain ("Signature Unplugged Soul")
+                                    .insert (eqModule ({ { true, EqBand::Peak,   315.0f,  -5.0f, 2.5f },     // room / box resonance
+                                                         { true, EqBand::Peak,   600.0f,  -3.0f, 2.0f },     // cardboard
+                                                         { true, EqBand::Peak,   1300.0f, -4.0f, 1.6f },     // nasal honk
+                                                         { true, EqBand::LowCut, 65.0f,    0.0f, 0.7f } }, "Clean-up EQ"))
+                                    .insert (deEssModule (6800.0f, -32.0f, 6.0f))
+                                    .insert (compModule (-24.0f, 2.5f, 18.0f, 160.0f, 3.0f, "Leveler"))
+                                    .insert (compModule (-14.0f, 6.0f, 1.5f, 60.0f, 0.0f, "Peak catcher"))
+                                    .insert (eqModule ({ { true, EqBand::LowShelf,  150.0f,  1.5f, 0.7f },     // depth / chest
+                                                         { true, EqBand::Peak,      3200.0f, 1.5f, 1.5f },     // words
+                                                         { true, EqBand::Peak,      5200.0f, 3.0f, 2.0f },     // clarity (the hole in the room)
+                                                         { true, EqBand::HighShelf, 10000.0f, 2.5f, 0.7f } }, "Tone EQ"))   // air
+                                    .insert (colourModule (ModuleType::Saturation, 0.2f, 0.5f, 0.0f, "Tape colour"))
+                                    .extras (0.12f, 0.12f)
+                                    .delay (0.06f, 375, 0.22f).reverb (0.2f, 0.62f, 0.5f, 35)));
         v.push_back (make ("Campfire Raw", "Natural and untreated - barely touched.", S::OneMicCombined,
                            Builder().hpf (70).eq (0, -1.0f, 1.0f, 1.0f).comp (-18, 2.0f, 25, 200, 2).reverb (0.08f, 0.4f, 0.5f, 10)));
 
