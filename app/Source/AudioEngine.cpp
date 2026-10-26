@@ -70,7 +70,7 @@ juce::String AudioEngine::autoSetup()
         const auto names = type->getDeviceNames (true);
         for (auto& name : names)
         {
-            const bool focusrite = name.containsIgnoreCase ("Focusrite") || name.containsIgnoreCase ("Scarlett");
+            const bool focusrite = isFocusriteName (name);
             const int score = rank (type->getTypeName()) + (focusrite ? 0 : 10);
             if (score < bestScore) { bestScore = score; bestType = type->getTypeName(); bestDevice = name; }
         }
@@ -151,9 +151,12 @@ juce::StringArray AudioEngine::getAllInputDevices()
     return all;
 }
 
-static bool isFocusriteName (const juce::String& n)
+bool AudioEngine::isFocusriteName (const juce::String& n)
 {
-    return n.containsIgnoreCase ("Focusrite") || n.containsIgnoreCase ("Scarlett");
+    // with the Focusrite driver: "Analogue 1 + 2 (Focusrite USB Audio)" / "... (Scarlett 4i4 4th Gen)";
+    // with Windows' own USB driver the name can be generic, e.g. "Analogue 1 + 2 (USB Audio)"
+    return n.containsIgnoreCase ("Focusrite") || n.containsIgnoreCase ("Scarlett")
+        || (n.containsIgnoreCase ("Analogue") && n.containsIgnoreCase ("USB"));
 }
 
 bool AudioEngine::isFocusriteConnected()

@@ -36,10 +36,17 @@ void ModeCard::paint (juce::Graphics& g)
     inner.removeFromTop (6);
     g.setColour (selected ? accent : Theme::text);
     g.setFont (Theme::display (19.0f));
-    g.drawText (toString (mode), inner.removeFromTop (26), juce::Justification::centred);
+    const char* title = mode == RecordingMode::SplitRig ? "Vocals + Guitar" : mode == RecordingMode::VocalOnly ? "Vocals only"
+                      : mode == RecordingMode::GuitarOnly ? "Guitar only" : mode == RecordingMode::OneMic ? "One mic for both" : "Quick idea";
+    const char* sub = mode == RecordingMode::SplitRig ? "Mic in Scarlett input 1, guitar in input 2 - two clean tracks"
+                    : mode == RecordingMode::VocalOnly ? "Just your voice (or sing over a backing track)"
+                    : mode == RecordingMode::GuitarOnly ? "Just the guitar - add vocals in the next take"
+                    : mode == RecordingMode::OneMic ? "Voice and guitar together on one mic"
+                                                    : "Laptop mic, no setup - for catching ideas";
+    g.drawText (title, inner.removeFromTop (26), juce::Justification::centred);
     g.setColour (Theme::textDim);
-    g.setFont (Theme::font (13.0f));
-    g.drawFittedText (describe (mode), inner.toNearestInt(), juce::Justification::centredTop, 4, 1.0f);
+    g.setFont (Theme::font (14.5f));
+    g.drawFittedText (sub, inner.toNearestInt(), juce::Justification::centredTop, 3, 1.0f);
 }
 
 // ======================================================================= headphone delay test
@@ -210,6 +217,21 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         o.launchAsync();
     };
     latencyButton.onClick = [this] { LatencyTest::launch (engine); };
+    useScarlett.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.5f));
+    useScarlett.onClick = [this]
+    {
+        deviceStatus.setText (engine.autoSetup(), juce::dontSendNotification);
+        refreshDevices();
+        rebuildRows();
+        updateScarlett (false);
+    };
+    searchAgain.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    searchAgain.onClick = [this]
+    {
+        updateScarlett (true);
+        if (scarlett == Scarlett::FoundNotUsed) useScarlett.triggerClick();
+    };
+    getDriver.onClick = [] { juce::URL ("https://downloads.focusrite.com/focusrite").launchInDefaultBrowser(); };
 
     inputDevice.onChange = [this]
     {
@@ -269,14 +291,63 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
 
     for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &inputLabel, &outputLabel, &inputInfo,
                                                              &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton,
-                                                             &soundCheckButton, &checkResults, &tips })
+                                                             &soundCheckButton, &checkResults, &tips, &useScarlett, &searchAgain, &getDriver })
         addAndMakeVisible (c);
+    tips.setFont (Theme::font (15.0f));
 
     engine.addChangeListener (this);
     engine.getDeviceManager().addChangeListener (this);
     refreshDevices();
     syncFromEngine();
+    updateScarlett (true);
     startTimerHz (2);
+}
+
+void SetupPage::updateScarlett (bool rescan)
+{
+    if (rescan) seenInputs = engine.getAllInputDevices();
+    bool found = false;
+    for (auto& n : seenInputs) found |= AudioEngine::isFocusriteName (n);
+    const auto previous = scarlett;
+    scarlett = engine.isUsingFocusrite() ? Scarlett::InUse : found ? Scarlett::FoundNotUsed : Scarlett::NotFound;
+
+    // just plugged in (or the driver just started working): switch to it straight away
+    if (previous == Scarlett::NotFound && scarlett == Scarlett::FoundNotUsed && engine.getState() == AudioEngine::State::Stopped)
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SetupPage> (this)] { if (safe != nullptr) safe->useScarlett.triggerClick(); });
+
+    juce::String t;
+    if (scarlett == Scarlett::InUse)
+    {
+        t << "CONNECTED - SpasiX is recording from your Scarlett.\n\n" << tipsFor (engine.getSession().mode);
+    }
+    else if (scarlett == Scarlett::FoundNotUsed)
+    {
+        t << "FOUND - your Scarlett is plugged in, but SpasiX is still using " << (engine.getInputDeviceName().isEmpty() ? juce::String ("nothing") : engine.getInputDeviceName())
+          << ".\n\nPress 'Use my Scarlett'.";
+    }
+    else
+    {
+        t << "NOT FOUND - Windows can't see your Scarlett yet, so SpasiX can't either.\n"
+             "(SpasiX talks to the Scarlett through Windows. If Windows doesn't list it as a sound device, no app can use it.)\n\n"
+             "Do these in order, then press 'Search again':\n\n"
+             "1.  USB: plug the Scarlett straight into the laptop (no hub). The USB light on the Scarlett must be on.\n\n"
+             "2.  Easy Start mode: a new Scarlett starts as a USB drive instead of a sound card. If a 'Scarlett' drive shows up in "
+             "File Explorer, hold the 48V button for 5 seconds, then unplug the USB cable and plug it back in.\n\n"
+             "3.  Driver: on Windows the Scarlett needs the Focusrite driver. Press 'Get the Focusrite driver', pick your Scarlett 4i4, "
+             "install 'Focusrite Control', restart the laptop.\n\n"
+             "4.  Windows check: right-click the speaker icon > Sound settings > Input. You should see 'Analogue 1 + 2 (Focusrite USB Audio)'.\n\n";
+        t << "What Windows shows right now:\n";
+        juce::StringArray uniq;
+        for (auto& n : seenInputs) uniq.addIfNotAlreadyThere (n.upToFirstOccurrenceOf ("   [", false, false));
+        for (auto& n : uniq) t << "  -  " << n << "\n";
+        if (uniq.isEmpty()) t << "  (no inputs at all)\n";
+    }
+    tips.setText (t, false);
+    useScarlett.setVisible (scarlett == Scarlett::FoundNotUsed);
+    getDriver.setVisible (scarlett == Scarlett::NotFound);
+    searchAgain.setVisible (scarlett != Scarlett::InUse);
+    repaint (tipsPanel);
+    resized();
 }
 
 SetupPage::~SetupPage()
@@ -289,9 +360,9 @@ void SetupPage::timerCallback()
 {
     // the delay result arrives asynchronously; keep the read-out fresh
     const float ms = engine.getMeasuredLatencyMs();
-    juce::String out = engine.isBluetoothOutput() ? "Bluetooth: you'll hear the backing track and click, not your own mic." : "Wired: zero-delay listening.";
-    if (ms > 0) out << "  Measured delay " << juce::roundToInt (ms) << " ms (compensated).";
-    else if (engine.isBluetoothOutput()) out << "  Run the delay test so takes line up.";
+    juce::String out = engine.isBluetoothOutput() ? "Bluetooth headphones." : "Wired - no delay.";
+    if (ms > 0) out << "  Delay " << juce::roundToInt (ms) << " ms - SpasiX lines your recordings up automatically.";
+    else if (engine.isBluetoothOutput()) out << "  Press 'Headphone delay test' once so your takes line up.";
     outputInfo.setText (out, juce::dontSendNotification);
     outputInfo.setColour (juce::Label::textColourId, engine.isBluetoothOutput() && ms <= 0 ? Theme::amber : Theme::textDim);
 }
@@ -479,6 +550,7 @@ void SetupPage::changeListenerCallback (juce::ChangeBroadcaster* src)
         if (engine.getInputDeviceName() + "|" + engine.getOutputDeviceName() != lastDeviceKey) refreshDevices();
         deviceStatus.setText (engine.getDeviceSummary(), juce::dontSendNotification);
         rebuildRows();
+        updateScarlett (true);   // plugged in / out: check again
         return;
     }
     if (sessionSignature (engine.getSession()) != shownSignature)
@@ -564,7 +636,12 @@ void SetupPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, devicePanel.toFloat(), "Audio devices", Theme::violet);
     Theme::drawPanel (g, routingPanel.toFloat(), "Tracks & sound check", Theme::gold);
-    Theme::drawPanel (g, tipsPanel.toFloat(), "How to connect", Theme::cyan);
+    const auto col = scarlett == Scarlett::InUse ? Theme::green : scarlett == Scarlett::FoundNotUsed ? Theme::amber : Theme::red;
+    Theme::drawPanel (g, tipsPanel.toFloat(), "Your Scarlett", col);
+    auto dot = juce::Rectangle<float> (14, 14).withCentre ({ (float) tipsPanel.getRight() - 30.0f, (float) tipsPanel.getY() + 22.0f });
+    Theme::drawGlow (g, dot, col, 8.0f, 0.8f);
+    g.setColour (col);
+    g.fillEllipse (dot);
 }
 
 void SetupPage::resized()
@@ -626,5 +703,12 @@ void SetupPage::resized()
         p.removeFromTop (4);
         checkResults.setBounds (p);
     }
-    tips.setBounds (tipsPanel.reduced (20, 14).withTrimmedTop (34));
+    {
+        auto t = tipsPanel.reduced (20, 14).withTrimmedTop (34);
+        auto b = t.removeFromBottom (40);
+        for (auto* btn : { &useScarlett, &searchAgain, &getDriver })
+            if (btn->isVisible()) { btn->setBounds (b.removeFromLeft (btn == &getDriver ? 230 : 170).reduced (0, 2)); b.removeFromLeft (8); }
+        t.removeFromBottom (8);
+        tips.setBounds (t);
+    }
 }

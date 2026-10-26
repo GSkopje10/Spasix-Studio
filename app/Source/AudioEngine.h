@@ -91,6 +91,8 @@ public:
     juce::String getOutputDeviceName() const;
     juce::String setOutputDevice (const juce::String& name);   // returns an error, empty when ok
     static bool isBluetoothName (const juce::String& name);
+    /** A Focusrite / Scarlett (or a USB interface Windows names generically). */
+    static bool isFocusriteName (const juce::String& name);
     bool isBluetoothOutput() const { return isBluetoothName (getOutputDeviceName()); }
 
     /** Headphone delay test: plays clicks, the user taps along, we measure how late the headphones are. */

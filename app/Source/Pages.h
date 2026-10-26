@@ -86,6 +86,13 @@ private:
     juce::TextButton addButton { "+ Add instrument line" }, soundCheckButton { "Sound Check (6 s)" };
     juce::TextEditor checkResults, tips;
     juce::Rectangle<int> devicePanel, routingPanel, tipsPanel;
+
+    // the Scarlett status panel
+    enum class Scarlett { InUse, FoundNotUsed, NotFound };
+    void updateScarlett (bool rescan);
+    Scarlett scarlett = Scarlett::NotFound;
+    juce::StringArray seenInputs;
+    juce::TextButton useScarlett { "Use my Scarlett" }, searchAgain { "Search again" }, getDriver { "Get the Focusrite driver" };
     int shownSignature = -1;
     juce::String lastDeviceKey;
 };
