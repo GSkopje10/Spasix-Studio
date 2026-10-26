@@ -1,5 +1,6 @@
 #include "VideoTools.h"
 #include "Pages.h"
+#include "MixSummary.h"
 #include "spasix/SongPolish.h"
 
 using namespace spasix;
@@ -106,6 +107,10 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     for (auto* c : std::initializer_list<juce::Component*> { &target, &preview, &exportButton, &openFolder, &aiButton, &mp3, &meter, &progressBar, &result })
         addAndMakeVisible (c);
     addChildComponent (withVideo);
+    summary.setFont (Theme::font (13.0f));
+    summary.setColour (juce::Label::textColourId, Theme::text);
+    summary.setJustificationType (juce::Justification::topLeft);
+    addAndMakeVisible (summary);
     progressBar.setVisible (false);
     startTimerHz (2);
     push();
@@ -170,6 +175,10 @@ void MasterPage::push()
 
 void MasterPage::timerCallback()
 {
+    {
+        const auto t = MixSummary::text (engine);
+        if (t != summary.getText()) summary.setText (t, juce::dontSendNotification);
+    }
     const int sel = engine.getSelectedTake();
     const bool hasVideo = sel >= 0 && sel < engine.getTakes().size() && engine.getTakes()[sel].video.existsAsFile();
     if (withVideo.isVisible() != hasVideo) { withVideo.setVisible (hasVideo); resized(); }
@@ -286,6 +295,7 @@ void MasterPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, left.toFloat(), "Mastering chain", Theme::gold);
     Theme::drawPanel (g, right.toFloat(), "Loudness", Theme::violet);
+    if (summaryBox.getHeight() > 70) Theme::drawPanel (g, summaryBox.toFloat(), "What's on your song", Theme::green);
 }
 
 void MasterPage::resized()
@@ -316,6 +326,9 @@ void MasterPage::resized()
     outsideButton.setVisible (false);   // Import mode is the place for finished songs now
     l.removeFromTop (10);
     progressBar.setBounds (l.removeFromTop (8));
+    l.removeFromTop (16);
+    summaryBox = l.expanded (14, 0).withTrimmedBottom (-6);
+    summary.setBounds (l.withTrimmedTop (30));
 
     auto rr = right.reduced (20, 14);
     rr.removeFromTop (34);

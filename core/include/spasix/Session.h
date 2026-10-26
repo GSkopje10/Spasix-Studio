@@ -56,10 +56,11 @@ struct SessionSetup
     float  backingGainDb = -6.0f;
     double bpm = 0.0;           // 0 = free time (no click)
     int    beatsPerBar = 4;
-    bool   bleedCancel = true;  // Split Rig only
+    bool   bleedCancel = false;  // Split Rig only
 
-    /** Sensible defaults per mode, assuming a 2+ input interface such as a Scarlett 4i4. */
-    static SessionSetup defaultsFor (RecordingMode mode, SourceType guitarType = SourceType::AcousticGuitarDI);
+    /** Sensible defaults per mode, assuming a 2+ input interface such as a Scarlett 4i4.
+        vocalInput: which input the vocal mic is in (0 = input 1, 1 = input 2); the guitar takes the other one. */
+    static SessionSetup defaultsFor (RecordingMode mode, SourceType guitarType = SourceType::AcousticGuitarDI, int vocalInput = 0);
 };
 
 } // namespace spasix

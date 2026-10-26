@@ -1,4 +1,5 @@
 #include "SoundPage.h"
+#include "MixSummary.h"
 #include "SettingsIO.h"
 
 #include "spasix/Analysis.h"
@@ -33,6 +34,38 @@ namespace
             case ModuleType::Filter:     return Theme::textDim;
         }
         return Theme::textDim;
+    }
+
+    /** Guitar tone in plain numbers: share of energy in lows / mids / highs, and how busy the playing is. */
+    struct GuitarTone { float low = 0, mid = 0, high = 0, busy = 0; };
+
+    GuitarTone measureGuitar (const float* x, int n, double fs)
+    {
+        GuitarTone t;
+        juce::IIRFilter lp1, lp2, hp1, hp2;
+        lp1.setCoefficients (juce::IIRCoefficients::makeLowPass (fs, 300.0));   lp2.setCoefficients (juce::IIRCoefficients::makeLowPass (fs, 300.0));
+        hp1.setCoefficients (juce::IIRCoefficients::makeHighPass (fs, 2500.0)); hp2.setCoefficients (juce::IIRCoefficients::makeHighPass (fs, 2500.0));
+        double all = 0, lo = 0, hi = 0;
+        const int block = juce::jmax (1, (int) (fs * 0.023));
+        int frames = 0, onsets = 0;
+        double blockE = 0, prev = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const float l = lp2.processSingleSampleRaw (lp1.processSingleSampleRaw (x[i]));
+            const float h = hp2.processSingleSampleRaw (hp1.processSingleSampleRaw (x[i]));
+            all += (double) x[i] * x[i]; lo += (double) l * l; hi += (double) h * h;
+            blockE += (double) x[i] * x[i];
+            if ((i + 1) % block == 0)
+            {
+                const double rms = std::sqrt (blockE / block);
+                if (rms > 0.003) { ++frames; if (rms > prev * 1.6) ++onsets; }
+                prev = rms; blockE = 0;
+            }
+        }
+        if (all <= 0) return t;
+        t.low = (float) (lo / all); t.high = (float) (hi / all); t.mid = juce::jmax (0.0f, 1.0f - t.low - t.high);
+        t.busy = frames > 0 ? (float) onsets / (float) frames : 0.0f;
+        return t;
     }
 }
 
@@ -325,6 +358,9 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     browserHint.setFont (Theme::font (12.5f));
     browserHint.setJustificationType (juce::Justification::topLeft);
     browserHint.setText ("Drag a preset or effect onto a track - or select a track and click one.", juce::dontSendNotification);
+    summary.setFont (Theme::font (13.0f));
+    summary.setJustificationType (juce::Justification::topLeft);
+    summary.setMinimumHorizontalScale (0.85f);
     emptyText.setJustificationType (juce::Justification::centred);
     emptyText.setFont (Theme::font (16.0f));
     emptyText.setColour (juce::Label::textColourId, Theme::textDim);
@@ -370,7 +406,7 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
 
     for (auto* c : std::initializer_list<juce::Component*> { &timeline, &playButton, &stopButton, &original, &improved, &mastered, &listenInfo, &status,
                                                              &bvButton, &checkButton, &importButton, &trackView, &rackTitle, &moduleView, &addEffect, &clearRack,
-                                                             &browser, &aiButton, &cubaseButton, &browserHint, &emptyText })
+                                                             &browser, &aiButton, &cubaseButton, &browserHint, &emptyText, &summary })
         addAndMakeVisible (c);
     engine.addChangeListener (this);
     startTimerHz (10);
@@ -522,7 +558,7 @@ void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
     {
         rack.insert (rack.end(), e.settings.inserts.begin(), e.settings.inserts.end());
         setRack (r, rack, rackNameOf (r).isEmpty() ? juce::String ("Custom") : rackNameOf (r) + " +");
-        setStatus (e.name + " added to " + nameOf (r) + ".", Theme::green);
+        setStatus (e.name + " added to " + nameOf (r) + ".  Now on it:  " + MixSummary::chain (rack, {}), Theme::green);
         return;
     }
     if (r.track >= 0)
@@ -542,7 +578,7 @@ void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
         const bool clears = e.group == "For the whole song" && e.settings.inserts.empty();
         setRack (r, clears ? std::vector<ModuleSettings> {} : toStereoRack (e.settings), clears ? juce::String() : e.name);
     }
-    setStatus (e.name + " on " + nameOf (r) + ". Compare with ORIGINAL to hear the difference.", Theme::green);
+    setStatus ("Added to " + nameOf (r) + ":  " + MixSummary::chain (rackOf (r), e.name) + ".  Press ORIGINAL to hear it dry, IMPROVED to hear it back.", Theme::green);
 }
 
 void SoundPage::select (TrackRef r)
@@ -588,7 +624,7 @@ void SoundPage::rebuildBrowser()
     for (int i = 0; i < (int) entries.size(); ++i)
     {
         const auto& e = entries[(size_t) i];
-        const juce::String g = e.group == "Cubase" ? "Your Cubase presets" : e.group == "SpasiX" ? "SpasiX presets" : e.group;
+        const juce::String g = e.group == "Cubase" ? "Your Cubase presets" : e.group == "SpasiX" ? "SpasiX presets" : e.group == "Your sound" ? "Your sound (made for you)" : e.group;
         if (g != group) { rows.push_back ({ true, g.toUpperCase(), -1 }); group = g; }
         rows.push_back ({ false, e.name, i });
     }
@@ -719,6 +755,11 @@ void SoundPage::timerCallback()
     const bool have = hasMaterial();
     for (auto* b : { &playButton, &original, &improved, &mastered, &bvButton, &aiButton }) b->setEnabled (have && ! busy);
     checkButton.setEnabled (have && ! busy);
+    if (++summaryTick % 4 == 0)
+    {
+        const auto t = MixSummary::text (engine);
+        if (t != summary.getText()) summary.setText (t, juce::dontSendNotification);
+    }
 }
 
 int SoundPage::getNumRows() { return (int) rows.size(); }
@@ -836,6 +877,27 @@ void SoundPage::aiBest()
             juce::StringArray w; for (auto& s : notes) w.add (juce::String (s));
             why = w.joinIntoString ("  ");
         }
+        else if (source == SourceType::AcousticGuitarMic || source == SourceType::AcousticGuitarDI)
+        {
+            const auto t = measureGuitar (b.getReadPointer (0), n, fs);
+            const bool di = source == SourceType::AcousticGuitarDI;
+            const bool strum = t.busy > 0.07f;
+            juce::String name;
+            juce::StringArray heard;
+            if (t.low > 0.6f)       heard.add ("a lot of boom in the lows");
+            else if (t.low < 0.2f)  heard.add ("a thin low end");
+            if (t.high < 0.02f)     heard.add ("a dull top");
+            else if (t.high > 0.15f) heard.add ("a bright, sharp top");
+            heard.add (strum ? "strumming" : "fingerpicking / slow playing");
+            if (di)
+                name = t.low < 0.2f ? "Deep Ballad Guitar (pickup)" : strum ? "Pickup To Real Acoustic" : "Fingerpick Intimate (pickup)";
+            else if (t.low > 0.6f) name = "Real Acoustic Guitar";
+            else if (t.low < 0.2f) name = "Warm Acoustic Body";
+            else if (t.high < 0.02f) name = strum ? "Bright Strum" : "Fingerstyle Deep";
+            else name = strum ? "Real Acoustic Guitar" : "Fingerstyle Deep";
+            for (auto& e : cands) if (e.name == name) pick = e;
+            why = "I heard " + heard.joinIntoString (", ") + " - this preset balances that and keeps the guitar natural.";
+        }
         else
         {
             const auto rep = analyzeTake (b.getReadPointer (0), n, fs, source);
@@ -846,8 +908,8 @@ void SoundPage::aiBest()
             {
                 for (auto& e : cands) if (e.name.toStdString() == ranked[0].name) pick = e;
                 juce::StringArray top;
-                for (size_t i = 0; i < std::min<size_t> (3, ranked.size()); ++i) top.add (juce::String (ranked[i].name) + " " + juce::String (ranked[i].score) + "%");
-                why = "Best matches: " + top.joinIntoString (",  ") + ".  " + juce::String (ranked[0].why);
+                for (size_t i = 0; i < std::min<size_t> (3, ranked.size()); ++i) if (ranked[i].score > 0) top.add (juce::String (ranked[i].name) + " " + juce::String (ranked[i].score) + "%");
+                why = (top.isEmpty() ? juce::String() : "Best matches: " + top.joinIntoString (",  ") + ".  ") + juce::String (ranked[0].why);
             }
         }
         juce::MessageManager::callAsync ([safe, ref, pick, why]
@@ -900,7 +962,7 @@ void SoundPage::aiBackingVocals()
             if (take.trackFiles.isEmpty()) { for (auto& st : take.stems) if (isSongStem (st)) { load (st.file, true); break; } }
             else load (take.trackFiles[lead], false);
             std::vector<StemAudio> out;
-            juce::String summary;
+            juce::String bvText;
             if (! voice.empty())
             {
                 const auto song = analyseSong ({ mix.data() }, (int) mix.size(), fs, take.clickUsed ? take.bpm : 0.0);
@@ -910,15 +972,15 @@ void SoundPage::aiBackingVocals()
                     out.push_back ({ juce::String (st.name), st.audio, {}, st.gainDb, st.pan, true });
                 juce::StringArray why;
                 for (auto& r : plan.reasons) why.addIfNotAlreadyThere (juce::String (r));
-                summary = juce::String ((int) out.size()) + " backing vocal parts, placed like this: " + why.joinIntoString ("  ");
+                bvText = juce::String ((int) out.size()) + " backing vocal parts, placed like this: " + why.joinIntoString ("  ");
             }
-            juce::MessageManager::callAsync ([safe, ti, out, summary]
+            juce::MessageManager::callAsync ([safe, ti, out, bvText]
             {
                 if (safe == nullptr) return;
                 safe->busy = false;
                 if (out.empty()) { safe->setStatus ("Couldn't hear a voice to sing from.", Theme::amber); return; }
                 const auto err = safe->engine.addStems (ti, out, "vocals");
-                safe->setStatus (err.isEmpty() ? summary : err, err.isEmpty() ? Theme::green : Theme::red);
+                safe->setStatus (err.isEmpty() ? bvText : err, err.isEmpty() ? Theme::green : Theme::red);
             });
         });
     };
@@ -933,6 +995,7 @@ void SoundPage::aiBackingVocals()
 void SoundPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, tracksPanel.toFloat(), songMode ? "Your song" : "Your tracks", Theme::violet);
+    Theme::drawPanel (g, summaryPanel.toFloat(), "What's on your song", Theme::green);
     Theme::drawPanel (g, rackPanel.toFloat(), "Effects", Theme::cyan);
     Theme::drawPanel (g, browserPanel.toFloat(), "Presets & effects", Theme::gold);
     if (busy)
@@ -974,6 +1037,9 @@ void SoundPage::resized()
     r.removeFromTop (8);
     rackPanel = r.removeFromBottom (juce::jmax (230, r.getHeight() * 52 / 100)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
+    summaryPanel = tracksPanel.removeFromRight (juce::jlimit (280, 440, tracksPanel.getWidth() * 42 / 100));
+    summaryPanel.removeFromLeft (8);
+    summary.setBounds (summaryPanel.reduced (14, 10).withTrimmedTop (28));
 
     {
         auto p = tracksPanel.reduced (12, 10).withTrimmedTop (30);

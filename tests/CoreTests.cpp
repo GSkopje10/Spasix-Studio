@@ -189,6 +189,16 @@ int main()
         CHECK (! why.empty());
     });
 
+    test ("Vocals + Guitar puts the vocal on the input you chose", []
+    {
+        const auto a = SessionSetup::defaultsFor (RecordingMode::SplitRig);
+        CHECK (a.tracks[0].inputChannel == 0 && a.tracks[1].inputChannel == 1);
+        CHECK (! a.bleedCancel);
+        const auto b = SessionSetup::defaultsFor (RecordingMode::SplitRig, SourceType::AcousticGuitarDI, 1);
+        CHECK (b.tracks[0].source == SourceType::Vocal && b.tracks[0].inputChannel == 1 && b.tracks[1].inputChannel == 0);
+        CHECK (SessionSetup::defaultsFor (RecordingMode::VocalOnly, SourceType::AcousticGuitarDI, 1).tracks[0].inputChannel == 1);
+    });
+
     test ("a preset shown as an effects chain sounds the same; ten 'Your sound' presets exist", []
     {
         auto v = singNotes ({ 57, 60, 64, 62, 60 }, 0.5, 0.15, 0.3f);

@@ -82,7 +82,9 @@ private:
     juce::Label inputLabel { {}, "RECORD FROM" }, outputLabel { {}, "LISTEN ON" }, inputInfo, outputInfo, deviceStatus;
     juce::ComboBox inputDevice, outputDevice;
     juce::OwnedArray<Row> rows;
-    juce::ToggleButton bleedToggle { "Clean guitar bleed out of the vocal mic" };
+    juce::ToggleButton bleedToggle { "Clean guitar bleed out of the vocal mic (optional - turn off if your voice sounds thin)" };
+    juce::TextButton swapButton { "Swap: vocal <-> guitar input" };
+    void swapInputs();
     juce::TextButton addButton { "+ Add instrument line" }, soundCheckButton { "Sound Check (6 s)" };
     juce::TextEditor checkResults, tips;
     juce::Rectangle<int> devicePanel, routingPanel, tipsPanel;
@@ -411,7 +413,7 @@ private:
     LoudnessView meter;
     double progress = 0;
     juce::ProgressBar progressBar { progress };
-    juce::Label result;
-    juce::Rectangle<int> left, right;
+    juce::Label result, summary;
+    juce::Rectangle<int> left, right, summaryBox;
     bool busy = false;
 };

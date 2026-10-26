@@ -142,15 +142,49 @@ namespace PresetLibrary
     std::vector<Entry> browser (bool forSong, spasix::SourceType source)
     {
         using namespace spasix;
-        std::vector<Entry> mineList, spasix, song, cubase;
-        const SourceType sources[] = { SourceType::Vocal, SourceType::OneMicCombined, SourceType::AcousticGuitarMic, SourceType::AcousticGuitarDI };
+        const bool guitar = source == SourceType::AcousticGuitarMic || source == SourceType::AcousticGuitarDI;
+        const bool voice  = source == SourceType::Vocal || source == SourceType::OneMicCombined;
+        auto fits = [&] (SourceType s)
+        {
+            if (forSong) return s == SourceType::Vocal || s == SourceType::OneMicCombined || s == SourceType::AcousticGuitarMic || s == SourceType::AcousticGuitarDI;
+            if (guitar) return s == SourceType::AcousticGuitarMic || s == SourceType::AcousticGuitarDI;
+            if (voice)  return s == SourceType::Vocal || s == SourceType::OneMicCombined;
+            return s == source;
+        };
+        auto familyOf = [] (SourceType s) -> juce::String
+        {
+            switch (s)
+            {
+                case SourceType::Vocal:             return "Vocal";
+                case SourceType::OneMicCombined:    return "Voice + guitar (one mic)";
+                case SourceType::AcousticGuitarMic: return "Acoustic guitar (mic)";
+                case SourceType::AcousticGuitarDI:  return "Acoustic guitar (pickup / DI)";
+                default:                            return "SpasiX";
+            }
+        };
+        // the track's own kind first, then its neighbour (mic <-> pickup, vocal <-> one mic)
+        auto rank = [&] (SourceType s) { return s == source ? 0 : 1; };
+
+        std::vector<std::pair<int, Entry>> mineList, spasixList;
+        std::vector<Entry> song, cubase;
         for (auto& p : presetLibrary())
         {
-            const bool fits = forSong ? std::find (std::begin (sources), std::end (sources), p.source) != std::end (sources) : p.source == source;
-            if (! fits) continue;
-            Entry e { juce::String (p.name), p.family.empty() ? "SpasiX" : juce::String (p.family), juce::String (p.description), p.settings, false };
-            (p.family.empty() ? spasix : mineList).push_back (e);
+            if (! fits (p.source)) continue;
+            const bool mine = ! p.family.empty();
+            Entry e { juce::String (p.name), mine ? juce::String (p.family) : familyOf (p.source), juce::String (p.description), p.settings, false };
+            (mine ? mineList : spasixList).push_back ({ rank (p.source), e });
         }
+        auto sorted = [] (std::vector<std::pair<int, Entry>>& v)
+        {
+            std::stable_sort (v.begin(), v.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+            std::vector<Entry> o;
+            for (auto& x : v) o.push_back (x.second);
+            return o;
+        };
+        auto spasix = sorted (spasixList);
+        juce::StringArray order;   // keep each family together, in the order it first appears
+        for (auto& e : spasix) order.addIfNotAlreadyThere (e.group);
+        std::stable_sort (spasix.begin(), spasix.end(), [&] (const Entry& x, const Entry& y) { return order.indexOf (x.group) < order.indexOf (y.group); });
         if (forSong)
             for (auto& sp : songPolishPresets())
             {
@@ -162,7 +196,8 @@ namespace PresetLibrary
         if (forSong || acceptsImportedChains (source)) for (auto& e : imported()) cubase.push_back (e);
 
         std::vector<Entry> out;
-        for (auto* v : { &mineList, &song, &spasix, &cubase }) out.insert (out.end(), v->begin(), v->end());
+        for (auto& e : sorted (mineList)) out.push_back (e);
+        for (auto* v : { &song, &spasix, &cubase }) out.insert (out.end(), v->begin(), v->end());
         out.insert (out.end(), effects().begin(), effects().end());
         return out;
     }

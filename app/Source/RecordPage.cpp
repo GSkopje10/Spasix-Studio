@@ -359,6 +359,23 @@ void RecordPage::checkInputs()
     auto inputOf = [&] (int t) { return "Input " + juce::String ((t < (int) sess.tracks.size() ? sess.tracks[(size_t) t].inputChannel : t) + 1); };
     auto nameOf = [&] (int t) { return t < take.trackNames.size() ? take.trackNames[t] : "Track " + juce::String (t + 1); };
 
+    if (! chk.thin.empty() || ! chk.quiet.empty())
+    {
+        const int t = ! chk.thin.empty() ? chk.thin.front() : chk.quiet.front();
+        const bool thin = ! chk.thin.empty();
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+            thin ? "Your vocal sounds thin (like a phone)" : "Your vocal was recorded very quietly",
+            juce::String (thin ? "The '" + nameOf (t) + "' track (" + inputOf (t) + ") has almost no low end or no top end - the way an old phone sounds.\n"
+                                 "That comes from the hook-up, not from SpasiX (recordings are dry). Check:\n\n"
+                               : "The '" + nameOf (t) + "' track (" + inputOf (t) + ") is very quiet, so it will sound weak and noisy when it's turned up.\n\n")
+            + "1.  Is the vocal mic really in " + inputOf (t) + "? If it's in the other input, press SWAP in Setup.\n"
+              "2.  INST must be OFF on the mic's input (the INST light on the Scarlett). INST is only for the guitar.\n"
+              "3.  Condenser mic: 48V ON.  SM7B / SM58: 48V OFF.\n"
+              "4.  Turn the mic's GAIN knob up until the ring is green when you sing loud. Sing 5-15 cm from the mic.\n"
+              "5.  In Setup, 'Record from' must be the Scarlett (Analogue 1 + 2), not the headphones' or laptop's mic.\n\n"
+              "Then press Sound Check in Setup and sing - the vocal meter should move well.");
+        if (chk.silent.empty() || chk.active.empty()) return;
+    }
     if (chk.active.size() == 1)
     {
         const int a = chk.active.front();

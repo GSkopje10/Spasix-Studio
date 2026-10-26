@@ -38,7 +38,7 @@ void ModeCard::paint (juce::Graphics& g)
     g.setFont (Theme::display (19.0f));
     const char* title = mode == RecordingMode::SplitRig ? "Vocals + Guitar" : mode == RecordingMode::VocalOnly ? "Vocals only"
                       : mode == RecordingMode::GuitarOnly ? "Guitar only" : mode == RecordingMode::OneMic ? "One mic for both" : "Quick idea";
-    const char* sub = mode == RecordingMode::SplitRig ? "Mic in Scarlett input 1, guitar in input 2 - two clean tracks"
+    const char* sub = mode == RecordingMode::SplitRig ? "Vocal mic and guitar on two Scarlett inputs - two clean tracks"
                     : mode == RecordingMode::VocalOnly ? "Just your voice (or sing over a backing track)"
                     : mode == RecordingMode::GuitarOnly ? "Just the guitar - add vocals in the next take"
                     : mode == RecordingMode::OneMic ? "Voice and guitar together on one mic"
@@ -271,6 +271,9 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
 
     bleedToggle.onClick = [this] { applyRouting(); };
     addButton.onClick = [this] { addInstrument(); };
+    swapButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
+    swapButton.setTooltip ("Your vocal mic and guitar are in the other inputs? One click swaps them - SpasiX remembers it.");
+    swapButton.onClick = [this] { swapInputs(); };
     soundCheckButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.3f));
     soundCheckButton.onClick = [this]
     {
@@ -290,7 +293,7 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
     }
 
     for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &inputLabel, &outputLabel, &inputInfo,
-                                                             &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton,
+                                                             &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton, &swapButton,
                                                              &soundCheckButton, &checkResults, &tips, &useScarlett, &searchAgain, &getDriver })
         addAndMakeVisible (c);
     tips.setFont (Theme::font (15.0f));
@@ -394,7 +397,7 @@ void SetupPage::selectMode (RecordingMode m)
 
     auto apply = [this, m]
     {
-        auto s = SessionSetup::defaultsFor (m);
+        auto s = SessionSetup::defaultsFor (m, SourceType::AcousticGuitarDI, Theme::vocalInput());
         s.bpm = engine.getSession().bpm;
         engine.setSession (s);
         syncFromEngine();
@@ -482,6 +485,14 @@ void SetupPage::rebuildRows()
     bool hasVocal = false, hasRef = false;
     for (auto& tr : s.tracks) { hasVocal |= tr.source == SourceType::Vocal; hasRef |= tr.isBleedReference; }
     bleedToggle.setVisible (s.mode == RecordingMode::SplitRig && hasVocal && hasRef);
+    int vocalIn = -1, guitarIn = -1;
+    for (auto& tr : s.tracks)
+    {
+        if (tr.source == SourceType::Vocal && vocalIn < 0) vocalIn = tr.inputChannel;
+        else if (isGuitar (tr.source) && guitarIn < 0) guitarIn = tr.inputChannel;
+    }
+    swapButton.setVisible (vocalIn >= 0 && guitarIn >= 0);
+    swapButton.setButtonText ("Vocal in input " + juce::String (vocalIn + 1) + ", guitar in " + juce::String (guitarIn + 1) + "   -   SWAP");
     resized();
     repaint();
 }
@@ -499,6 +510,22 @@ void SetupPage::applyRouting()
     shownSignature = sessionSignature (s);
     engine.setSession (s);
     rebuildRows();
+}
+
+void SetupPage::swapInputs()
+{
+    auto s = engine.getSession();
+    int v = -1, g = -1;
+    for (int i = 0; i < (int) s.tracks.size(); ++i)
+    {
+        if (s.tracks[(size_t) i].source == SourceType::Vocal && v < 0) v = i;
+        else if (isGuitar (s.tracks[(size_t) i].source) && g < 0) g = i;
+    }
+    if (v < 0 || g < 0) return;
+    std::swap (s.tracks[(size_t) v].inputChannel, s.tracks[(size_t) g].inputChannel);
+    if (auto* p = Theme::settings()) p->setValue ("vocalInput", s.tracks[(size_t) v].inputChannel == 1 ? 1 : 0);
+    engine.setSession (s);
+    syncFromEngine();
 }
 
 void SetupPage::addInstrument()
@@ -595,13 +622,22 @@ juce::String SetupPage::tipsFor (RecordingMode m) const
     switch (m)
     {
         case RecordingMode::SplitRig:
-            return "SCARLETT 4i4 HOOK-UP\n"
-                   "1.  Vocal mic (SM7B / SM58) -> Input 1 with an XLR cable.  48V phantom power OFF for dynamic mics.\n"
-                   "2.  Guitar -> Input 2 with a jack cable, press the INST button.\n"
+        {
+            int vIn = 1, gIn = 2;
+            for (auto& tr : engine.getSession().tracks)
+            {
+                if (tr.source == SourceType::Vocal) vIn = tr.inputChannel + 1;
+                else if (isGuitar (tr.source)) gIn = tr.inputChannel + 1;
+            }
+            return "SCARLETT 4i4 HOOK-UP   (vocal in input " + juce::String (vIn) + ", guitar in input " + juce::String (gIn) + " - use SWAP on the left if yours are the other way)\n"
+                   "1.  Vocal mic -> Input " + juce::String (vIn) + " with an XLR cable.  INST must be OFF on this input (INST on a mic = thin, phone-like voice).\n"
+                   "     SM7B / SM58: 48V OFF.  Condenser mic: 48V ON.  Turn the gain up until the halo is green when you sing loud.\n"
+                   "2.  Guitar -> Input " + juce::String (gIn) + " with a jack cable, press the INST button on THIS input only.\n"
                    "3.  Wear headphones - speakers leak into the mic.\n"
                    "4.  Point the BACK of the vocal mic towards the guitar: cardioid mics reject sound from behind.\n"
                    "5.  Press Sound Check, play and sing your loudest part. Halos green, a flicker of amber, never red.\n\n"
                    "SpasiX records both inputs dry and untouched. All effects stay editable after recording.";
+        }
         case RecordingMode::OneMic:
             return "ONE-MIC PLACEMENT\n"
                    "1.  Mic -> Input 1. Condenser: 48V ON.  SM7B / SM58: 48V OFF.\n"
@@ -698,6 +734,8 @@ void SetupPage::resized()
         auto actions = p.removeFromTop (34);
         if (addButton.isVisible()) { addButton.setBounds (actions.removeFromLeft (200)); actions.removeFromLeft (10); }
         soundCheckButton.setBounds (actions.removeFromLeft (180));
+        actions.removeFromLeft (10);
+        if (swapButton.isVisible()) swapButton.setBounds (actions.removeFromLeft (juce::jmin (330, actions.getWidth())));
         p.removeFromTop (6);
         if (bleedToggle.isVisible()) bleedToggle.setBounds (p.removeFromTop (26));
         p.removeFromTop (4);

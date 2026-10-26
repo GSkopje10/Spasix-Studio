@@ -44,7 +44,7 @@ const char* describe (RecordingMode m)
     {
         case RecordingMode::SplitRig:
             return "Vocal mic and guitar on separate inputs. Two clean tracks, each with its own chain. "
-                   "SpasiX uses the guitar line to cancel guitar bleed from the vocal mic.";
+                   "Optionally, SpasiX can use the guitar line to clean guitar bleed out of the vocal mic.";
         case RecordingMode::OneMic:
             return "One studio mic captures voice and guitar together - the classic live-in-the-room take. "
                    "Mic placement coaching and a performance chain tuned for both sources.";
@@ -58,15 +58,16 @@ const char* describe (RecordingMode m)
     return "";
 }
 
-SessionSetup SessionSetup::defaultsFor (RecordingMode mode, SourceType guitarType)
+SessionSetup SessionSetup::defaultsFor (RecordingMode mode, SourceType guitarType, int vocalInput)
 {
     SessionSetup s;
     s.mode = mode;
+    const int vocalIn = vocalInput == 1 ? 1 : 0, guitarIn = 1 - vocalIn;
     switch (mode)
     {
         case RecordingMode::SplitRig:
-            s.tracks.push_back ({ "Lead Vocal", 0, SourceType::Vocal, false });
-            s.tracks.push_back ({ "Guitar", 1, guitarType, true });
+            s.tracks.push_back ({ "Lead Vocal", vocalIn, SourceType::Vocal, false });
+            s.tracks.push_back ({ "Guitar", guitarIn, guitarType, true });
             break;
         case RecordingMode::OneMic:
             s.tracks.push_back ({ "Performance", 0, SourceType::OneMicCombined, false });
@@ -77,7 +78,7 @@ SessionSetup SessionSetup::defaultsFor (RecordingMode mode, SourceType guitarTyp
             s.bleedCancel = false;
             break;
         case RecordingMode::VocalOnly:
-            s.tracks.push_back ({ "Lead Vocal", 0, SourceType::Vocal, false });
+            s.tracks.push_back ({ "Lead Vocal", vocalIn, SourceType::Vocal, false });
             s.bleedCancel = false;
             break;
         case RecordingMode::GuitarOnly:

@@ -43,6 +43,8 @@ namespace Theme
 
     /** App-wide settings file (set once by the main window). May be null in tests. */
     juce::PropertiesFile* settings();
+    /** Which Scarlett input the vocal mic is in (0 = input 1, 1 = input 2), as the user set it. */
+    inline int vocalInput() { return settings() != nullptr ? settings()->getIntValue ("vocalInput", 0) : 0; }
     void setSettings (juce::PropertiesFile* p);
 
     /** Yes / Cancel confirmation box; onYes runs only when confirmed. */

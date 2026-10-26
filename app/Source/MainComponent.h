@@ -91,7 +91,7 @@ private:
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;
-    juce::TextButton nextButton, fxButton { "FX ON" };
+    juce::TextButton nextButton, fxButton { "YOU HEAR: EFFECTS" };
     std::function<void()> nextAction;
     Timeline overview { engine };
     juce::Rectangle<int> nextBar;

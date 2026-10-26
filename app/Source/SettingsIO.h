@@ -128,7 +128,7 @@ namespace SettingsIO
     inline spasix::SessionSetup sessionFromVar (const var& o)
     {
         spasix::SessionSetup s;
-        s.mode = (spasix::RecordingMode) i (o, "mode", 0); s.bpm = f (o, "bpm", 0); s.beatsPerBar = i (o, "bpb", 4); s.bleedCancel = b (o, "bleed", true);
+        s.mode = (spasix::RecordingMode) i (o, "mode", 0); s.bpm = f (o, "bpm", 0); s.beatsPerBar = i (o, "bpb", 4); s.bleedCancel = b (o, "bleed", false);
         s.backingTrack = o["backing"].toString().toStdString(); s.backingGainDb = f (o, "backingGain", -6);
         if (auto* arr = o["tracks"].getArray())
             for (auto& to : *arr)

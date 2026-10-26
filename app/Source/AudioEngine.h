@@ -164,7 +164,7 @@ public:
     void keepOnlyTrack (int takeIndex, int track, spasix::SourceType source, const juce::String& name);
 
     /** Set after a recording when some inputs were silent and others weren't (the UI asks what was plugged in). */
-    struct InputCheck { bool pending = false; int take = -1; std::vector<int> silent, active; };
+    struct InputCheck { bool pending = false; int take = -1; std::vector<int> silent, active, thin, quiet; };
     InputCheck takeInputCheck() { auto c = inputCheck; inputCheck = {}; return c; }
 
     /** What you hear: output volume (dB) with a safety limiter so speakers never get a harsh, clipped sound. */

@@ -107,11 +107,11 @@ MainComponent::MainComponent()
     fxButton.setClickingTogglesState (true);
     fxButton.setToggleState (true, juce::dontSendNotification);
     fxButton.setColour (juce::TextButton::buttonOnColourId, Theme::goldDeep);
-    fxButton.setTooltip ("Switch every effect on/off to hear the difference (key B)");
+    fxButton.setTooltip ("Click (or press B) to switch between DRY (exactly as recorded) and your EFFECTS - hear the difference.");
     fxButton.onClick = [this]
     {
         engine.setFxBypass (! fxButton.getToggleState());
-        fxButton.setButtonText (fxButton.getToggleState() ? "FX ON" : "DRY");
+        fxButton.setButtonText (fxButton.getToggleState() ? "YOU HEAR: EFFECTS" : "YOU HEAR: DRY");
     };
     overview.setCompact (true);
     nextText.setFont (Theme::font (15.0f, true));
@@ -288,10 +288,10 @@ void MainComponent::timerCallback()
         if (engine.consumeMixDirty()) engine.saveMix();
     }
     if ((saveCounter % 8) == 0) updateNextStep();
-    if (fxButton.getToggleState() == engine.isFxBypassed())
     {
         fxButton.setToggleState (! engine.isFxBypassed(), juce::dontSendNotification);
-        fxButton.setButtonText (engine.isFxBypassed() ? "DRY" : "FX ON");
+        const juce::String t = engine.isFxBypassed() ? "YOU HEAR: DRY" : engine.isMasterPreview() ? "YOU HEAR: FX + MASTER" : "YOU HEAR: EFFECTS";
+        if (fxButton.getButtonText() != t) fxButton.setButtonText (t);
     }
 }
 
@@ -468,7 +468,7 @@ void MainComponent::resized()
     t2.removeFromLeft (8);
     stopButton.setBounds (t2.removeFromLeft (80));
     t2.removeFromLeft (8);
-    fxButton.setBounds (t2.removeFromLeft (80));
+    fxButton.setBounds (t2.removeFromLeft (190));
     t2.removeFromLeft (16);
     auto meters = t2.removeFromRight (200);
     t2.removeFromRight (12);

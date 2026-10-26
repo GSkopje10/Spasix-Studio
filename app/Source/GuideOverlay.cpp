@@ -123,7 +123,7 @@ namespace
             for (int k = 0; k < cards.size(); ++k) cards[k]->setSelected (k == i);
             const auto& c = choices[(size_t) i];
             state.karaoke = c.karaoke;
-            auto s = SessionSetup::defaultsFor (c.mode);
+            auto s = SessionSetup::defaultsFor (c.mode, SourceType::AcousticGuitarDI, Theme::vocalInput());
             s.bpm = engine.getSession().bpm;
             engine.setSession (s);
             if (auto* p = findParentComponentOfClass<GuideOverlay>()) p->resized();   // refresh Next

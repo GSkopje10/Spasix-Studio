@@ -719,7 +719,29 @@ void AudioEngine::finishRecording()
         const float pk = b.getNumSamples() > 0 ? b.getMagnitude (0, 0, b.getNumSamples()) : 0.0f;
         (pk < juce::Decibels::decibelsToGain (-45.0f) ? c.silent : c.active).push_back (t);
     }
-    c.pending = ! c.silent.empty() && ! c.active.empty();
+    // does a vocal sound like a phone? (no lows and no highs: INST pressed on the mic input, a headset mic,
+    // the wrong input, or the gain so low the voice is buried) - or is it simply recorded too quietly?
+    for (int t : c.active)
+    {
+        if (t >= (int) session.tracks.size() || session.tracks[(size_t) t].source != SourceType::Vocal) continue;
+        const auto& b = loaded[(size_t) t];
+        const float pk = b.getMagnitude (0, 0, b.getNumSamples());
+        if (pk < juce::Decibels::decibelsToGain (-26.0f)) { c.quiet.push_back (t); continue; }
+        juce::IIRFilter lp1, lp2, hp1, hp2;
+        lp1.setCoefficients (juce::IIRCoefficients::makeLowPass (sampleRate, 220.0));  lp2.setCoefficients (juce::IIRCoefficients::makeLowPass (sampleRate, 220.0));
+        hp1.setCoefficients (juce::IIRCoefficients::makeHighPass (sampleRate, 4500.0)); hp2.setCoefficients (juce::IIRCoefficients::makeHighPass (sampleRate, 4500.0));
+        double all = 0, lo = 0, hi = 0;
+        const float* x = b.getReadPointer (0);
+        for (int i = 0; i < b.getNumSamples(); ++i)
+        {
+            const float l = lp2.processSingleSampleRaw (lp1.processSingleSampleRaw (x[i]));
+            const float h = hp2.processSingleSampleRaw (hp1.processSingleSampleRaw (x[i]));
+            all += (double) x[i] * x[i]; lo += (double) l * l; hi += (double) h * h;
+        }
+        const double loS = all > 0 ? lo / all : 1.0, hiS = all > 0 ? hi / all : 1.0;
+        if (all > 0 && (loS < 0.004 || hiS < 0.0005 || (loS < 0.012 && hiS < 0.002))) c.thin.push_back (t);
+    }
+    c.pending = (! c.silent.empty() && ! c.active.empty()) || ! c.thin.empty() || ! c.quiet.empty();
     if (c.pending) inputCheck = c;
 }
 
@@ -1451,6 +1473,7 @@ void AudioEngine::saveMix()
     SettingsIO::set (o, "tracks", tracks);
     SettingsIO::set (o, "master", SettingsIO::toVar (masterSettings));
     SettingsIO::set (o, "cleanDefaults", true);
+    SettingsIO::set (o, "bleedOptIn", true);
     auto folder = getSongFolder();
     folder.createDirectory();
     folder.getChildFile ("mix.json").replaceWithText (juce::JSON::toString (o));
@@ -1469,6 +1492,8 @@ void AudioEngine::loadMix()
     {
         const juce::ScopedLock sl (lock);
         session = s;
+        // the bleed cleaner used to be on by default and can make a voice thin; it's opt-in now
+        if (! o.hasProperty ("bleedOptIn")) session.bleedCancel = false;
         if (auto* arr = o["tracks"].getArray())
             for (int i = 0; i < juce::jmin (maxTracks, arr->size()); ++i)
             {

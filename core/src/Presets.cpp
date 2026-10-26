@@ -332,6 +332,26 @@ namespace
                 .insert (eqs ({ { true, K::Peak, 1000, -2.5f, 1.2f }, { true, K::Peak, 2500, -1.5f, 2.0f }, { true, K::LowShelf, 120, 1.5f, 0.7f }, { true, K::HighShelf, 11000, 2.0f, 0.7f } }, "Anti-quack EQ"))
                 .insert (compModule (-20, 3.0f, 15, 140, 2.5f, "Leveler"))
                 .reverb (0.16f, 0.6f, 0.55f, 25).fader (-2)));
+        v.push_back (mine ("Warm Acoustic Body", "Round, warm guitar with a full body and soft top - for ballads behind the voice.", S::AcousticGuitarMic,
+            Builder().hpf (65).chain ("Warm Acoustic Body")
+                .insert (eqs ({ { true, K::LowShelf, 120, 2.0f, 0.7f }, { true, K::Peak, 250, -2.0f, 1.6f }, { true, K::Peak, 3000, -1.0f, 1.0f }, { true, K::HighShelf, 10000, 1.0f, 0.7f } }, "Warm EQ"))
+                .insert (compModule (-20, 2.0f, 25, 200, 2.0f, "Leveler"))
+                .warmth (0.25f).reverb (0.16f, 0.65f, 0.6f, 30).fader (-2)));
+        v.push_back (mine ("Bright Strum", "Crisp, sparkling strumming that cuts through - pop and upbeat songs.", S::AcousticGuitarMic,
+            Builder().hpf (90).chain ("Bright Strum")
+                .insert (eqs ({ { true, K::Peak, 220, -3.0f, 1.6f }, { true, K::Peak, 5000, 2.0f, 1.0f }, { true, K::HighShelf, 12000, 3.0f, 0.7f } }, "Bright EQ"))
+                .insert (compModule (-22, 3.0f, 10, 120, 3.0f, "Strum compressor"))
+                .reverb (0.12f, 0.5f, 0.5f, 20).fader (-3)));
+        v.push_back (mine ("Deep Ballad Guitar (pickup)", "Pickup guitar made deep and wide for slow songs: warm lows, no quack, long soft hall.", S::AcousticGuitarDI,
+            Builder().hpf (60).body (0.85f).chain ("Deep Ballad Guitar")
+                .insert (eqs ({ { true, K::Peak, 1000, -3.0f, 1.2f }, { true, K::LowShelf, 110, 2.5f, 0.7f }, { true, K::Peak, 2600, -1.5f, 2.0f }, { true, K::HighShelf, 10000, 1.5f, 0.7f } }, "Deep EQ"))
+                .insert (compModule (-20, 2.5f, 20, 180, 2.5f, "Leveler"))
+                .warmth (0.2f).reverb (0.2f, 0.85f, 0.65f, 40).fader (-2)));
+        v.push_back (mine ("Fingerpick Intimate (pickup)", "Pickup guitar for fingerpicking: detailed, close and natural with a small room.", S::AcousticGuitarDI,
+            Builder().hpf (70).body (0.7f).chain ("Fingerpick Intimate")
+                .insert (eqs ({ { true, K::Peak, 1100, -2.0f, 1.2f }, { true, K::Peak, 4500, 1.5f, 1.2f }, { true, K::LowShelf, 130, 1.5f, 0.7f }, { true, K::HighShelf, 12000, 2.0f, 0.7f } }, "Detail EQ"))
+                .insert (compModule (-22, 2.0f, 25, 160, 2.0f, "Leveler"))
+                .reverb (0.13f, 0.45f, 0.5f, 15).fader (-2)));
 
         // ---------------- Phone / laptop sketch ----------------
         v.push_back (make ("Sketch Cleanup", "Removes rumble, room noise and boxiness from built-in mics.", S::PhoneOrLaptopMic,
@@ -420,7 +440,8 @@ ChannelSettings toRack (const ChannelSettings& in)
         eq.bands[1] = { std::abs (in.mudDb) > 0.01f, EqBand::Peak, in.mudHz, in.mudDb, 1.2f };
         eq.bands[2] = { std::abs (in.presenceDb) > 0.01f, EqBand::Peak, in.presenceHz, in.presenceDb, 0.9f };
         eq.bands[3] = { std::abs (in.airDb) > 0.01f, EqBand::HighShelf, in.airHz, in.airDb, 0.7f };
-        rack.push_back (eq);
+        // a flat EQ does nothing: leave it out so a clean track shows no effects
+        if (eq.bands[0].on || eq.bands[1].on || eq.bands[2].on || eq.bands[3].on) rack.push_back (eq);
         if (in.deEssOn) { ModuleSettings m; m.type = ModuleType::DeEsser; m.label = "De-esser"; m.deEss = in.deEss; rack.push_back (m); }
         if (in.compOn)  { ModuleSettings m; m.type = ModuleType::Compressor; m.label = "Compressor"; m.comp = in.comp; rack.push_back (m); }
         if (in.comp2On) { ModuleSettings m; m.type = ModuleType::Compressor; m.label = "Peak catcher"; m.comp = in.comp2; rack.push_back (m); }

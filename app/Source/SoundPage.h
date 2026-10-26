@@ -87,7 +87,8 @@ private:
 
     Timeline timeline { engine };
     juce::TextButton playButton { "Play" }, stopButton { "Stop" }, original { "ORIGINAL" }, improved { "IMPROVED" }, mastered { "MASTERED" };
-    juce::Label listenInfo, status, rackTitle, emptyText;
+    juce::Label listenInfo, status, rackTitle, emptyText, summary;
+    int summaryTick = 0;
     juce::TextButton bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
 
     juce::Component trackHolder;
@@ -107,5 +108,5 @@ private:
     juce::Label browserHint;
     std::unique_ptr<juce::FileChooser> chooser;
 
-    juce::Rectangle<int> tracksPanel, rackPanel, browserPanel, headerRow;
+    juce::Rectangle<int> tracksPanel, summaryPanel, rackPanel, browserPanel, headerRow;
 };
