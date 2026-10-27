@@ -60,6 +60,7 @@ private:
 
     AudioEngine& engine;
     juce::Array<juce::File> songs;
+    juce::Array<int> songTakeCounts;   // counted when the list refreshes, never while painting
     struct FileRow { juce::File file; juce::String kind; };
     std::vector<FileRow> files;
     int fileSel = -1;

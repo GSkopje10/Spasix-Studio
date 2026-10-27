@@ -5,6 +5,9 @@
 #include "spasix/Analysis.h"
 #include "spasix/BleedCanceller.h"
 #include "Balancer.h"
+#include "SystemCapture.h"
+
+#include <map>
 #include "spasix/ChannelStrip.h"
 #include "spasix/Loudness.h"
 #include "spasix/Mastering.h"
@@ -195,6 +198,15 @@ public:
     bool consumeMixDirty()                    { return mixDirty.exchange (false); }
     bool isMixDirty() const                   { return mixDirty.load(); }
 
+    // ---- karaoke over YouTube: record what the computer plays as a backing track next to your vocal
+    void setCaptureComputer (bool on)         { captureComputer = on; }
+    bool isCaptureComputer() const            { return captureComputer.load(); }
+    bool isCapturingComputerNow() const       { return computerCapture.isCapturing(); }
+    float getComputerLevel() const            { return computerCapture.getLevel(); }
+    bool computerCaptureExcludesSpasiX() const { return computerCapture.excludesSpasiX(); }
+    /** What happened with the computer's sound on the last take (shown once), empty if nothing to say. */
+    juce::String takeCaptureNote()            { auto n = captureNote; captureNote.clear(); return n; }
+
     // ---- compare versions (Pool): up to 4 files, switch A / B / C / D at the same moment in the song
     static constexpr int compareSlots = 4;
     juce::String setCompareFile (int slot, const juce::File& f, const juce::String& name);   // error text, empty when ok
@@ -301,6 +313,16 @@ private:
     std::atomic<float> outputGain { 0.5f };   // -6 dB: comfortable on laptop speakers
     InputCheck inputCheck;
     int finishedTakes = 0;
+    /** Scanning devices can block for seconds while Windows is busy (Bluetooth headphones sleeping / waking):
+        never more than once every few seconds per device type. */
+    void scanDevices (juce::AudioIODeviceType* type, double minGapMs = 3000.0);
+    std::map<juce::AudioIODeviceType*, double> lastScanMs;
+    SystemCapture computerCapture;
+    std::atomic<bool> captureComputer { false };
+    std::atomic<double> recordStartWallMs { 0.0 };
+    juce::File captureRaw;
+    juce::String captureNote;
+    void finishComputerCapture (int takeIndex);
     std::atomic<bool> balanceOn { true };
     std::array<int, maxTracks> liveRoles {};
     Balancer balancer;

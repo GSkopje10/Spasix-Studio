@@ -10,7 +10,7 @@ using namespace spasix;
 
 namespace
 {
-    bool isSongStem (const Stem& st) { return st.group == "song" || st.group == "import"; }
+    bool isSongStem (const Stem& st) { return st.group == "song" || st.group == "import" || st.group == "karaoke"; }
 
     juce::String moduleTitle (const ModuleSettings& m)
     {
@@ -627,7 +627,8 @@ juce::String SoundPage::subtitleOf (TrackRef r) const
 {
     if (! editable (r)) return "AI backing vocal";
     const auto n = rackNameOf (r);
-    const juce::String kind = r.track >= 0 ? juce::String (toString (sourceOf (r))) : juce::String ("Whole song");
+    juce::String kind = r.track >= 0 ? juce::String (toString (sourceOf (r))) : juce::String ("Whole song");
+    if (r.stem >= 0 && r.stem < (int) engine.getStems().size() && engine.getStems()[(size_t) r.stem].group == "karaoke") kind = "Backing (YouTube)";
     return kind + (n.isNotEmpty() ? "  -  " + n : juce::String());
 }
 

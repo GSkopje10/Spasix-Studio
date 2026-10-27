@@ -147,12 +147,22 @@ void AudioEngine::restoreDeviceState (const juce::XmlElement* savedState)
         deviceManager.initialise (2, 2, savedState, true);
 }
 
+void AudioEngine::scanDevices (juce::AudioIODeviceType* type, double minGapMs)
+{
+    if (type == nullptr) return;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    auto& last = lastScanMs[type];
+    if (last > 0 && now - last < minGapMs) return;
+    last = now;
+    type->scanForDevices();
+}
+
 juce::StringArray AudioEngine::getAllInputDevices()
 {
     juce::StringArray all;
     for (auto* type : deviceManager.getAvailableDeviceTypes())
     {
-        type->scanForDevices();
+        scanDevices (type);
         for (auto& n : type->getDeviceNames (true)) all.add (n + "   [" + type->getTypeName() + "]");
     }
     return all;
@@ -192,7 +202,7 @@ juce::StringArray AudioEngine::getInputDeviceNames()
 {
     if (auto* t = deviceManager.getCurrentDeviceTypeObject())
     {
-        t->scanForDevices();
+        scanDevices (t);
         return t->getDeviceNames (true);
     }
     return {};
@@ -261,7 +271,7 @@ juce::StringArray AudioEngine::getOutputDeviceNames()
     for (auto* type : deviceManager.getAvailableDeviceTypes())
         if (type->getTypeName() == "Windows Audio" || type->getTypeName() == "ALSA" || type->getTypeName() == "CoreAudio")
         {
-            type->scanForDevices();
+            scanDevices (type);
             return type->getDeviceNames (false);
         }
     if (auto* t = deviceManager.getCurrentDeviceTypeObject()) return t->getDeviceNames (false);
@@ -707,6 +717,16 @@ bool AudioEngine::startRecording()
     pendingTake.backingGainDb = session.backingGainDb;
     writeTakeMeta (pendingTake);
 
+    // karaoke over YouTube: the computer's sound is recorded next to the mic
+    recordStartWallMs = 0.0;
+    captureRaw = juce::File();
+    if (captureComputer.load())
+    {
+        captureRaw = takeFolder.getChildFile ("computer sound (raw).wav");
+        const auto err = computerCapture.start (captureRaw);
+        if (err.isNotEmpty()) { captureNote = "The computer's sound isn't being recorded: " + err; captureRaw = juce::File(); }
+    }
+
     position = 0;
     recordedSamples = 0;
     clickPhaseSample = 0;
@@ -779,6 +799,7 @@ void AudioEngine::finishRecording()
 
     if (pendingTake.lengthSec < 0.5)
     {
+        computerCapture.stop();
         pendingTake.folder.deleteRecursively();
         return;
     }
@@ -786,6 +807,7 @@ void AudioEngine::finishRecording()
     takes.add (pendingTake);
     selectTake (takes.size() - 1);
     ++finishedTakes;
+    finishComputerCapture (takes.size() - 1);
 
     // which inputs actually got sound? (a guitar in the vocal input leaves the other track silent)
     InputCheck c;
@@ -820,6 +842,61 @@ void AudioEngine::finishRecording()
     }
     c.pending = (! c.silent.empty() && ! c.active.empty()) || ! c.thin.empty() || ! c.quiet.empty();
     if (c.pending) inputCheck = c;
+}
+
+void AudioEngine::finishComputerCapture (int takeIndex)
+{
+    if (! computerCapture.isCapturing() && captureRaw == juce::File()) return;
+    const double capStart = computerCapture.getStartWallMs();
+    computerCapture.stop();
+    const auto raw = captureRaw;
+    captureRaw = juce::File();
+    if (! raw.existsAsFile() || takeIndex < 0 || takeIndex >= takes.size()) return;
+
+    const auto& t = takes.getReference (takeIndex);
+    double fs = sampleRate;
+    if (! t.trackFiles.isEmpty())
+        if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (t.trackFiles[0]) }) fs = r->sampleRate;
+    auto buf = loadResampled (raw, fs);
+    raw.deleteFile();
+    if (buf.getNumSamples() == 0 || buf.getMagnitude (0, buf.getNumSamples()) < juce::Decibels::decibelsToGain (-60.0f))
+    {
+        captureNote = "No sound came from the computer during this take (was YouTube playing?). Only your vocal was recorded.";
+        return;
+    }
+    // line it up: the capture started a little before (or after) the take's first sample
+    const long long offset = recordStartWallMs.load() > 0 && capStart > 0 ? (long long) ((recordStartWallMs.load() - capStart) * 0.001 * fs) : 0;
+    const int len = (int) (t.lengthSec * fs);
+    StemAudio sa;
+    sa.name = "YouTube / computer sound";
+    sa.left.assign ((size_t) len, 0.0f);
+    sa.right.assign ((size_t) len, 0.0f);
+    for (int i = 0; i < len; ++i)
+    {
+        const long long src = i + offset;
+        if (src < 0 || src >= buf.getNumSamples()) continue;
+        sa.left[(size_t) i] = buf.getSample (0, (int) src);
+        sa.right[(size_t) i] = buf.getSample (buf.getNumChannels() > 1 ? 1 : 0, (int) src);
+    }
+    {
+        // a YouTube song is mastered loud: sit it just under the vocal's standard level (-18 dB)
+        double p = 0; long long cnt = 0;
+        const int block = juce::jmax (1, (int) (fs * 0.4));
+        std::vector<double> blocks;
+        for (int s = 0; s + block <= len; s += block)
+        {
+            double e = 0;
+            for (int i = 0; i < block; ++i) e += (double) sa.left[(size_t) (s + i)] * sa.left[(size_t) (s + i)] + (double) sa.right[(size_t) (s + i)] * sa.right[(size_t) (s + i)];
+            blocks.push_back (e / (2.0 * block));
+        }
+        const double mx = blocks.empty() ? 0.0 : *std::max_element (blocks.begin(), blocks.end());
+        for (auto e : blocks) if (e > mx * 0.01) { p += e; ++cnt; }
+        const float rmsDb = cnt > 0 ? (float) (10.0 * std::log10 (p / (double) cnt + 1e-12)) : -22.0f;
+        sa.gainDb = std::round (juce::jlimit (-24.0f, 6.0f, -22.0f - rmsDb) * 2.0f) / 2.0f;
+    }
+    const auto err = addStems (takeIndex, { sa }, "karaoke");
+    captureNote = err.isNotEmpty() ? "Couldn't save the computer's sound: " + err
+                : juce::String ("The YouTube / computer sound was recorded as its own track under your vocal - set its volume on the Sound tab.");
 }
 
 void AudioEngine::deleteTrack (int takeIndex, int track)
@@ -1944,6 +2021,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     else if (st == State::Recording)
     {
         const long long pos = position.load();
+        if (pos == 0) recordStartWallMs = lastCallbackMs.load();   // the moment the take's sample 0 was played out
         // latency compensation: drop the first recordSkip samples of the input
         const int skip = (int) juce::jlimit (0LL, (long long) numSamples, recordSkip - pos);
         if (skip < numSamples)

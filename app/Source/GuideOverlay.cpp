@@ -378,7 +378,7 @@ namespace
         juce::String title() const override    { return "Set up your Scarlett"; }
         juce::String subtitle() const override { return "SpasiX finds the Scarlett and shows exactly which buttons to press and how far to turn the gain."; }
         void entered() override                { refresh(); }
-        void timerCallback() override          { refresh(); }
+        void timerCallback() override          { if (isShowing()) refresh(); }   // only while you're looking at it
 
         void refresh()
         {
@@ -467,7 +467,7 @@ namespace
         juce::String title() const override    { return "Headphones"; }
         juce::String subtitle() const override { return "Choose what you listen on. SpasiX stays silent until you say so."; }
         void entered() override                { refresh(); }
-        void timerCallback() override          { refreshResult(); }
+        void timerCallback() override          { if (isShowing()) refreshResult(); }
 
         void refresh()
         {

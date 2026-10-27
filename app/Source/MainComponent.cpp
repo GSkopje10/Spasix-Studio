@@ -82,7 +82,15 @@ MainComponent::MainComponent()
                 engine.setSession (s);
             }
             goTo (&record);
-            record.chooseBackingTrack (true);
+            auto* w = new juce::AlertWindow ("Sing over a song", "Where's the song you want to sing over?", juce::MessageBoxIconType::QuestionIcon);
+            w->addButton ("YouTube (or any app)", 2);
+            w->addButton ("A file on my computer", 1);
+            w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            w->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int r)
+            {
+                if (r == 1) { engine.setCaptureComputer (false); record.chooseBackingTrack (true); }
+                else if (r == 2) record.singOverYouTube();
+            }), true);
             return;
         }
         if (importMode && engine.getTakes().isEmpty()) sound.importSong();

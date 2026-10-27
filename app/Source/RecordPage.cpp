@@ -181,6 +181,10 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     autoPresetToggle.setTooltip ("After you stop recording, the AI listens to each track and adds the preset that suits it (natural reverb). "
                                  "The recording itself stays dry - compare with BEFORE / AFTER, change it on the Sound tab.");
     autoPresetToggle.onClick = [this] { if (auto* p = Theme::settings()) p->setValue ("autoPreset", autoPresetToggle.getToggleState()); };
+    captureToggle.setToggleState (engine.isCaptureComputer(), juce::dontSendNotification);
+    captureToggle.setTooltip ("Sing karaoke over YouTube: whatever the computer plays (YouTube in your browser, Spotify...) is recorded "
+                              "as a backing track next to your vocal, lined up with it. Your vocal stays on its own clean track.");
+    captureToggle.onClick = [this] { engine.setCaptureComputer (captureToggle.getToggleState()); };
 
     recButton.onClick = [this]
     {
@@ -241,8 +245,9 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     takeList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
 
     for (auto* c : std::initializer_list<juce::Component*> { &songLabel, &songName, &bpm, &clickToggle, &countInToggle, &monitorToggle,
-                                                             &monitorFxToggle, &autoPresetToggle, &recButton, &playButton, &stopButton, &timeLabel, &stateLabel, &takeList })
+                                                             &monitorFxToggle, &autoPresetToggle, &captureToggle, &recButton, &playButton, &stopButton, &timeLabel, &stateLabel, &takeList })
         addAndMakeVisible (c);
+    captureToggle.setVisible (SystemCapture::isSupported());
 
     engine.addChangeListener (this);
     rebuildLanes();
@@ -391,6 +396,31 @@ void RecordPage::chooseBackingTrack (bool singOver)
     });
 }
 
+void RecordPage::singOverYouTube()
+{
+    if (! SystemCapture::isSupported())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Sing over YouTube", "Recording the computer's sound works on Windows.");
+        return;
+    }
+    engine.clearBackingTrack();
+    engine.setCaptureComputer (true);
+    captureToggle.setToggleState (true, juce::dontSendNotification);
+    if (! engine.isMonitoring())
+    {
+        monitorToggle.setToggleState (true, juce::dontSendNotification);
+        monitorToggle.onClick();   // hear your voice with the song (asks first on Bluetooth)
+    }
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Sing over YouTube",
+        "1.  Open the song on YouTube in your browser (a karaoke / instrumental version works best). Don't press play yet.\n"
+        "2.  Press the red REC here, then press PLAY on YouTube and sing.\n"
+        "3.  Press Stop when you're done.\n\n"
+        "Your vocal is recorded clean on its own track, and the YouTube sound becomes a 'Backing (YouTube)' track under it, "
+        "lined up with your voice - so you can add presets to your vocal, set the balance and export the whole song.\n\n"
+        "Tip: close other sounds (notifications, other tabs) - everything the computer plays is recorded. "
+        "Turn this off again with 'Also record YouTube / the computer's sound' on the Record tab.");
+}
+
 void RecordPage::checkInputs()
 {
     const auto chk = engine.takeInputCheck();
@@ -453,7 +483,13 @@ void RecordPage::checkInputs()
 
 void RecordPage::timerCallback()
 {
-    if (engine.getState() == AudioEngine::State::Stopped) checkInputs();
+    if (engine.getState() == AudioEngine::State::Stopped)
+    {
+        checkInputs();
+        const auto note = engine.takeCaptureNote();
+        if (note.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "YouTube / computer sound", note);
+    }
+    captureToggle.setToggleState (engine.isCaptureComputer(), juce::dontSendNotification);
     const auto st = engine.getState();
     timeLabel.setText (formatTime (engine.getPositionSec()), juce::dontSendNotification);
     juce::String s;
@@ -462,7 +498,7 @@ void RecordPage::timerCallback()
     {
         case AudioEngine::State::Stopped:    s = engine.getSelectedTake() >= 0 ? "TAKE " + juce::String (engine.getTakes()[engine.getSelectedTake()].number) + " LOADED" : "READY"; break;
         case AudioEngine::State::CountIn:    s = "COUNT-IN"; c = Theme::amber; break;
-        case AudioEngine::State::Recording:  s = "RECORDING"; c = Theme::red; break;
+        case AudioEngine::State::Recording:  s = engine.isCapturingComputerNow() ? (engine.getComputerLevel() > 0.003f ? "RECORDING  +  YOUTUBE SOUND" : "RECORDING  -  press play on YouTube") : "RECORDING"; c = Theme::red; break;
         case AudioEngine::State::Playing:    s = "PLAYING"; c = Theme::green; break;
         case AudioEngine::State::SoundCheck: s = "SOUND CHECK"; c = Theme::cyan; break;
         case AudioEngine::State::Calibrating: s = "HEADPHONE TEST"; c = Theme::cyan; break;
@@ -573,12 +609,12 @@ void RecordPage::resized()
         backingVolume.setBounds (left.removeFromTop (24));
         c.removeFromLeft (20);
 
-        auto toggles = c.removeFromLeft (340);
+        auto toggles = c.removeFromLeft (380);
         toggles.removeFromTop (4);
-        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle, &autoPresetToggle })
+        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle, &autoPresetToggle, &captureToggle })
         {
-            t->setBounds (toggles.removeFromTop (30));
-            toggles.removeFromTop (4);
+            t->setBounds (toggles.removeFromTop (28));
+            toggles.removeFromTop (2);
         }
         bpm.setBounds (c.removeFromLeft (120).withSizeKeepingCentre (110, 120));
 

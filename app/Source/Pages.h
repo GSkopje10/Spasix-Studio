@@ -154,7 +154,8 @@ private:
     juce::TextEditor songName;
     Knob bpm { "Tempo", 40, 220, 90, " bpm", 1 };
     juce::ToggleButton clickToggle { "Click" }, countInToggle { "1-bar count-in" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Hear reverb while recording (stays dry)" },
-                       autoPresetToggle { "AI adds the best preset after each take" };
+                       autoPresetToggle { "AI adds the best preset after each take" },
+                       captureToggle { "Also record YouTube / the computer's sound (karaoke)" };
     RecordButton recButton;
     juce::TextButton playButton { "Play" }, stopButton { "Stop" };
     juce::Label timeLabel, stateLabel;
@@ -164,6 +165,8 @@ public:
     void importAudio();
     /** Sing over a song: pick the instrumental (audio or video), hear it with your own voice, record. */
     void chooseBackingTrack (bool singOver);
+    /** Karaoke straight over YouTube: SpasiX records what the computer plays next to your vocal. */
+    void singOverYouTube();
     std::vector<int> recordedTakes() const;
     void visibilityChanged() override;
     void checkInputs();

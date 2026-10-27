@@ -67,7 +67,7 @@ namespace MixSummary
         for (auto& st : e.getStems())
         {
             if (st.group == "vocals") ++bv;
-            else if (st.group == "song" || st.group == "import") lines.add (st.name + ":  " + chain (st.rack, st.rackName) + (st.mute ? "   [muted]" : ""));
+            else if (st.group == "song" || st.group == "import" || st.group == "karaoke") lines.add (st.name + ":  " + chain (st.rack, st.rackName) + (st.mute ? "   [muted]" : ""));
         }
         lines.add ("AI backing vocals:  " + (bv > 0 ? juce::String (bv) + " parts" : juce::String ("none")));
         const auto m = e.getMasterSettings();

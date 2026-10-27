@@ -31,8 +31,7 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         const auto& f = songs.getReference (r);
         const bool current = f.getFileName() == engine.getSongName();
         rowBackground (g, w, h, sel, current);
-        int takes = 0;
-        for (auto& d : f.findChildFiles (juce::File::findDirectories, false, "Take *")) { juce::ignoreUnused (d); ++takes; }
+        const int takes = r < songTakeCounts.size() ? songTakeCounts[r] : 0;
         g.setColour (Theme::text);
         g.setFont (Theme::font (14.0f, true));
         g.drawText (f.getFileName() + (current ? "   (open)" : ""), 14, 4, w - 20, h / 2, juce::Justification::centredLeft, true);
@@ -361,6 +360,8 @@ void PoolPage::refreshSongs()
 {
     songs = root().findChildFiles (juce::File::findDirectories, false);
     std::sort (songs.begin(), songs.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
+    songTakeCounts.clear();
+    for (auto& f : songs) songTakeCounts.add (f.getNumberOfChildFiles (juce::File::findDirectories, "Take *"));
     songList.updateContent();
     for (int i = 0; i < songs.size(); ++i)
         if (songs[i].getFileName() == engine.getSongName()) { songList.selectRow (i, true, true); break; }
