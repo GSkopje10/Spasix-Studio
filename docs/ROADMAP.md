@@ -30,13 +30,15 @@ bleed cleaner off + "experimental", gentle AI balance, Hands-Free headset warnin
 progress screen with Pause / Cancel / Done, export greys out once done, Undo AI levels, Record tab = this session +
 New recording, Pool on Home, Load & play versions, colours per instrument, sound-check advice, in-app updater.
 
-Still to build (in this order):
-- [ ] Editing on the timeline: select a region, cut / delete / split / join / fade, zoom and scroll (Cubase-style)
-- [ ] One-mic placement coach: live meter of voice vs guitar in one mic, "move the mic up / closer"
-- [ ] Two separate mics without bleed: placement guide + a safer bleed reducer, tested on real separate tracks
-- [ ] Presets tuned on the dry Lead Vocal.wav + Guitar.wav (waiting for the files) - pickup, studio mic, vocal
-- [ ] Per-song sound profiles ("effect studios") and live AI suggestions while playing
-- [ ] Bigger effect editor windows, preview a preset on hover
+Built in v0.3.29 (15 Nov 2026): timeline editing (select, cut, silence, keep only, fades, undo / redo, zoom / scroll),
+one-mic placement coach + two-mic bleed test, Clean up recording (clicks, dropouts, hiss; originals kept), in-app player
+with Play / Pause, Pool tabs Dry recordings / Exports + one-click Export dry, "also export dry" option, AI suggestions per
+track (your presets first), My sounds profiles, five colour themes.
+
+Still to do:
+- [ ] Presets tuned on the dry Lead Vocal.wav + Guitar.wav (waiting for the files)
+- [ ] Split / join clips and moving parts in time (today: cut, silence, keep, fades)
+- [ ] Hover preview of a preset before applying it
 
 ## Next steps
 1. **Test v0.3 on the laptop**: Scarlett + Sony headphones, delay set once, record a vocal + guitar take, run AI Producer,
