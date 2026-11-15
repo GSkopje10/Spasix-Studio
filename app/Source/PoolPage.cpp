@@ -493,7 +493,8 @@ void PoolPage::togglePreview (const juce::File& f)
 void PoolPage::exportDryNow()
 {
     if (engine.getSelectedTake() < 0 || busy) return;
-    ExportPlace::chooseDestination (saveChooser, [safe = juce::Component::SafePointer<PoolPage> (this)] (juce::File dest, bool go)
+    juce::Component::SafePointer<PoolPage> safePage (this);
+    ExportPlace::chooseDestination (saveChooser, [safe = safePage] (juce::File dest, bool go)
     {
         if (safe != nullptr && go) safe->exportDryTo (dest);
     });

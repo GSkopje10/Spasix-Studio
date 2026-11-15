@@ -103,7 +103,8 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
         const int id = saveWhere.getSelectedId();
         if (id == 3)
         {
-            ExportPlace::pickFolder (chooser, "Pick the folder for your exports", [safe = juce::Component::SafePointer<MasterPage> (this)] (juce::File f)
+            juce::Component::SafePointer<MasterPage> safe (this);
+            ExportPlace::pickFolder (chooser, "Pick the folder for your exports", [safe] (juce::File f)
             {
                 if (safe == nullptr) return;
                 if (f.isDirectory()) { ExportPlace::setFolder (f); ExportPlace::setMode (ExportPlace::Folder); }
@@ -116,7 +117,8 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     };
     changeFolder.onClick = [this]
     {
-        ExportPlace::pickFolder (chooser, "Pick the folder for your exports", [safe = juce::Component::SafePointer<MasterPage> (this)] (juce::File f)
+        juce::Component::SafePointer<MasterPage> safe (this);
+        ExportPlace::pickFolder (chooser, "Pick the folder for your exports", [safe] (juce::File f)
         {
             if (safe == nullptr) return;
             if (f.isDirectory()) { ExportPlace::setFolder (f); ExportPlace::setMode (ExportPlace::Folder); }
@@ -302,7 +304,8 @@ void MasterPage::exportMaster()
     if (busy) return;
     if (take < 0) { result.setText ("Pick a take first (Record tab or Pool).", juce::dontSendNotification); return; }
     if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
-    ExportPlace::chooseDestination (chooser, [safe = juce::Component::SafePointer<MasterPage> (this)] (juce::File dest, bool go)
+    juce::Component::SafePointer<MasterPage> safePage (this);
+    ExportPlace::chooseDestination (chooser, [safe = safePage] (juce::File dest, bool go)
     {
         if (safe != nullptr && go) safe->exportTo (dest);
         if (safe != nullptr) safe->syncSaveWhere();
