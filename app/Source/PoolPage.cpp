@@ -127,7 +127,14 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         if (r < 0 || r >= (int) files.size()) return;
         const auto& f = files[(size_t) r];
         rowBackground (g, w, h, sel, false);
-        g.setColour (f.kind == "Export" ? Theme::gold : f.kind == "Recording" ? Theme::violet : Theme::cyan);
+        g.setColour (f.kind == "Master" ? Theme::gold : f.kind == "Dry original" || f.kind == "Dry export" ? Theme::cyan
+                     : f.kind == "Cleaned" ? Theme::green : f.kind == "Export" ? Theme::goldDeep : Theme::magenta);
+        if (f.file == loadedPreview && engine.isPreviewPlaying())
+        {
+            g.setColour (Theme::green);
+            g.fillEllipse (4.0f, (float) h * 0.5f - 4.0f, 8.0f, 8.0f);
+            g.setColour (Theme::cyan);
+        }
         g.setFont (Theme::font (10.5f, true));
         g.drawText (f.kind.toUpperCase(), 12, 0, 80, h, juce::Justification::centredLeft);
         g.setColour (Theme::text);
@@ -161,7 +168,11 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     deleteSongButton.onClick = [this] { deleteSong(); };
 
     playTake.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
-    playTake.onClick = [this] { if (engine.getSelectedTake() >= 0) engine.startPlayback(); };
+    playTake.onClick = [this]
+    {
+        if (engine.getState() == AudioEngine::State::Playing) engine.pause();
+        else if (engine.getSelectedTake() >= 0) engine.startPlayback();
+    };
     openTake.onClick = [this] { if (engine.getSelectedTake() >= 0 && onOpenTake) onOpenTake(); };
     deleteTakeButton.onClick = [this] { deleteTake(); };
     takeFolder.onClick = [this]
@@ -169,7 +180,31 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         const int sel = engine.getSelectedTake();
         if (sel >= 0 && sel < engine.getTakes().size()) engine.getTakes()[sel].folder.revealToUser();
     };
-    playFileButton.onClick = [this] { if (fileSel >= 0 && fileSel < (int) files.size()) playFile (files[(size_t) fileSel].file); };
+    playFileButton.onClick = [this]
+    {
+        if (fileSel >= 0 && fileSel < (int) files.size()) togglePreview (files[(size_t) fileSel].file);
+        else if (loadedPreview != juce::File()) engine.playPreview (! engine.isPreviewPlaying());
+    };
+    exportDry.setColour (juce::TextButton::buttonColourId, Theme::cyan.darker (0.6f));
+    exportDry.setTooltip ("One click: the whole song and every track exactly as recorded - no effects, no mastering (WAV + MP3).");
+    exportDry.onClick = [this] { exportDryNow(); };
+    for (auto* t : { &dryTab, &exportsTab })
+    {
+        t->setClickingTogglesState (true);
+        t->setRadioGroupId (771);
+        t->setColour (juce::TextButton::buttonOnColourId, Theme::violet.darker (0.2f));
+    }
+    dryTab.setToggleState (true, juce::dontSendNotification);
+    dryTab.onClick = [this] { showExports = false; refreshFiles(); };
+    exportsTab.onClick = [this] { showExports = true; refreshFiles(); };
+    fileSeek.setSliderStyle (juce::Slider::LinearHorizontal);
+    fileSeek.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    fileSeek.setRange (0.0, 1.0);
+    fileSeek.onDragEnd = [this] { engine.seekPreview (fileSeek.getValue() * engine.getPreviewLengthSec()); };
+    nowPlaying.setFont (Theme::font (12.5f, true));
+    nowPlaying.setColour (juce::Label::textColourId, Theme::cyan);
+    for (auto* c : std::initializer_list<juce::Component*> { &exportDry, &dryTab, &exportsTab, &fileSeek, &nowPlaying }) addAndMakeVisible (c);
+    addChildComponent (overlay);
     showFile.onClick = [this]
     {
         if (fileSel >= 0 && fileSel < (int) files.size()) files[(size_t) fileSel].file.revealToUser();
@@ -291,6 +326,21 @@ void PoolPage::compareRender (int sel, const juce::String& name, std::optional<s
 
 void PoolPage::timerCallback()
 {
+    playTake.setButtonText (engine.getState() == AudioEngine::State::Playing ? "Pause" : "Play");
+    {
+        const bool p = engine.isPreviewPlaying();
+        playFileButton.setButtonText (p ? "Pause" : "Play");
+        const double len = engine.getPreviewLengthSec();
+        if (len > 0 && ! fileSeek.isMouseButtonDown()) fileSeek.setValue (engine.getPreviewPosSec() / len, juce::dontSendNotification);
+        if (loadedPreview != juce::File())
+        {
+            const double pos = engine.getPreviewPosSec();
+            nowPlaying.setText ((p ? juce::String ("Playing:  ") : juce::String ("Paused:  ")) + loadedPreview.getFileNameWithoutExtension()
+                                  + "    " + juce::String ((int) pos / 60) + ":" + juce::String ((int) pos % 60).paddedLeft ('0', 2)
+                                  + " / " + juce::String ((int) len / 60) + ":" + juce::String ((int) len % 60).paddedLeft ('0', 2), juce::dontSendNotification);
+        }
+        fileList.repaint();
+    }
     const int active = engine.getCompareActive();
     for (int i = 0; i < AudioEngine::compareSlots; ++i)
     {
@@ -380,24 +430,93 @@ void PoolPage::refreshFiles()
     if (sel >= 0 && sel < engine.getTakes().size())
     {
         const auto& t = engine.getTakes().getReference (sel);
-        for (auto& f : t.trackFiles) files.push_back ({ f, "Recording" });
-        for (auto& st : t.stems) if (st.file.existsAsFile()) files.push_back ({ st.file, st.group == "vocals" ? juce::String ("AI vocal") : juce::String ("Song") });
+        if (! showExports)
+        {
+            // the dry recordings, always saved as recorded (and the cleaned copies, if you cleaned the take)
+            const bool cleaned = engine.hasOriginalsBackup (sel);
+            for (auto& f : engine.dryOriginals (sel)) files.push_back ({ f, "Dry original" });
+            if (cleaned) for (auto& f : t.trackFiles) files.push_back ({ f, "Cleaned" });
+            for (auto& st : t.stems) if (st.file.existsAsFile()) files.push_back ({ st.file, st.group == "vocals" ? juce::String ("AI vocal") : juce::String ("Backing") });
+        }
     }
-    auto exports = engine.getSongFolder().getChildFile ("Exports").findChildFiles (juce::File::findFiles, false);
-    std::sort (exports.begin(), exports.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
-    for (auto& f : exports) files.push_back ({ f, "Export" });
+    if (showExports)
+    {
+        auto exports = engine.getSongFolder().getChildFile ("Exports").findChildFiles (juce::File::findFiles, false);
+        std::sort (exports.begin(), exports.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
+        for (auto& f : exports)
+        {
+            const auto n = f.getFileName();
+            files.push_back ({ f, n.contains ("(dry") ? juce::String ("Dry export") : n.contains ("(master)") || n.contains ("Master") ? juce::String ("Master")
+                                  : juce::String ("Export") });
+        }
+    }
     fileSel = -1;
     fileList.updateContent();
     fileList.deselectAllRows();
     fileList.repaint();
 }
 
-void PoolPage::playFile (const juce::File& f)
+void PoolPage::playFile (const juce::File& f) { togglePreview (f); }
+
+void PoolPage::togglePreview (const juce::File& f)
 {
-    // the take's own tracks play in SpasiX; anything else opens in your normal player
+    // everything plays inside SpasiX (never in another app): same button pauses and carries on
+    if (f == loadedPreview)
+    {
+        engine.playPreview (! engine.isPreviewPlaying());
+        return;
+    }
+    if (f.hasFileExtension ("mp4;mov;mkv;avi;webm")) { f.startAsProcess(); return; }   // videos open in your player
+    nowPlaying.setText ("Loading " + f.getFileName() + "...", juce::dontSendNotification);
+    juce::Component::SafePointer<PoolPage> safe (this);
+    auto* eng = &engine;
+    juce::Thread::launch ([safe, eng, f]
+    {
+        const auto err = eng->previewFile (f);
+        juce::MessageManager::callAsync ([safe, f, err]
+        {
+            if (safe == nullptr) return;
+            if (err.isNotEmpty()) { safe->nowPlaying.setText (err, juce::dontSendNotification); return; }
+            safe->loadedPreview = f;
+            safe->engine.playPreview (true);
+        });
+    });
+}
+
+void PoolPage::exportDryNow()
+{
     const int sel = engine.getSelectedTake();
-    if (sel >= 0 && sel < engine.getTakes().size() && engine.getTakes()[sel].trackFiles.contains (f)) { engine.startPlayback(); return; }
-    f.startAsProcess();
+    if (sel < 0 || busy) return;
+    busy = true;
+    overlay.start ("Exporting the dry recording", true);
+    juce::Component::SafePointer<PoolPage> safe (this);
+    auto* eng = &engine;
+    auto* ov = &overlay;
+    juce::Thread::launch ([safe, eng, ov, sel]
+    {
+        AudioEngine::ExportOptions o;
+        o.wav = true; o.mp3 = true;
+        auto prog = [ov] (float p, const juce::String& w) { ov->setProgress (p, w); return ov->keepGoing(); };
+        o.what = AudioEngine::ExportOptions::What::Dry;
+        auto a = eng->exportTake (sel, o, [&] (float p, const juce::String& w) { return prog (p * 0.5f, w); });
+        AudioEngine::ExportResult b;
+        if (a.ok)
+        {
+            o.what = AudioEngine::ExportOptions::What::TracksDry;
+            b = eng->exportTake (sel, o, [&] (float p, const juce::String& w) { return prog (0.5f + p * 0.5f, w); });
+        }
+        juce::MessageManager::callAsync ([safe, a, b]
+        {
+            if (safe == nullptr) return;
+            safe->busy = false;
+            juce::String t;
+            for (auto& f : a.files) t << f.getFileName() << "\n";
+            for (auto& f : b.files) t << f.getFileName() << "\n";
+            safe->overlay.finish (a.ok && b.ok, a.ok && b.ok ? t + "The whole dry song + every track on its own, no effects." : (a.ok ? b.message : a.message));
+            safe->showExports = true;
+            safe->refreshFiles();
+        });
+    });
 }
 
 void PoolPage::newSong()
@@ -487,7 +606,7 @@ void PoolPage::paint (juce::Graphics& g)
     Theme::drawPanel (g, songPanel.toFloat(), "Songs", Theme::violet);
     Theme::drawPanel (g, takePanel.toFloat(), "Takes of '" + engine.getSongName() + "'", Theme::magenta);
     Theme::drawPanel (g, versionPanel.toFloat(), "Versions of this take - every sound you tried", Theme::green);
-    Theme::drawPanel (g, filePanel.toFloat(), "Files - recordings and exports (drag out)", Theme::gold);
+    Theme::drawPanel (g, filePanel.toFloat(), "Files - play here, or drag out", Theme::gold);
     Theme::drawPanel (g, comparePanel.toFloat(), "Compare versions - same moment, same loudness", Theme::cyan);
 }
 
@@ -536,9 +655,26 @@ void PoolPage::resized()
         list.setBounds (p);
     };
     layout (songPanel, songList, { &newSongButton, &openSong, &renameSongButton, &deleteSongButton });
-    layout (takePanel, takeList, { &playTake, &openTake, &deleteTakeButton });
+    layout (takePanel, takeList, { &playTake, &openTake, &exportDry, &deleteTakeButton });
     takeFolder.setVisible (false);
-    layout (filePanel, fileList, { &playFileButton, &showFile });
+    {
+        // tabs: the dry recordings | the exports; a player under the list
+        auto p = filePanel.reduced (12, 10).withTrimmedTop (30);
+        auto tabs = p.removeFromTop (30);
+        dryTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2).reduced (2, 0));
+        exportsTab.setBounds (tabs.reduced (2, 0));
+        p.removeFromTop (6);
+        auto row = p.removeFromBottom (34);
+        playFileButton.setBounds (row.removeFromLeft ((row.getWidth() - 8) / 2));
+        row.removeFromLeft (8);
+        showFile.setBounds (row);
+        p.removeFromBottom (6);
+        fileSeek.setBounds (p.removeFromBottom (22));
+        nowPlaying.setBounds (p.removeFromBottom (20));
+        p.removeFromBottom (4);
+        fileList.setBounds (p);
+    }
+    overlay.setBounds (getLocalBounds());
     {
         // two rows of buttons under the versions
         auto p = versionPanel.reduced (12, 10).withTrimmedTop (30);

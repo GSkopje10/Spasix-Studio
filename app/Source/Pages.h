@@ -419,7 +419,8 @@ private:
     juce::TextButton exportButton { "2.  Export the final song  (WAV + FLAC)" }, openFolder { "Open export folder" },
                      outsideButton { "Master a finished song or video..." };
     juce::ToggleButton withVideo { "Also export the video with the new sound" }, mp3 { "MP3 (320 kbps, for sharing)" },
-                       wavToggle { "WAV (24-bit, studio quality)" }, flacToggle { "FLAC (lossless, smaller)" };
+                       wavToggle { "WAV (24-bit, studio quality)" }, flacToggle { "FLAC (lossless, smaller)" },
+                       alsoDry { "Also export the dry version (no effects) next to it" };
     juce::Label whatLabel { {}, "WHAT TO EXPORT" }, formatLabel { {}, "FORMATS" };
     juce::ComboBox exportWhat;
     AudioEngine::ExportOptions currentOptions() const;

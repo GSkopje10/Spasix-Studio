@@ -19,6 +19,7 @@ add_library (spasix_core STATIC
     core/src/Modules.cpp
     core/src/SongPolish.cpp
     core/src/Music.cpp
+    core/src/Repair.cpp
     core/src/Arranger.cpp
     core/src/PresetImport.cpp
     core/src/Presets.cpp

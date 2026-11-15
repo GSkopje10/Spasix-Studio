@@ -41,6 +41,16 @@ struct StemAudio
     bool isVocal = false;
 };
 
+/** One edit on the timeline. Never changes the recorded files: it's applied when the take is played or exported.
+    Times are in seconds on the timeline as it was when the edit was made (edits apply in order). */
+struct TimelineEdit
+{
+    enum Type { Cut, Silence, KeepOnly, FadeIn, FadeOut };
+    Type type = Cut;
+    double start = 0, end = 0;
+    int track = -1;   // Silence only: one track (-1 = every track and part)
+};
+
 /** One recording pass: a folder holding one dry mono WAV per track. */
 struct Take
 {
@@ -58,6 +68,7 @@ struct Take
     juce::String mode;
     juce::Array<int> sources;
     std::vector<Stem> stems;
+    std::vector<TimelineEdit> edits;   // cut / silence / keep / fades, applied on load and export
     bool chainApplied = false, bandDone = false, exported = false;
 
     std::vector<std::optional<spasix::TakeReport>> reports;   // per track, filled by the AI coach
@@ -211,6 +222,15 @@ public:
     /** What happened with the computer's sound on the last take (shown once), empty if nothing to say. */
     juce::String takeCaptureNote()            { auto n = captureNote; captureNote.clear(); return n; }
 
+    // ---- listen to any file inside SpasiX (Pool: recordings, exports) - play / pause / seek
+    juce::String previewFile (const juce::File& f);           // blocking load (call from a background thread)
+    void playPreview (bool on);
+    bool isPreviewPlaying() const             { return previewPlaying.load(); }
+    double getPreviewPosSec() const           { return (double) previewPos.load() / sampleRate; }
+    double getPreviewLengthSec() const        { return (double) previewLen.load() / sampleRate; }
+    void seekPreview (double sec)             { previewPos = (long long) (juce::jlimit (0.0, getPreviewLengthSec(), sec) * sampleRate); }
+    juce::String getPreviewName() const       { const juce::ScopedLock sl (lock); return previewName; }
+
     // ---- compare versions (Pool): up to 4 files, switch A / B / C / D at the same moment in the song
     static constexpr int compareSlots = 4;
     juce::String setCompareFile (int slot, const juce::File& f, const juce::String& name);   // error text, empty when ok
@@ -250,6 +270,15 @@ public:
     juce::Array<Take>& getTakes()       { return takes; }
     int  getSelectedTake() const        { return selectedTake; }
     bool selectTake (int index);        // loads it for playback
+
+    // ---- editing the selected take (non-destructive: the recordings stay as they are)
+    void addEdit (const TimelineEdit& e);
+    bool canUndoEdit() const;
+    bool canRedoEdit() const                  { return ! redoEdits.empty(); }
+    void undoEdit();
+    void redoEdit();
+    /** Applies a take's edits to one buffer (trackIndex -1 = an AI part / stem). */
+    static void applyEdits (juce::AudioBuffer<float>& b, double fs, const std::vector<TimelineEdit>& edits, int trackIndex);
     /** Nothing loaded: an empty arrange, ready for a new recording. */
     void deselectTake();
     /** The Record tab shows what you recorded in this session; older takes live in the Pool. */
@@ -276,6 +305,16 @@ public:
     struct ExportResult;
     /** Writes the chosen export into the song's Exports folder. progress returns false to cancel (it may block to pause). */
     ExportResult exportTake (int takeIndex, const ExportOptions& options, std::function<bool (float, const juce::String&)> progress);
+    /** Clean up a take's recordings: clicks, short dropouts, background hiss. The untouched originals are kept
+        in "Original recordings" next to them and can be put back any time. Returns a plain-words summary. */
+    juce::String repairTake (int takeIndex, float strength, std::function<bool (float, const juce::String&)> progress);
+    bool hasOriginalsBackup (int takeIndex) const;
+    /** Reads a take's files from disk again (message thread) and selects it. */
+    void reloadTake (int number);
+    void restoreOriginals (int takeIndex);
+    /** The dry recordings of a take, as recorded (the backed-up originals if the take was cleaned). */
+    juce::Array<juce::File> dryOriginals (int takeIndex) const;
+
     /** Same take, same sound, same choice already exported? (the Export button greys out) */
     bool alreadyExported (int takeIndex, const ExportOptions& options) const;
     juce::String exportKey (int takeIndex, const ExportOptions& options) const;
@@ -343,6 +382,8 @@ private:
     InputCheck inputCheck;
     int finishedTakes = 0;
     juce::Array<int> sessionTakes;
+    std::vector<TimelineEdit> redoEdits;
+    void saveEdits (const Take& t);
     /** Scanning devices can block for seconds while Windows is busy (Bluetooth headphones sleeping / waking):
         never more than once every few seconds per device type. */
     void scanDevices (juce::AudioIODeviceType* type, double minGapMs = 3000.0);
@@ -433,6 +474,11 @@ private:
     std::atomic<int> compareActive { 0 };
     std::atomic<long long> comparePos { 0 };
     std::atomic<bool> comparePlaying { false }, compareLevelMatch { true };
+
+    juce::AudioBuffer<float> previewBuf;
+    juce::String previewName;
+    std::atomic<long long> previewPos { 0 }, previewLen { 0 };
+    std::atomic<bool> previewPlaying { false };
 
     std::atomic<int> previewGen { 0 };
     juce::ThreadPool previewPool { 1 };   // last member: its jobs stop before anything else goes away

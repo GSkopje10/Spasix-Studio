@@ -136,6 +136,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
 {
     timeline.setRecordingsOnly (true);
     timeline.setSessionOnly (true);
+    timeline.setEditable (true);
     songLabel.setFont (Theme::font (12.0f, true));
     songLabel.setColour (juce::Label::textColourId, Theme::textDim);
     songName.setText (engine.getSongName(), false);

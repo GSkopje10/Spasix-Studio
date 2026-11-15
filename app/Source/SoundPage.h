@@ -105,7 +105,8 @@ private:
     bool batchApplying = false;
     BusyOverlay overlay;
     std::vector<std::pair<TrackRef, float>> levelUndo;   // the volumes before "AI: perfect levels"
-    juce::TextButton undoLevels { "Undo AI levels" };   // the AI applies several presets at once: save one version, not one per track
+    juce::TextButton undoLevels { "Undo AI levels" }, cleanButton { "Clean up recording" }, restoreButton { "Restore original" };
+    void cleanUp();   // the AI applies several presets at once: save one version, not one per track
     juce::ToggleButton bleedToggle { "Experimental: remove guitar from vocal mic" };
     juce::TextButton levelButton { "AI: perfect levels" }, bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
 

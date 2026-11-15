@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 #include "VideoTools.h"
 #include "SettingsIO.h"
+#include "spasix/Repair.h"
 
 using namespace spasix;
 
@@ -650,8 +651,35 @@ void AudioEngine::clearCompare (int slot)
     compareNames[(size_t) slot].clear();
 }
 
+juce::String AudioEngine::previewFile (const juce::File& f)
+{
+    previewPlaying = false;
+    auto buf = loadResampled (f, sampleRate);
+    if (buf.getNumSamples() == 0) return "Can't play " + f.getFileName();
+    if (buf.getNumChannels() == 1) { buf.setSize (2, buf.getNumSamples(), true); buf.copyFrom (1, 0, buf, 0, 0, buf.getNumSamples()); }
+    const juce::ScopedLock sl (lock);
+    previewBuf = std::move (buf);
+    previewName = f.getFileNameWithoutExtension();
+    previewLen = previewBuf.getNumSamples();
+    previewPos = 0;
+    return {};
+}
+
+void AudioEngine::playPreview (bool on)
+{
+    if (on)
+    {
+        if (state != State::Stopped) pause();
+        comparePlaying = false;
+        if (previewPos.load() >= previewLen.load()) previewPos = 0;
+    }
+    previewPlaying = on && previewLen.load() > 0;
+    sendChangeMessage();
+}
+
 void AudioEngine::playCompare (bool on)
 {
+    if (on) previewPlaying = false;
     if (on && state != State::Stopped) stop();
     comparePlaying = on;
 }
@@ -688,6 +716,7 @@ void AudioEngine::updatePreviewLoudness()
 bool AudioEngine::startRecording()
 {
     comparePlaying = false;
+    previewPlaying = false;
     if (state != State::Stopped) stop();
 
     const juce::ScopedLock sl (lock);
@@ -768,6 +797,7 @@ bool AudioEngine::startRecording()
 void AudioEngine::startPlayback()
 {
     comparePlaying = false;
+    previewPlaying = false;
     if (state == State::Recording || state == State::CountIn) stop();
     const juce::ScopedLock sl (lock);
     if (loadedLength <= 0) return;
@@ -783,6 +813,7 @@ void AudioEngine::startPlayback()
 void AudioEngine::stop()
 {
     comparePlaying = false;
+    previewPlaying = false;
     const auto prev = state.load();
     state = State::Stopped;
 
@@ -1082,6 +1113,19 @@ void AudioEngine::scanTakesOnDisk()
         t.number = d.getFileName().fromFirstOccurrenceOf (" ", false, false).getIntValue();
         t.recorded = d.getCreationTime();
         const auto meta = juce::JSON::parse (d.getChildFile ("take.json"));
+        {
+            const auto ed = juce::JSON::parse (d.getChildFile ("edits.json"));
+            if (auto* arr = ed.getArray())
+                for (auto& v : *arr)
+                {
+                    TimelineEdit e;
+                    e.type = (TimelineEdit::Type) (int) v.getProperty ("type", 0);
+                    e.start = (double) v.getProperty ("start", 0.0);
+                    e.end = (double) v.getProperty ("end", 0.0);
+                    e.track = (int) v.getProperty ("track", -1);
+                    t.edits.push_back (e);
+                }
+        }
         t.bpm = (double) meta.getProperty ("bpm", 0.0);
         t.clickUsed = (bool) meta.getProperty ("click", false);
         t.backing = juce::File (meta.getProperty ("backing", juce::String()).toString());
@@ -1138,6 +1182,7 @@ void AudioEngine::scanTakesOnDisk()
 bool AudioEngine::selectTake (int index)
 {
     if (index < 0 || index >= takes.size()) return false;
+    if (index != selectedTake) redoEdits.clear();
 
     std::array<juce::AudioBuffer<float>, maxTracks> fresh;
     long long len = 0;
@@ -1147,6 +1192,7 @@ bool AudioEngine::selectTake (int index)
         // imported takes may use another sample rate than the device: resample on load
         auto b = loadResampled (t.trackFiles[i], sampleRate);
         if (b.getNumSamples() == 0) continue;
+        applyEdits (b, sampleRate, t.edits, i);
         fresh[(size_t) i].setSize (1, b.getNumSamples());
         fresh[(size_t) i].copyFrom (0, 0, b, 0, 0, b.getNumSamples());
         len = juce::jmax (len, (long long) b.getNumSamples());
@@ -1336,8 +1382,9 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             b.setSize (1, (int) r->lengthInSamples);
             r->read (&b, 0, (int) r->lengthInSamples, 0, true, false);
             fs = r->sampleRate;
-            len = juce::jmax (len, (int) r->lengthInSamples);
         }
+        applyEdits (b, fs, t.edits, (int) tracks.size());
+        len = juce::jmax (len, b.getNumSamples());
         tracks.push_back (std::move (b));
     }
 
@@ -1345,12 +1392,14 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     for (const auto& st : t.stems)
     {
         stemAudio.push_back (loadResampled (st.file, fs));
+        applyEdits (stemAudio.back(), fs, t.edits, -1);
         len = juce::jmax (len, stemAudio.back().getNumSamples());
     }
     juce::AudioBuffer<float> backingAudio;
     if (t.backing.existsAsFile())
     {
         backingAudio = loadResampled (t.backing, fs);
+        applyEdits (backingAudio, fs, t.edits, -1);
         len = juce::jmax (len, backingAudio.getNumSamples());
     }
 
@@ -1489,6 +1538,92 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     int end = out.getNumSamples();
     while (end > len && std::abs (out.getSample (0, end - 1)) < 1.0e-5f && std::abs (out.getSample (1, end - 1)) < 1.0e-5f) --end;
     out.setSize (2, end, true);
+    return out;
+}
+
+juce::String AudioEngine::repairTake (int takeIndex, float strength, std::function<bool (float, const juce::String&)> progress)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return "Pick a take first.";
+    if (state != State::Stopped) stop();
+    const auto t = takes[takeIndex];
+    if (t.trackFiles.isEmpty()) return "This take has no recorded tracks.";
+    const auto backup = t.folder.getChildFile ("Original recordings");
+    backup.createDirectory();
+    juce::StringArray lines;
+    for (int i = 0; i < t.trackFiles.size(); ++i)
+    {
+        const auto f = t.trackFiles[i];
+        const auto name = f.getFileNameWithoutExtension();
+        if (progress && ! progress ((float) i / (float) t.trackFiles.size(), "Cleaning " + name + ": clicks, dropouts, background hiss...")) return "Stopped - nothing was changed.";
+        // always clean from the untouched original
+        const auto orig = backup.getChildFile (f.getFileName());
+        if (! orig.existsAsFile() && ! f.copyFileTo (orig)) return "Couldn't keep a copy of " + f.getFileName() + " - nothing was changed.";
+        std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (orig) };
+        if (rd == nullptr) continue;
+        juce::AudioBuffer<float> b ((int) rd->numChannels, (int) rd->lengthInSamples);
+        rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+        const double fs = rd->sampleRate;
+        const int ch = (int) rd->numChannels;
+        rd.reset();
+        spasix::RepairReport total;
+        for (int c = 0; c < ch; ++c)
+        {
+            std::vector<float> x (b.getReadPointer (c), b.getReadPointer (c) + b.getNumSamples());
+            const auto r = spasix::repairTrack (x, fs, strength);
+            total.clicksFixed += r.clicksFixed; total.gapsFixed += r.gapsFixed; total.noiseReducedDb = juce::jmax (total.noiseReducedDb, r.noiseReducedDb);
+            b.copyFrom (c, 0, x.data(), (int) x.size());
+        }
+        juce::WavAudioFormat wav;
+        auto w = makeWriter (wav, f, fs, ch, 24);
+        if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples())) return "Couldn't write " + f.getFileName();
+        w.reset();
+        juce::String l = name + ": ";
+        juce::StringArray parts;
+        if (total.clicksFixed > 0) parts.add (juce::String (total.clicksFixed) + " clicks smoothed");
+        if (total.gapsFixed > 0) parts.add (juce::String (total.gapsFixed) + " dropouts filled");
+        if (total.noiseReducedDb > 0.5f) parts.add ("background noise -" + juce::String (total.noiseReducedDb, 1) + " dB");
+        lines.add (l + (parts.isEmpty() ? juce::String ("already clean - nothing to fix") : parts.joinIntoString (", ")));
+    }
+    return lines.joinIntoString ("\n") + "\nYour untouched originals are kept - 'Restore original' puts them back.";
+}
+
+void AudioEngine::reloadTake (int number)
+{
+    scanTakesOnDisk();
+    for (int i = 0; i < takes.size(); ++i) if (takes[i].number == number) { selectTake (i); break; }
+}
+
+bool AudioEngine::hasOriginalsBackup (int takeIndex) const
+{
+    return takeIndex >= 0 && takeIndex < takes.size()
+        && takes[takeIndex].folder.getChildFile ("Original recordings").getNumberOfChildFiles (juce::File::findFiles, "*.wav") > 0;
+}
+
+void AudioEngine::restoreOriginals (int takeIndex)
+{
+    if (! hasOriginalsBackup (takeIndex)) return;
+    if (state != State::Stopped) stop();
+    const auto t = takes[takeIndex];
+    const auto backup = t.folder.getChildFile ("Original recordings");
+    for (auto& f : backup.findChildFiles (juce::File::findFiles, false, "*.wav"))
+        f.copyFileTo (t.folder.getChildFile (f.getFileName()));
+    backup.deleteRecursively();
+    const int number = t.number;
+    scanTakesOnDisk();
+    for (int i = 0; i < takes.size(); ++i) if (takes[i].number == number) { selectTake (i); break; }
+}
+
+juce::Array<juce::File> AudioEngine::dryOriginals (int takeIndex) const
+{
+    juce::Array<juce::File> out;
+    if (takeIndex < 0 || takeIndex >= takes.size()) return out;
+    const auto& t = takes.getReference (takeIndex);
+    const auto backup = t.folder.getChildFile ("Original recordings");
+    for (auto& f : t.trackFiles)
+    {
+        const auto o = backup.getChildFile (f.getFileName());
+        out.add (o.existsAsFile() ? o : f);
+    }
     return out;
 }
 
@@ -1732,6 +1867,7 @@ void AudioEngine::loadStemsForTake (const Take& t)
         ls->info = st;
         auto b = loadResampled (st.file, sampleRate);
         if (b.getNumSamples() == 0) continue;
+        applyEdits (b, sampleRate, t.edits, -1);
         if (st.isVocal)
         {
             ls->buffer.setSize (1, b.getNumSamples());
@@ -2387,8 +2523,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             master.process (mixL, mixR, numSamples);
     }
 
+    // a file from the Pool playing inside SpasiX
+    if (previewPlaying.load())
+    {
+        juce::FloatVectorOperations::clear (mixL, numSamples);
+        juce::FloatVectorOperations::clear (mixR, numSamples);
+        const long long pos = previewPos.load();
+        const int avail = (int) juce::jlimit (0LL, (long long) numSamples, (long long) previewBuf.getNumSamples() - pos);
+        if (avail > 0)
+        {
+            juce::FloatVectorOperations::copy (mixL, previewBuf.getReadPointer (0) + pos, avail);
+            juce::FloatVectorOperations::copy (mixR, previewBuf.getReadPointer (1) + pos, avail);
+        }
+        previewPos += numSamples;
+        if (previewPos.load() >= previewBuf.getNumSamples()) { previewPlaying = false; previewPos = 0; }
+    }
     // comparing versions in the Pool: the chosen version replaces everything else
-    if (comparePlaying.load())
+    else if (comparePlaying.load())
     {
         juce::FloatVectorOperations::clear (mixL, numSamples);
         juce::FloatVectorOperations::clear (mixR, numSamples);
@@ -2428,4 +2579,127 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     if (outL != nullptr) juce::FloatVectorOperations::copy (outL, mixL, numSamples);
     if (outR != nullptr) juce::FloatVectorOperations::copy (outR, mixR, numSamples);
     else if (outL != nullptr) juce::FloatVectorOperations::add (outL, mixR, numSamples);
+}
+
+// ============================================================== timeline edits
+
+void AudioEngine::applyEdits (juce::AudioBuffer<float>& b, double fs, const std::vector<TimelineEdit>& edits, int trackIndex)
+{
+    const int fadeLen = (int) (fs * 0.01);   // 10 ms, so no edit ever clicks
+    for (const auto& e : edits)
+    {
+        const int n = b.getNumSamples();
+        if (n == 0) return;
+        const int s = juce::jlimit (0, n, (int) (e.start * fs));
+        const int en = juce::jlimit (s, n, (int) (e.end * fs));
+        switch (e.type)
+        {
+            case TimelineEdit::Cut:
+            case TimelineEdit::KeepOnly:
+            {
+                juce::AudioBuffer<float> out;
+                if (e.type == TimelineEdit::Cut)
+                {
+                    out.setSize (b.getNumChannels(), n - (en - s));
+                    for (int c = 0; c < b.getNumChannels(); ++c)
+                    {
+                        out.copyFrom (c, 0, b, c, 0, s);
+                        out.copyFrom (c, s, b, c, en, n - en);
+                    }
+                    // smooth the join
+                    for (int c = 0; c < out.getNumChannels(); ++c)
+                        for (int i = 0; i < fadeLen && s - fadeLen + i >= 0 && s + i < out.getNumSamples(); ++i)
+                        {
+                            const float t = (float) i / (float) fadeLen;
+                            out.setSample (c, s - fadeLen + i, out.getSample (c, s - fadeLen + i) * (1.0f - 0.5f * t));
+                            out.setSample (c, s + i, out.getSample (c, s + i) * (0.5f + 0.5f * t));
+                        }
+                }
+                else
+                {
+                    out.setSize (b.getNumChannels(), en - s);
+                    for (int c = 0; c < b.getNumChannels(); ++c) out.copyFrom (c, 0, b, c, s, en - s);
+                    for (int c = 0; c < out.getNumChannels(); ++c)
+                    {
+                        out.applyGainRamp (c, 0, juce::jmin (fadeLen, out.getNumSamples()), 0.0f, 1.0f);
+                        const int f = juce::jmin (fadeLen, out.getNumSamples());
+                        out.applyGainRamp (c, out.getNumSamples() - f, f, 1.0f, 0.0f);
+                    }
+                }
+                b = std::move (out);
+                break;
+            }
+            case TimelineEdit::Silence:
+            {
+                if (e.track >= 0 && e.track != trackIndex) break;
+                for (int c = 0; c < b.getNumChannels(); ++c)
+                {
+                    const int f1 = juce::jmin (fadeLen, en - s);
+                    b.applyGainRamp (c, s, f1, 1.0f, 0.0f);
+                    if (en - s > 2 * fadeLen) b.clear (c, s + fadeLen, en - s - 2 * fadeLen);
+                    if (en - s > fadeLen) b.applyGainRamp (c, juce::jmax (s + f1, en - fadeLen), juce::jmin (fadeLen, en - s - f1), 0.0f, 1.0f);
+                }
+                break;
+            }
+            case TimelineEdit::FadeIn:
+                for (int c = 0; c < b.getNumChannels(); ++c) { b.clear (c, 0, s); b.applyGainRamp (c, s, en - s, 0.0f, 1.0f); }
+                break;
+            case TimelineEdit::FadeOut:
+                for (int c = 0; c < b.getNumChannels(); ++c) { b.applyGainRamp (c, s, en - s, 1.0f, 0.0f); b.clear (c, en, n - en); }
+                break;
+        }
+    }
+}
+
+void AudioEngine::saveEdits (const Take& t)
+{
+    juce::Array<juce::var> arr;
+    for (auto& e : t.edits)
+    {
+        auto o = SettingsIO::obj();
+        SettingsIO::set (o, "type", (int) e.type);
+        SettingsIO::set (o, "start", e.start);
+        SettingsIO::set (o, "end", e.end);
+        SettingsIO::set (o, "track", e.track);
+        arr.add (o);
+    }
+    t.folder.getChildFile ("edits.json").replaceWithText (juce::JSON::toString (juce::var (arr)));
+}
+
+void AudioEngine::addEdit (const TimelineEdit& e)
+{
+    const int ti = selectedTake;
+    if (ti < 0 || ti >= takes.size()) return;
+    if (state != State::Stopped) stop();
+    takes.getReference (ti).edits.push_back (e);
+    redoEdits.clear();
+    saveEdits (takes[ti]);
+    selectTake (ti);
+}
+
+bool AudioEngine::canUndoEdit() const
+{
+    return selectedTake >= 0 && selectedTake < takes.size() && ! takes[selectedTake].edits.empty();
+}
+
+void AudioEngine::undoEdit()
+{
+    if (! canUndoEdit()) return;
+    if (state != State::Stopped) stop();
+    auto& t = takes.getReference (selectedTake);
+    redoEdits.push_back (t.edits.back());
+    t.edits.pop_back();
+    saveEdits (t);
+    selectTake (selectedTake);
+}
+
+void AudioEngine::redoEdit()
+{
+    if (redoEdits.empty() || selectedTake < 0) return;
+    if (state != State::Stopped) stop();
+    auto& t = takes.getReference (selectedTake);
+    t.edits.push_back (redoEdits.back());
+    redoEdits.pop_back();
+    saveEdits (t);
+    selectTake (selectedTake);
 }

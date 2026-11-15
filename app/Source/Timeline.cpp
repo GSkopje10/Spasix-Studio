@@ -39,10 +39,108 @@ namespace
 
 Timeline::Timeline (AudioEngine& e) : engine (e)
 {
+    zoomIn.onClick  = [this] { zoomBy (0.5, hasSelection() ? 0.5 * (selA + selB) : engine.getPositionSec()); };
+    zoomOut.onClick = [this] { zoomBy (2.0, viewStart + visibleLen() * 0.5); };
+    zoomFit.onClick = [this] { viewStart = 0; viewLen = 0; repaint(); };
+    cutButton.onClick     = [this] { edit (TimelineEdit::Cut); };
+    silenceButton.onClick = [this] { edit (TimelineEdit::Silence); };
+    keepButton.onClick    = [this] { edit (TimelineEdit::KeepOnly); };
+    fadeInButton.onClick  = [this] { edit (TimelineEdit::FadeIn); };
+    fadeOutButton.onClick = [this] { edit (TimelineEdit::FadeOut); };
+    undoButton.onClick = [this] { engine.undoEdit(); selA = selB = -1; };
+    redoButton.onClick = [this] { engine.redoEdit(); selA = selB = -1; };
+    cutButton.setTooltip ("Removes the selected part from every track - the song gets shorter. Your recording files stay untouched (Undo any time).");
+    silenceButton.setTooltip ("Mutes the selected part on the track you selected it on (drag on the ruler to silence every track).");
+    keepButton.setTooltip ("Keeps only the selected part - everything before and after goes.");
+    fadeInButton.setTooltip ("Fades in over the selected part (silence before it).");
+    fadeOutButton.setTooltip ("Fades out over the selected part (silence after it).");
+    zoomIn.setTooltip ("Zoom in (Ctrl + mouse wheel). Scroll with the mouse wheel.");
+    selInfo.setFont (Theme::font (12.5f, true));
+    selInfo.setColour (juce::Label::textColourId, Theme::cyan);
+    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &undoButton, &redoButton })
+        addChildComponent (b);
+    addChildComponent (selInfo);
     startTimerHz (30);
 }
 
-void Timeline::timerCallback() { repaint(); }
+void Timeline::setEditable (bool e)
+{
+    editable = e;
+    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &undoButton, &redoButton })
+        b->setVisible (e);
+    selInfo.setVisible (e);
+    resized();
+}
+
+void Timeline::resized()
+{
+    if (! editable) return;
+    auto bar = getLocalBounds().removeFromTop ((int) barH).reduced (4, 3);
+    auto put = [&bar] (juce::Component& c, int w) { c.setBounds (bar.removeFromLeft (w)); bar.removeFromLeft (4); };
+    put (zoomOut, 30); put (zoomIn, 30); put (zoomFit, 100);
+    bar.removeFromLeft (10);
+    put (cutButton, 84); put (silenceButton, 76); put (keepButton, 112); put (fadeInButton, 76); put (fadeOutButton, 82);
+    bar.removeFromLeft (10);
+    put (undoButton, 62); put (redoButton, 62);
+    bar.removeFromLeft (8);
+    selInfo.setBounds (bar);
+}
+
+void Timeline::timerCallback()
+{
+    if (editable)
+    {
+        const bool canEdit = hasSelection() && engine.getSelectedTake() >= 0 && engine.getState() != AudioEngine::State::Recording;
+        for (auto* b : { &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton }) b->setEnabled (canEdit);
+        undoButton.setEnabled (engine.canUndoEdit());
+        redoButton.setEnabled (engine.canRedoEdit());
+        juce::String t;
+        if (hasSelection())
+        {
+            const double a = juce::jmin (selA, selB), b = juce::jmax (selA, selB);
+            t << "Selected " << clockText (a) << " - " << clockText (b) << "  (" << juce::String (b - a, 1) << " s)";
+            if (selTrack >= 0)
+                for (auto& r : rows) if (r.track == selTrack) { t << "  on " << r.name; break; }
+        }
+        else t << "Drag across the lanes to select a part.";
+        if (selInfo.getText() != t) selInfo.setText (t, juce::dontSendNotification);
+    }
+    // follow the playhead when zoomed in
+    if (viewLen > 0 && engine.getState() == AudioEngine::State::Playing)
+    {
+        const double p = engine.getPositionSec();
+        if (p < viewStart || p > viewStart + visibleLen()) viewStart = juce::jmax (0.0, p - visibleLen() * 0.1);
+    }
+    repaint();
+}
+
+double Timeline::timeForX (float x) const
+{
+    return viewStart + (double) (x - laneArea.getX()) / juce::jmax (1.0f, laneArea.getWidth()) * visibleLen();
+}
+
+void Timeline::zoomBy (double factor, double around)
+{
+    const double total = lengthSec();
+    double nl = juce::jlimit (2.0, total, visibleLen() * factor);
+    if (nl >= total - 0.01) { viewStart = 0; viewLen = 0; repaint(); return; }
+    viewLen = nl;
+    viewStart = juce::jlimit (0.0, juce::jmax (0.0, total - nl), around - nl * 0.5);
+    repaint();
+}
+
+void Timeline::edit (TimelineEdit::Type type)
+{
+    if (! hasSelection()) return;
+    TimelineEdit e;
+    e.type = type;
+    e.start = juce::jmax (0.0, juce::jmin (selA, selB));
+    e.end = juce::jmax (selA, selB);
+    e.track = type == TimelineEdit::Silence ? selTrack : -1;
+    engine.addEdit (e);
+    selA = selB = -1;
+    if (type == TimelineEdit::Cut || type == TimelineEdit::KeepOnly) { viewStart = 0; viewLen = 0; }
+}
 
 std::vector<Timeline::Row> Timeline::buildRows() const
 {
@@ -121,7 +219,7 @@ double Timeline::lengthSec() const
 
 float Timeline::xForTime (double t, juce::Rectangle<float> lane) const
 {
-    return lane.getX() + (float) (t / lengthSec()) * lane.getWidth();
+    return lane.getX() + (float) ((t - viewStart) / visibleLen()) * lane.getWidth();
 }
 
 void Timeline::drawPeaks (juce::Graphics& g, juce::Rectangle<float> r, const juce::AudioBuffer<float>& b, juce::Colour c, int key)
@@ -131,29 +229,34 @@ void Timeline::drawPeaks (juce::Graphics& g, juce::Rectangle<float> r, const juc
     if (n == 0) return;
 
     auto& entry = peakCache[key];
-    if (entry.first != b.getReadPointer (0) || (int) entry.second.size() != cols)
+    const double vs = viewStart, vl = visibleLen(), len = lengthSec();
+    if (entry.data != b.getReadPointer (0) || entry.cols != cols || entry.vs != vs || entry.vl != vl || entry.len != len)
     {
-        // cache one peak per pixel column; recomputed only when the audio or the width changes
-        entry.first = b.getReadPointer (0);
-        entry.second.assign ((size_t) cols, 0.0f);
-        const double total = lengthSec() * engine.getSampleRate();
-        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+        // one peak per pixel column of the visible part; recomputed only when the audio, the width or the view changes
+        entry.data = b.getReadPointer (0); entry.cols = cols; entry.vs = vs; entry.vl = vl; entry.len = len;
+        entry.v.assign ((size_t) cols, 0.0f);
+        const double fs = engine.getSampleRate();
+        for (int c2 = 0; c2 < cols; ++c2)
         {
-            const float* d = b.getReadPointer (ch);
-            for (int i = 0; i < n; ++i)
+            const int s0 = (int) ((vs + vl * c2 / cols) * fs), s1 = juce::jmin (n, (int) ((vs + vl * (c2 + 1) / cols) * fs));
+            if (s0 >= n) break;
+            const int step = juce::jmax (1, (s1 - s0) / 256);   // sample long columns sparsely
+            float pk = 0;
+            for (int ch = 0; ch < b.getNumChannels(); ++ch)
             {
-                const int col = (int) ((double) i / total * cols);
-                if (col >= cols) break;
-                entry.second[(size_t) col] = juce::jmax (entry.second[(size_t) col], std::abs (d[i]));
+                const float* d = b.getReadPointer (ch);
+                for (int i = juce::jmax (0, s0); i < s1; i += step) pk = juce::jmax (pk, std::abs (d[i]));
             }
+            entry.v[(size_t) c2] = pk;
         }
     }
+    auto& peaks = entry.v;
 
     const float mid = r.getCentreY(), half = r.getHeight() * 0.46f;
     juce::Path p;
     p.startNewSubPath (r.getX(), mid);
-    for (int c2 = 0; c2 < cols; ++c2) p.lineTo (r.getX() + (float) c2, mid - std::sqrt (juce::jmin (1.0f, entry.second[(size_t) c2])) * half);
-    for (int c2 = cols - 1; c2 >= 0; --c2) p.lineTo (r.getX() + (float) c2, mid + std::sqrt (juce::jmin (1.0f, entry.second[(size_t) c2])) * half);
+    for (int c2 = 0; c2 < cols; ++c2) p.lineTo (r.getX() + (float) c2, mid - std::sqrt (juce::jmin (1.0f, peaks[(size_t) c2])) * half);
+    for (int c2 = cols - 1; c2 >= 0; --c2) p.lineTo (r.getX() + (float) c2, mid + std::sqrt (juce::jmin (1.0f, peaks[(size_t) c2])) * half);
     p.closeSubPath();
     g.setColour (c.withAlpha (0.75f));
     g.fillPath (p);
@@ -189,12 +292,14 @@ void Timeline::paint (juce::Graphics& g)
     }
 
     rows = buildRows();
+    if (editable) area.removeFromTop (barH);
     auto ruler = area.removeFromTop (rulerH);
+    rulerArea = ruler;
     auto lanes = area;
     laneArea = lanes.withTrimmedLeft (headerW);
 
     // ---- ruler: bars when there's a tempo, otherwise minutes:seconds
-    const double len = lengthSec();
+    const double len = viewStart + visibleLen();   // the visible end
     const double bpm = engine.getSession().bpm;
     g.setColour (Theme::panelHi);
     g.fillRect (ruler.withTrimmedLeft (headerW));
@@ -202,8 +307,8 @@ void Timeline::paint (juce::Graphics& g)
     if (bpm > 0)
     {
         const double barSec = 4.0 * 60.0 / bpm;
-        const int every = juce::jmax (1, (int) std::ceil (len / barSec / 24.0));
-        for (int b = 0; b * barSec < len; b += every)
+        const int every = juce::jmax (1, (int) std::ceil (visibleLen() / barSec / 24.0));
+        for (int b = (int) (viewStart / barSec) / every * every; b * barSec < len; b += every)
         {
             const float x = xForTime (b * barSec, laneArea);
             g.setColour (Theme::line);
@@ -214,8 +319,9 @@ void Timeline::paint (juce::Graphics& g)
     }
     else
     {
-        const double step = len > 240 ? 30.0 : (len > 60 ? 10.0 : 5.0);
-        for (double t = 0; t < len; t += step)
+        const double vl = visibleLen();
+        const double step = vl > 240 ? 30.0 : vl > 60 ? 10.0 : vl > 20 ? 5.0 : vl > 8 ? 1.0 : 0.5;
+        for (double t = std::floor (viewStart / step) * step; t < len; t += step)
         {
             const float x = xForTime (t, laneArea);
             g.setColour (Theme::line);
@@ -304,6 +410,18 @@ void Timeline::paint (juce::Graphics& g)
         g.drawText ("No tracks yet - choose what you record in Setup.", laneArea, juce::Justification::centred);
     }
 
+    // ---- selection
+    if (hasSelection())
+    {
+        const float x0 = xForTime (juce::jmin (selA, selB), laneArea), x1 = xForTime (juce::jmax (selA, selB), laneArea);
+        auto band = juce::Rectangle<float> (x0, ruler.getY(), x1 - x0, area.getBottom() - ruler.getY()).getIntersection (laneArea.withY (ruler.getY()).withBottom (area.getBottom()));
+        g.setColour (Theme::cyan.withAlpha (0.16f));
+        g.fillRect (band);
+        g.setColour (Theme::cyan);
+        g.drawVerticalLine ((int) x0, band.getY(), band.getBottom());
+        g.drawVerticalLine ((int) x1, band.getY(), band.getBottom());
+    }
+
     // ---- playhead
     if (st != AudioEngine::State::Recording && st != AudioEngine::State::CountIn)
     {
@@ -320,17 +438,32 @@ void Timeline::paint (juce::Graphics& g)
 void Timeline::seekFrom (const juce::MouseEvent& e)
 {
     if (! laneArea.contains (e.position.withY (laneArea.getCentreY()))) return;
-    const double t = (e.position.x - laneArea.getX()) / laneArea.getWidth() * lengthSec();
-    engine.setPositionSec (juce::jmax (0.0, t));
+    engine.setPositionSec (juce::jmax (0.0, timeForX (e.position.x)));
 }
 
 void Timeline::mouseDown (const juce::MouseEvent& e)
 {
-    if (compact || e.position.x >= headerW) { seekFrom (e); return; }
+    if (compact) { seekFrom (e); return; }
+    if (e.position.y < laneArea.getY() - rulerH) return;   // the edit bar (its buttons handle themselves)
+    if (e.position.x >= headerW)
+    {
+        downT = juce::jmax (0.0, timeForX (e.position.x));
+        selecting = false;
+        // which lane? (on the ruler = every track)
+        selTrack = -1;
+        if (e.position.y >= laneArea.getY() && ! rows.empty())
+        {
+            const float rowH = juce::jlimit (14.0f, 120.0f, laneArea.getHeight() / (float) rows.size());
+            const int i = (int) ((e.position.y - laneArea.getY()) / rowH);
+            if (i >= 0 && i < (int) rows.size()) selTrack = rows[(size_t) i].track;
+        }
+        if (! editable) seekFrom (e);
+        return;
+    }
 
     // header clicks: mute / solo boxes
-    const float rowH = rows.empty() ? 0.0f : juce::jlimit (14.0f, 120.0f, (getHeight() - rulerH) / (float) rows.size());
-    const int i = (int) ((e.position.y - rulerH) / juce::jmax (1.0f, rowH));
+    const float rowH = rows.empty() ? 0.0f : juce::jlimit (14.0f, 120.0f, laneArea.getHeight() / (float) rows.size());
+    const int i = (int) ((e.position.y - laneArea.getY()) / juce::jmax (1.0f, rowH));
     if (i < 0 || i >= (int) rows.size()) return;
     const auto& r = rows[(size_t) i];
     const float localX = e.position.x;
@@ -372,5 +505,38 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
 
 void Timeline::mouseDrag (const juce::MouseEvent& e)
 {
-    if (compact || e.mouseDownPosition.x >= headerW) seekFrom (e);
+    if (compact) { seekFrom (e); return; }
+    if (e.mouseDownPosition.x < headerW) return;
+    if (! editable) { seekFrom (e); return; }
+    if (! selecting && e.getDistanceFromDragStart() < 5) return;
+    selecting = true;
+    selA = downT;
+    selB = juce::jlimit (0.0, lengthSec(), timeForX (e.position.x));
+    repaint();
+}
+
+void Timeline::mouseUp (const juce::MouseEvent& e)
+{
+    if (compact || ! editable || e.mouseDownPosition.x < headerW) return;
+    if (! selecting)
+    {
+        // a click: jump there, forget the selection
+        selA = selB = -1;
+        if (e.mouseDownPosition.y >= laneArea.getY() - rulerH) engine.setPositionSec (downT);
+    }
+    selecting = false;
+    repaint();
+}
+
+void Timeline::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (compact) return;
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+        zoomBy (w.deltaY > 0 ? 0.7 : 1.4, timeForX (e.position.x));
+    else if (viewLen > 0)
+    {
+        const double d = (std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : -w.deltaY) * visibleLen() * 0.25;
+        viewStart = juce::jlimit (0.0, juce::jmax (0.0, lengthSec() - visibleLen()), viewStart + d);
+        repaint();
+    }
 }

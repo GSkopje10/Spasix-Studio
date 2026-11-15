@@ -1,0 +1,235 @@
+#include "spasix/Repair.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <numeric>
+
+namespace spasix
+{
+namespace
+{
+    constexpr double pi = 3.14159265358979323846;
+
+    void fft (std::vector<std::complex<float>>& a, bool inverse)
+    {
+        const size_t n = a.size();
+        for (size_t i = 1, j = 0; i < n; ++i)
+        {
+            size_t bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) std::swap (a[i], a[j]);
+        }
+        for (size_t len = 2; len <= n; len <<= 1)
+        {
+            const double ang = 2.0 * pi / (double) len * (inverse ? 1.0 : -1.0);
+            const std::complex<float> wl ((float) std::cos (ang), (float) std::sin (ang));
+            for (size_t i = 0; i < n; i += len)
+            {
+                std::complex<float> w (1.0f, 0.0f);
+                for (size_t k = 0; k < len / 2; ++k)
+                {
+                    const auto u = a[i + k], v = a[i + k + len / 2] * w;
+                    a[i + k] = u + v;
+                    a[i + k + len / 2] = u - v;
+                    w *= wl;
+                }
+            }
+        }
+        if (inverse) for (auto& c : a) c /= (float) n;
+    }
+
+    /** Spikes far above the local "roughness" of the signal: crackle, clicks from dropouts. */
+    int fixClicks (std::vector<float>& x, double fs)
+    {
+        const int n = (int) x.size();
+        if (n < 64) return 0;
+        std::vector<float> d (n, 0.0f);
+        for (int i = 1; i < n - 1; ++i) d[(size_t) i] = std::abs (x[(size_t) i + 1] - 2.0f * x[(size_t) i] + x[(size_t) i - 1]);
+        // local reference: mean second difference over ~10 ms
+        const int w = std::max (16, (int) (fs * 0.01));
+        std::vector<double> cum (n + 1, 0.0);
+        for (int i = 0; i < n; ++i) cum[(size_t) i + 1] = cum[(size_t) i] + d[(size_t) i];
+        int fixed = 0;
+        for (int i = 2; i < n - 2; ++i)
+        {
+            const int a = std::max (0, i - w), b = std::min (n, i + w);
+            const double local = (cum[(size_t) b] - cum[(size_t) a]) / (double) (b - a);
+            // a click is an isolated jump: far above the local roughness, and the samples around it are calm
+            // (a strum or a consonant has a burst of roughness, not one lonely spike)
+            const float around = std::max ({ d[(size_t) i - 2], d[(size_t) i + 2] });
+            if (d[(size_t) i] > 30.0 * local + 0.05 && d[(size_t) i] > 0.15 && around < 0.25f * d[(size_t) i])
+            {
+                // replace a few samples around the spike with a straight line between its neighbours
+                const int s = std::max (1, i - 2), e = std::min (n - 2, i + 2);
+                const float x0 = x[(size_t) s - 1], x1 = x[(size_t) e + 1];
+                for (int k = s; k <= e; ++k)
+                    x[(size_t) k] = x0 + (x1 - x0) * (float) (k - s + 1) / (float) (e - s + 2);
+                ++fixed;
+                i = e + 2;
+            }
+        }
+        return fixed;
+    }
+
+    /** The signal vanishing for a moment between two loud parts: fill it with the audio just before it. */
+    int fixGaps (std::vector<float>& x, double fs)
+    {
+        const int n = (int) x.size();
+        const int hop = std::max (8, (int) (fs * 0.001));   // 1 ms frames
+        const int frames = n / hop;
+        if (frames < 20) return 0;
+        std::vector<float> e ((size_t) frames, 0.0f);
+        for (int f = 0; f < frames; ++f)
+        {
+            double s = 0;
+            for (int i = 0; i < hop; ++i) { const float v = x[(size_t) (f * hop + i)]; s += (double) v * v; }
+            e[(size_t) f] = (float) (10.0 * std::log10 (s / hop + 1e-12));
+        }
+        int fixed = 0;
+        for (int f = 5; f < frames - 5; ++f)
+        {
+            // a drop of 30 dB within 1-2 ms, from a loud signal
+            const float before = std::max ({ e[(size_t) f - 1], e[(size_t) f - 2], e[(size_t) f - 3] });
+            if (before < -35.0f || e[(size_t) f] > before - 30.0f || e[(size_t) f - 1] < before - 6.0f) continue;
+            int g = f;
+            while (g < frames && e[(size_t) g] < before - 24.0f && g - f < 60) ++g;
+            const int len = g - f;
+            if (g >= frames || len < 2 || len >= 60) { f = g; continue; }
+            const float after = std::max ({ e[(size_t) g], e[(size_t) std::min (frames - 1, g + 1)], e[(size_t) std::min (frames - 1, g + 2)] });
+            if (after < before - 12.0f) { f = g; continue; }   // a real stop (end of a phrase), not a dropout
+            // fill: repeat the audio just before the gap, crossfaded into what comes after
+            const int s0 = f * hop, s1 = g * hop, L = s1 - s0;
+            if (s0 - L < 0 || s1 + 64 >= n) { f = g; continue; }
+            for (int i = 0; i < L; ++i)
+            {
+                const float t = (float) i / (float) L;
+                const float src = x[(size_t) (s0 - L + i)];
+                x[(size_t) (s0 + i)] = src * (1.0f - t * t) + x[(size_t) (s0 + i)] * (t * t);
+            }
+            ++fixed;
+            f = g;
+        }
+        return fixed;
+    }
+
+    /** Gentle spectral gate: bins at the noise floor are turned down, music above it untouched. */
+    float reduceNoise (std::vector<float>& x, double /*fs*/, float strength)
+    {
+        const int N = 2048, H = N / 4;
+        const int n = (int) x.size();
+        if (n < N * 4) return 0.0f;
+        std::vector<float> win ((size_t) N);
+        for (int i = 0; i < N; ++i) win[(size_t) i] = (float) (0.5 - 0.5 * std::cos (2.0 * pi * i / N));
+        const int frames = (n - N) / H + 1;
+        const int bins = N / 2 + 1;
+        std::vector<std::complex<float>> buf ((size_t) N);
+
+        // 1. noise print from the quietest third of the track (per bin, the median magnitude there)
+        std::vector<float> frameEnergy ((size_t) frames);
+        for (int f = 0; f < frames; ++f)
+        {
+            double en = 0;
+            for (int i = 0; i < N; i += 4) { const float v = x[(size_t) (f * H + i)]; en += (double) v * v; }
+            frameEnergy[(size_t) f] = (float) en;
+        }
+        std::vector<int> order ((size_t) frames);
+        std::iota (order.begin(), order.end(), 0);
+        std::sort (order.begin(), order.end(), [&] (int a, int b) { return frameEnergy[(size_t) a] < frameEnergy[(size_t) b]; });
+        // only learn the noise from real pauses: the quietest 10 %, and they must sit well below the music
+        const int quiet = std::max (8, frames / 10);
+        {
+            std::vector<float> sortedE (frameEnergy);
+            std::sort (sortedE.begin(), sortedE.end());
+            const double median = sortedE[sortedE.size() / 2] + 1e-20;
+            const double quietLevel = sortedE[(size_t) (quiet - 1)] + 1e-20;
+            if (10.0 * std::log10 (median / quietLevel) < 25.0) return 0.0f;   // no real pauses (a mixed / mastered song): leave it alone
+        }
+        const int sampled = std::min (quiet, 400);   // enough for a stable print, cheap on long songs
+        std::vector<char> isQuiet ((size_t) frames, 0);
+        for (int q = 0; q < quiet; ++q) isQuiet[(size_t) order[(size_t) q]] = 1;
+        std::vector<std::vector<float>> qm ((size_t) bins, std::vector<float> ((size_t) sampled));
+        for (int q = 0; q < sampled; ++q)
+        {
+            const int f = order[(size_t) ((long long) q * quiet / sampled)];
+            for (int i = 0; i < N; ++i) buf[(size_t) i] = x[(size_t) (f * H + i)] * win[(size_t) i];
+            fft (buf, false);
+            for (int k = 0; k < bins; ++k) qm[(size_t) k][(size_t) q] = std::abs (buf[(size_t) k]);
+        }
+        std::vector<float> noise ((size_t) bins);
+        for (int k = 0; k < bins; ++k)
+        {
+            auto& c = qm[(size_t) k];
+            std::nth_element (c.begin(), c.begin() + sampled / 2, c.end());
+            noise[(size_t) k] = c[(size_t) (sampled / 2)];
+        }
+
+        // 2. gains: subtract the noise print, never below a floor (keeps it natural, no "underwater" sound)
+        const float over = 1.0f + 1.0f * strength;
+        const float floorGain = std::pow (10.0f, (-6.0f - 8.0f * strength) / 20.0f);
+        std::vector<float> out ((size_t) n, 0.0f), norm ((size_t) n, 0.0f);
+        std::vector<float> prevGain ((size_t) bins, 1.0f), g ((size_t) bins);
+        double inNoise = 0, outNoise = 0;
+        for (int f = 0; f < frames; ++f)
+        {
+            for (int i = 0; i < N; ++i) buf[(size_t) i] = x[(size_t) (f * H + i)] * win[(size_t) i];
+            fft (buf, false);
+            for (int k = 0; k < bins; ++k)
+            {
+                const float m = std::abs (buf[(size_t) k]) + 1e-9f;
+                float gk = 1.0f - over * noise[(size_t) k] / m;
+                gk = std::max (floorGain, std::min (1.0f, gk));
+                // smooth over time: open fast, close slowly (no fluttering "musical noise")
+                gk = gk > prevGain[(size_t) k] ? gk : prevGain[(size_t) k] * 0.7f + gk * 0.3f;
+                g[(size_t) k] = gk;
+            }
+            for (int k = 0; k < bins; ++k)   // and across neighbouring bins
+            {
+                const float a = g[(size_t) std::max (0, k - 1)], b = g[(size_t) std::min (bins - 1, k + 1)];
+                const float gk = 0.25f * a + 0.5f * g[(size_t) k] + 0.25f * b;
+                prevGain[(size_t) k] = g[(size_t) k];
+                if (isQuiet[(size_t) f])
+                {
+                    const double m2 = (double) std::norm (buf[(size_t) k]);
+                    inNoise += m2;
+                    outNoise += m2 * gk * gk;
+                }
+                buf[(size_t) k] *= gk;
+                if (k > 0 && k < N / 2) buf[(size_t) (N - k)] = std::conj (buf[(size_t) k]);
+            }
+            fft (buf, true);
+            for (int i = 0; i < N; ++i)
+            {
+                out[(size_t) (f * H + i)] += buf[(size_t) i].real() * win[(size_t) i];
+                norm[(size_t) (f * H + i)] += win[(size_t) i] * win[(size_t) i];
+            }
+        }
+        for (int i = 0; i < n; ++i)
+            if (norm[(size_t) i] > 1e-3f) x[(size_t) i] = out[(size_t) i] / norm[(size_t) i];
+        return inNoise > 0 && outNoise > 0 ? (float) (10.0 * std::log10 (inNoise / outNoise)) : 0.0f;
+    }
+}
+
+RepairReport repairTrack (std::vector<float>& x, double fs, float strength)
+{
+    RepairReport r;
+    strength = std::clamp (strength, 0.0f, 1.0f);
+    r.clicksFixed = fixClicks (x, fs);
+    r.gapsFixed = fixGaps (x, fs);
+    // measure the background in the quietest 20 % of 20 ms frames, before and after
+    const int hop = std::max (16, (int) (fs * 0.02));
+    const int frames = (int) x.size() / hop;
+    auto frameEnergy = [&] (int f) { double e = 0; for (int i = 0; i < hop; ++i) { const float v = x[(size_t) (f * hop + i)]; e += (double) v * v; } return e; };
+    std::vector<std::pair<double, int>> fe;
+    for (int f = 0; f < frames; ++f) fe.push_back ({ frameEnergy (f), f });
+    std::sort (fe.begin(), fe.end());
+    const int q = std::max (1, frames / 5);
+    double before = 0; for (int i = 0; i < q && i < frames; ++i) before += fe[(size_t) i].first;
+    reduceNoise (x, fs, strength);
+    double after = 0; for (int i = 0; i < q && i < frames; ++i) after += frameEnergy (fe[(size_t) i].second);
+    r.noiseReducedDb = before > 0 && after > 0 ? (float) (10.0 * std::log10 (before / after)) : 0.0f;
+    return r;
+}
+
+} // namespace spasix

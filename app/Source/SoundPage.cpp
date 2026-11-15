@@ -478,6 +478,7 @@ private:
 
 SoundPage::SoundPage (AudioEngine& e) : engine (e)
 {
+    timeline.setEditable (true);
     playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     playButton.onClick = [this] { engine.startPlayback(); };
     stopButton.onClick = [this] { engine.stop(); };
@@ -534,6 +535,22 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
         setStatus ("AI levels undone - your volumes are back.", Theme::green);
     };
     addChildComponent (undoLevels);
+    cleanButton.setColour (juce::TextButton::buttonColourId, Theme::cyan.darker (0.6f));
+    cleanButton.setTooltip ("Removes clicks, short dropouts and background hiss / hum from your recorded tracks - "
+                            "without changing your voice or guitar. The untouched originals are kept.");
+    cleanButton.onClick = [this] { cleanUp(); };
+    restoreButton.setTooltip ("Puts your untouched original recordings back (undo the clean-up).");
+    restoreButton.onClick = [this]
+    {
+        Theme::confirm ("Restore the originals?", "Your recordings go back to exactly how they were recorded (before the clean-up).", "Restore", [this]
+        {
+            engine.restoreOriginals (engine.getSelectedTake());
+            setStatus ("Original recordings restored.", Theme::green);
+            resized();
+        });
+    };
+    addChildComponent (cleanButton);
+    addChildComponent (restoreButton);
     addChildComponent (overlay);
     checkButton.setTooltip ("The AI listens to your take: pitch, timing, level, noise - and tells you what to redo.");
     checkButton.onClick = [this] { if (onAICheck) onAICheck(); };
@@ -1202,6 +1219,31 @@ void SoundPage::importCubase()
     }), true);
 }
 
+void SoundPage::cleanUp()
+{
+    const int ti = engine.getSelectedTake();
+    if (busy || ti < 0) return;
+    busy = true;
+    overlay.start ("Cleaning up your recording", true);
+    juce::Component::SafePointer<SoundPage> safe (this);
+    auto* eng = &engine;
+    auto* ov = &overlay;
+    const int number = engine.getTakes()[ti].number;
+    juce::Thread::launch ([safe, eng, ov, ti, number]
+    {
+        const auto msg = eng->repairTake (ti, 0.5f, [ov] (float p, const juce::String& what) { ov->setProgress (p, what); return ov->keepGoing(); });
+        juce::MessageManager::callAsync ([safe, msg, number]
+        {
+            if (safe == nullptr) return;
+            safe->busy = false;
+            safe->engine.reloadTake (number);
+            safe->overlay.finish (! msg.startsWith ("Stopped") && ! msg.startsWith ("Couldn't"), msg);
+            safe->setStatus ("Clean-up done - compare with Restore original if you like.", Theme::green);
+            safe->resized();
+        });
+    });
+}
+
 void SoundPage::aiBest()
 {
     if (! selected.valid() || ! editable (selected) || busy) return;
@@ -1466,6 +1508,10 @@ void SoundPage::resized()
         levelButton.setVisible (! songMode);
         if (! songMode) { levelButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
         if (undoLevels.isVisible()) { undoLevels.setBounds (h.removeFromRight (150).reduced (0, 3)); h.removeFromRight (8); }
+        cleanButton.setVisible (! songMode);
+        restoreButton.setVisible (! songMode && engine.hasOriginalsBackup (engine.getSelectedTake()));
+        if (cleanButton.isVisible()) { cleanButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
+        if (restoreButton.isVisible()) { restoreButton.setBounds (h.removeFromRight (150).reduced (0, 3)); h.removeFromRight (8); }
         listenInfo.setBounds (h);
     }
     status.setBounds (r.removeFromBottom (26).withTrimmedLeft (36));
@@ -1475,7 +1521,7 @@ void SoundPage::resized()
     browserPanel = r.removeFromRight (juce::jlimit (260, 340, r.getWidth() / 4)).withTrimmedLeft (8);
     // lanes big enough to see each track's waveform: ~70 px per lane
     const int lanes = juce::jmax (1, (int) trackList().size());
-    timeline.setBounds (r.removeFromTop (juce::jlimit (110, juce::jmax (110, r.getHeight() * 26 / 100), 34 + lanes * 58)));
+    timeline.setBounds (r.removeFromTop (juce::jlimit (150, juce::jmax (150, r.getHeight() * 30 / 100), 68 + lanes * 58)));
     r.removeFromTop (8);
     rackPanel = r.removeFromBottom (juce::jmax (220, r.getHeight() * 44 / 100)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);

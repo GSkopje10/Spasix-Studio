@@ -108,7 +108,7 @@ private:
     void checkForUpdate (bool userAsked);
     void installUpdate();
     BusyOverlay updateOverlay;
-    juce::TextButton recButton { "REC" }, playButton { "Play" }, pauseButton { "Pause" }, stopButton { "Stop" };
+    juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;
     juce::TextButton nextButton, fxButton { "HEARING: AFTER" };

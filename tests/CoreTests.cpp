@@ -11,6 +11,7 @@
 #include "spasix/PresetImport.h"
 #include "spasix/SongPolish.h"
 #include "spasix/Biquad.h"
+#include "spasix/Repair.h"
 #include <cstring>
 
 #include <cmath>
@@ -83,6 +84,39 @@ static void test (const char* name, const std::function<void()>& fn)
 
 int main()
 {
+    test ("repair removes hiss, a click and a dropout but keeps the music", []
+    {
+        // a phrase: tone bursts with pauses, steady hiss underneath
+        std::mt19937 rng (7);
+        std::normal_distribution<float> nd (0.0f, 0.01f);
+        const int n = (int) (fs * 6.0);
+        std::vector<float> clean ((size_t) n, 0.0f), x ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = i / fs;
+            const bool on = std::fmod (t, 1.5) < 1.0;
+            clean[(size_t) i] = on ? 0.3f * (float) std::sin (2.0 * 3.14159265 * 220.0 * t) : 0.0f;
+            x[(size_t) i] = clean[(size_t) i] + nd (rng);
+        }
+        x[(size_t) (fs * 0.5)] += 0.9f;                                                  // a click
+        for (int i = (int) (fs * 3.2); i < (int) (fs * 3.2) + (int) (fs * 0.01); ++i) x[(size_t) i] = 0.0f;   // a 10 ms dropout
+        auto noiseIn = [&] (const std::vector<float>& v) { double e = 0; int c = 0; for (int i = (int) (fs * 1.1); i < (int) (fs * 1.4); ++i) { e += (double) v[(size_t) i] * v[(size_t) i]; ++c; } return 10.0 * std::log10 (e / c + 1e-20); };
+        const double before = noiseIn (x);
+        const auto rep = repairTrack (x, fs, 0.5f);
+        const double after = noiseIn (x);
+        std::printf ("    clicks %d, gaps %d, noise -%.1f dB (measured %.1f -> %.1f dB)\n", rep.clicksFixed, rep.gapsFixed, rep.noiseReducedDb, before, after);
+        CHECK (rep.clicksFixed >= 1);
+        CHECK (rep.gapsFixed >= 1);
+        CHECK (after < before - 6.0);
+        // the music itself stays (level within 1.5 dB in the middle of a tone)
+        double ec = 0, ex = 0;
+        for (int i = (int) (fs * 0.2); i < (int) (fs * 0.4); ++i) { ec += (double) clean[(size_t) i] * clean[(size_t) i]; ex += (double) x[(size_t) i] * x[(size_t) i]; }
+        CHECK (std::abs (10.0 * std::log10 (ex / ec)) < 1.5);
+        // the dropout is filled
+        double eg = 0; for (int i = (int) (fs * 3.2); i < (int) (fs * 3.2) + (int) (fs * 0.01); ++i) eg += (double) x[(size_t) i] * x[(size_t) i];
+        CHECK (10.0 * std::log10 (eg / (fs * 0.01) + 1e-20) > -20.0);
+    });
+
     test ("biquad low-pass attenuates above cutoff", []
     {
         Biquad lp; lp.setCoeffs (BiquadCoeffs::lowPass (fs, 1000, 0.707));

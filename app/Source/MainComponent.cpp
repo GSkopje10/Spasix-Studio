@@ -129,10 +129,12 @@ MainComponent::MainComponent()
     };
     // the ONE transport: every tab plays the same song from the same place
     playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
-    playButton.setTooltip ("Play (Space) - from where it stopped. Same everywhere: switch tabs while it plays.");
-    playButton.onClick = [this] { engine.startPlayback(); };
-    pauseButton.setTooltip ("Pause (Space) - stays where it is.");
-    pauseButton.onClick = [this] { engine.pause(); };
+    playButton.setTooltip ("Play / Pause (Space). Pause stays where it is, Play carries on. The same everywhere: switch tabs while it plays.");
+    playButton.onClick = [this]
+    {
+        if (engine.getState() == AudioEngine::State::Playing) engine.pause();
+        else engine.startPlayback();
+    };
     stopButton.setTooltip ("Stop - back to the start.");
     stopButton.onClick = [this] { engine.stop(); };
 
@@ -141,7 +143,7 @@ MainComponent::MainComponent()
     deviceInfo.setColour (juce::Label::textColourId, Theme::textDim);
     deviceInfo.setJustificationType (juce::Justification::centredRight);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &recButton, &playButton, &pauseButton, &stopButton, &transportInfo, &deviceInfo, &meterL, &meterR })
+    for (auto* c : std::initializer_list<juce::Component*> { &recButton, &playButton, &stopButton, &transportInfo, &deviceInfo, &meterL, &meterR })
         addAndMakeVisible (c);
 
     // always-there A/B: hear the take with or without every effect
@@ -343,7 +345,7 @@ void MainComponent::setMode (Mode m)
     if (rec)       { modePages = { &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Setup", "Record", "Sound", "Master & Export", "Pool" }); }
     else if (m == Mode::Import) { modePages = { &sound, &master, &pool }; tabs.setNames ({ "Sound", "Master & Export", "Pool" }); }
     else modePages.clear();
-    for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &pauseButton, &stopButton, &fxButton, &overview,
+    for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
                                                              &transportInfo, &meterL, &meterR, &homeButton, &saveButton, &volume, &volumeLabel })
         c->setVisible (m != Mode::Home);
     recButton.setVisible (false);
@@ -410,6 +412,10 @@ void MainComponent::timerCallback()
     transportInfo.setText (s, juce::dontSendNotification);
     transportInfo.setColour (juce::Label::textColourId, st == AudioEngine::State::Recording ? Theme::red : Theme::text);
     recButton.setToggleState (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn, juce::dontSendNotification);
+    {
+        const juce::String pt = st == AudioEngine::State::Playing ? "Pause" : "Play";
+        if (playButton.getButtonText() != pt) playButton.setButtonText (pt);
+    }
 
     // only the background strip in the header animates every frame - keeps CPU low
     repaint (header);
@@ -614,9 +620,7 @@ void MainComponent::resized()
 
     auto t2 = transport.reduced (16, 10);
     if (recButton.isVisible()) { recButton.setBounds (t2.removeFromLeft (90)); t2.removeFromLeft (8); }
-    playButton.setBounds (t2.removeFromLeft (96));
-    t2.removeFromLeft (6);
-    pauseButton.setBounds (t2.removeFromLeft (84));
+    playButton.setBounds (t2.removeFromLeft (110));
     t2.removeFromLeft (6);
     stopButton.setBounds (t2.removeFromLeft (84));
     t2.removeFromLeft (8);

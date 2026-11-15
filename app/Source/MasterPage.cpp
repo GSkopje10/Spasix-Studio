@@ -91,12 +91,14 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     wavToggle.setToggleState (true, juce::dontSendNotification);
     flacToggle.setToggleState (false, juce::dontSendNotification);
     for (auto* b : { &wavToggle, &flacToggle, &mp3 }) b->onClick = [this] { updateExportButton(); };
+    alsoDry.setToggleState (true, juce::dontSendNotification);
+    alsoDry.setTooltip ("Keeps a dry copy of the same song (exactly as recorded, no presets, no mastering) in the Exports folder too.");
     for (auto* l : { &whatLabel, &formatLabel })
     {
         l->setFont (Theme::font (11.0f, true));
         l->setColour (juce::Label::textColourId, Theme::textDim);
     }
-    for (auto* c : std::initializer_list<juce::Component*> { &exportWhat, &wavToggle, &flacToggle, &whatLabel, &formatLabel })
+    for (auto* c : std::initializer_list<juce::Component*> { &exportWhat, &wavToggle, &flacToggle, &whatLabel, &formatLabel, &alsoDry })
         addAndMakeVisible (c);
     aiButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     aiButton.setTooltip ("The AI listens to your whole mix and sets the master: tone, glue, warmth and width for the destination you picked.");
@@ -275,13 +277,22 @@ void MasterPage::exportMaster()
     juce::Component::SafePointer<MasterPage> safe (this);
     auto* eng = &engine;
     auto* ov = &overlay;
-    juce::Thread::launch ([safe, eng, ov, take, o, video]
+    const bool withDry = alsoDry.getToggleState() && o.what != AudioEngine::ExportOptions::What::Dry && o.what != AudioEngine::ExportOptions::What::TracksDry;
+    juce::Thread::launch ([safe, eng, ov, take, o, video, withDry]
     {
-        auto res = eng->exportTake (take, o, [ov] (float p, const juce::String& what)
+        const float share = withDry ? 0.8f : 0.95f;
+        auto res = eng->exportTake (take, o, [ov, share] (float p, const juce::String& what)
         {
-            ov->setProgress (p * 0.95f, what);
+            ov->setProgress (p * share, what);
             return ov->keepGoing();   // waits here while paused; false = cancelled
         });
+        if (res.ok && withDry)
+        {
+            auto d = o;
+            d.what = AudioEngine::ExportOptions::What::Dry;
+            const auto dry = eng->exportTake (take, d, [ov] (float p, const juce::String& what) { ov->setProgress (0.8f + p * 0.15f, what); return ov->keepGoing(); });
+            for (auto& f : dry.files) res.files.add (f);
+        }
         juce::File videoOut;
         juce::String videoErr;
         if (res.ok && video.existsAsFile() && res.wav.existsAsFile())
@@ -444,6 +455,7 @@ void MasterPage::resized()
         flacToggle.setBounds (f.removeFromLeft (220));
         mp3.setBounds (f.removeFromLeft (240));
     }
+    alsoDry.setBounds (l.removeFromTop (28));
     l.removeFromTop (8);
     auto btns = l.removeFromTop (44);
     exportButton.setBounds (btns.removeFromLeft (juce::jmin (420, btns.getWidth() - 210)));

@@ -12,6 +12,12 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void resized() override;
+
+    /** Editing: an edit bar (zoom, cut, silence, keep only, fades, undo / redo); drag on the lanes to select. */
+    void setEditable (bool e);
 
     /** Compact mode: just the overview waveform + playhead (for the transport bar). */
     void setCompact (bool c) { compact = c; repaint(); }
@@ -35,7 +41,12 @@ private:
     void timerCallback() override;
     std::vector<Row> buildRows() const;
     double lengthSec() const;
+    double visibleLen() const   { return viewLen > 0 ? juce::jmin (viewLen, lengthSec()) : lengthSec(); }
+    double timeForX (float x) const;
     float xForTime (double t, juce::Rectangle<float> lane) const;
+    void zoomBy (double factor, double aroundSec);
+    void edit (TimelineEdit::Type type);
+    bool hasSelection() const   { return selA >= 0 && selB >= 0 && std::abs (selB - selA) > 0.02; }
     void seekFrom (const juce::MouseEvent&);
     void drawPeaks (juce::Graphics&, juce::Rectangle<float> r, const juce::AudioBuffer<float>& b, juce::Colour c, int cacheKey);
 
@@ -43,7 +54,17 @@ private:
     bool compact = false, songsOnly = false, recordingsOnly = false, sessionOnly = false;
     std::vector<Row> rows;
     juce::Rectangle<float> laneArea;
-    std::map<int, std::pair<const void*, std::vector<float>>> peakCache;
+    struct Peaks { const void* data = nullptr; int cols = 0; double vs = -1, vl = -1, len = -1; std::vector<float> v; };
+    std::map<int, Peaks> peakCache;
+    double viewStart = 0, viewLen = 0;          // 0 = the whole song
+    double selA = -1, selB = -1, downT = 0;
+    bool selecting = false, editable = false;
+    int selTrack = -1;                          // the lane a selection started on (Silence works on that track)
+    juce::Rectangle<float> rulerArea;
+    juce::TextButton zoomOut { "-" }, zoomIn { "+" }, zoomFit { "Whole song" }, cutButton { "Cut out" }, silenceButton { "Silence" },
+                     keepButton { "Keep only this" }, fadeInButton { "Fade in" }, fadeOutButton { "Fade out" }, undoButton { "Undo" }, redoButton { "Redo" };
+    juce::Label selInfo;
+    static constexpr float barH = 34.0f;
     std::vector<float> hist;
     static constexpr float headerW = 190.0f, rulerH = 24.0f;
 };

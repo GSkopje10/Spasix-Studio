@@ -2,6 +2,7 @@
 
 #include "AudioEngine.h"
 #include "StudioTheme.h"
+#include "BusyOverlay.h"
 
 #include <optional>
 
@@ -71,7 +72,15 @@ private:
     juce::TextButton loadVersionButton { "Load & play" }, compareVersion { "+ Compare" }, renameVersionButton { "Rename" }, starVersion { "Favourite" }, saveVersionButton { "Save current" };
     juce::TextButton newSongButton { "+ New song" }, openSong { "Open" }, renameSongButton { "Rename" }, deleteSongButton { "Delete" };
     juce::TextButton playTake { "Play" }, openTake { "Open in Sound" }, deleteTakeButton { "Delete take" }, takeFolder { "Show in folder" };
-    juce::TextButton playFileButton { "Play" }, showFile { "Show in folder" };
+    juce::TextButton playFileButton { "Play" }, showFile { "Show in folder" }, exportDry { "Export dry" };
+    juce::TextButton dryTab { "Dry recordings" }, exportsTab { "Exports" };
+    bool showExports = false;
+    juce::Slider fileSeek;
+    juce::Label nowPlaying;
+    juce::File loadedPreview;
+    void togglePreview (const juce::File&);
+    void exportDryNow();
+    BusyOverlay overlay;
     juce::Label hint;
     juce::Rectangle<int> songPanel, takePanel, versionPanel, filePanel, comparePanel;
 
