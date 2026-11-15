@@ -44,10 +44,14 @@ jobs:
           if ($lic) { Copy-Item $lic.FullName dist/ffmpeg-LICENSE.txt }
           & dist/ffmpeg.exe -hide_banner -version | Select-Object -First 1
 
+      # only for pull requests (releases carry the zip); never let a full artifact quota stop a release
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
         with:
           name: SpasiX-Studio-Windows
           path: dist/
+          retention-days: 3
 
       - name: Zip for download
         if: github.event_name != 'pull_request'
