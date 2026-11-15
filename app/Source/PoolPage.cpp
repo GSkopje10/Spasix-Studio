@@ -1,4 +1,6 @@
 #include "PoolPage.h"
+#include "ExportPlace.h"
+#include "VideoTools.h"
 
 namespace
 {
@@ -188,6 +190,11 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     exportDry.setColour (juce::TextButton::buttonColourId, Theme::cyan.darker (0.6f));
     exportDry.setTooltip ("One click: the whole song and every track exactly as recorded - no effects, no mastering (WAV + MP3).");
     exportDry.onClick = [this] { exportDryNow(); };
+    forClaude.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.45f));
+    forClaude.setTooltip ("Makes ONE small MP3 of the selected take (about 12 MB for a 6-minute song instead of 110 MB): the dry vocal on the left, "
+                          "the dry guitar on the right, kept separate. Drag that one file into the Claude chat.");
+    forClaude.onClick = [this] { makeClaudeFile(); };
+    addAndMakeVisible (forClaude);
     for (auto* t : { &dryTab, &exportsTab })
     {
         t->setClickingTogglesState (true);
@@ -485,6 +492,15 @@ void PoolPage::togglePreview (const juce::File& f)
 
 void PoolPage::exportDryNow()
 {
+    if (engine.getSelectedTake() < 0 || busy) return;
+    ExportPlace::chooseDestination (saveChooser, [safe = juce::Component::SafePointer<PoolPage> (this)] (juce::File dest, bool go)
+    {
+        if (safe != nullptr && go) safe->exportDryTo (dest);
+    });
+}
+
+void PoolPage::exportDryTo (juce::File dest)
+{
     const int sel = engine.getSelectedTake();
     if (sel < 0 || busy) return;
     busy = true;
@@ -492,7 +508,7 @@ void PoolPage::exportDryNow()
     juce::Component::SafePointer<PoolPage> safe (this);
     auto* eng = &engine;
     auto* ov = &overlay;
-    juce::Thread::launch ([safe, eng, ov, sel]
+    juce::Thread::launch ([safe, eng, ov, sel, dest]
     {
         AudioEngine::ExportOptions o;
         o.wav = true; o.mp3 = true;
@@ -505,15 +521,59 @@ void PoolPage::exportDryNow()
             o.what = AudioEngine::ExportOptions::What::TracksDry;
             b = eng->exportTake (sel, o, [&] (float p, const juce::String& w) { return prog (0.5f + p * 0.5f, w); });
         }
-        juce::MessageManager::callAsync ([safe, a, b]
+        juce::String copied;
+        if (a.ok && b.ok && dest.isDirectory())
+        {
+            auto all = a.files;
+            all.addArray (b.files);
+            copied = ExportPlace::copyTo (all, dest);
+        }
+        juce::MessageManager::callAsync ([safe, a, b, copied]
         {
             if (safe == nullptr) return;
             safe->busy = false;
             juce::String t;
             for (auto& f : a.files) t << f.getFileName() << "\n";
             for (auto& f : b.files) t << f.getFileName() << "\n";
+            if (copied.isNotEmpty()) t << copied << "\n";
             safe->overlay.finish (a.ok && b.ok, a.ok && b.ok ? t + "The whole dry song + every track on its own, no effects." : (a.ok ? b.message : a.message));
             safe->showExports = true;
+            safe->refreshFiles();
+        });
+    });
+}
+
+void PoolPage::makeClaudeFile()
+{
+    const int sel = engine.getSelectedTake();
+    if (sel < 0 || busy) return;
+    const auto dry = engine.dryOriginals (sel);
+    if (dry.isEmpty()) { overlay.start ("Small file for Claude", false, true); overlay.finish (false, "This take has no recorded tracks (an imported song). Pick a take you recorded."); return; }
+    juce::File vocal, guitar;
+    for (auto& f : dry) if (! vocal.existsAsFile() && f.getFileName().containsIgnoreCase ("vocal")) vocal = f;
+    for (auto& f : dry) if (f != vocal && ! guitar.existsAsFile()) guitar = f;
+    if (! vocal.existsAsFile()) { vocal = guitar; guitar = juce::File(); }
+    const auto& t = engine.getTakes()[sel];
+    const auto out = engine.getSongFolder().getChildFile ("Exports")
+                         .getChildFile (juce::File::createLegalFileName (engine.getSongName() + " - Take " + juce::String (t.number) + " - for Claude.mp3"));
+    busy = true;
+    overlay.start ("Making a small file for Claude", false, true);
+    juce::Component::SafePointer<PoolPage> safe (this);
+    juce::Thread::launch ([safe, vocal, guitar, out]
+    {
+        const auto err = VideoTools::encodeAnalysisPack (vocal, guitar, out);
+        juce::MessageManager::callAsync ([safe, err, out, stereo = guitar.existsAsFile()]
+        {
+            if (safe == nullptr) return;
+            safe->busy = false;
+            if (err.isNotEmpty() || ! out.existsAsFile()) { safe->overlay.finish (false, err.isNotEmpty() ? err : juce::String ("The file was not written.")); return; }
+            const auto mb = juce::String ((double) out.getSize() / (1024.0 * 1024.0), 1);
+            safe->overlay.finish (true, out.getFileName() + "  (" + mb + " MB)\n"
+                                  + (stereo ? "Vocal on the left, guitar on the right - dry, exactly as recorded.\n" : "Dry, exactly as recorded.\n")
+                                  + "The folder opens now: drag this ONE file into the Claude chat.", false);
+            out.revealToUser();
+            safe->showExports = true;
+            safe->exportsTab.setToggleState (true, juce::dontSendNotification);
             safe->refreshFiles();
         });
     });
@@ -664,6 +724,8 @@ void PoolPage::resized()
         dryTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2).reduced (2, 0));
         exportsTab.setBounds (tabs.reduced (2, 0));
         p.removeFromTop (6);
+        forClaude.setBounds (p.removeFromBottom (34));
+        p.removeFromBottom (6);
         auto row = p.removeFromBottom (34);
         playFileButton.setBounds (row.removeFromLeft ((row.getWidth() - 8) / 2));
         row.removeFromLeft (8);

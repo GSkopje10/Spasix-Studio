@@ -407,6 +407,7 @@ public:
 private:
     void push();
     void exportMaster();
+    void exportTo (juce::File dest);
     void runJob (std::function<AudioEngine::ExportResult (std::function<bool (float)>)> job, juce::File video);
     void timerCallback() override;
     void aiMaster();
@@ -423,7 +424,10 @@ private:
     juce::ToggleButton withVideo { "Also export the video with the new sound" }, mp3 { "MP3 (320 kbps, for sharing)" },
                        wavToggle { "WAV (24-bit, studio quality)" }, flacToggle { "FLAC (lossless, smaller)" },
                        alsoDry { "Also export the dry version (no effects) next to it" };
-    juce::Label whatLabel { {}, "WHAT TO EXPORT" }, formatLabel { {}, "FORMATS" };
+    juce::Label whatLabel { {}, "WHAT TO EXPORT" }, formatLabel { {}, "FORMATS" }, saveLabel { {}, "SAVE EXPORTS TO" }, saveInfo;
+    juce::ComboBox saveWhere;
+    juce::TextButton changeFolder { "Change folder..." };
+    void syncSaveWhere();
     juce::ComboBox exportWhat;
     AudioEngine::ExportOptions currentOptions() const;
     void updateExportButton();

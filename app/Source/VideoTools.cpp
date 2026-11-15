@@ -95,6 +95,17 @@ namespace VideoTools
                       mp3Out.getFullPathName() }, 10 * 60 * 1000);
     }
 
+    juce::String encodeAnalysisPack (const juce::File& vocal, const juce::File& guitar, const juce::File& mp3Out)
+    {
+        mp3Out.getParentDirectory().createDirectory();
+        if (! guitar.existsAsFile())
+            return run ({ "-y", "-hide_banner", "-loglevel", "error", "-i", vocal.getFullPathName(), "-ac", "1",
+                          "-codec:a", "libmp3lame", "-b:a", "160k", mp3Out.getFullPathName() }, 10 * 60 * 1000);
+        return run ({ "-y", "-hide_banner", "-loglevel", "error", "-i", vocal.getFullPathName(), "-i", guitar.getFullPathName(),
+                      "-filter_complex", "[0:a]pan=mono|c0=c0[v];[1:a]pan=mono|c0=c0[g];[v][g]join=inputs=2:channel_layout=stereo[a]",
+                      "-map", "[a]", "-codec:a", "libmp3lame", "-b:a", "256k", "-joint_stereo", "0", mp3Out.getFullPathName() }, 10 * 60 * 1000);
+    }
+
     juce::String replaceAudio (const juce::File& video, const juce::File& audio, const juce::File& videoOut)
     {
         videoOut.getParentDirectory().createDirectory();

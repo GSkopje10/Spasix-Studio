@@ -80,6 +80,10 @@ private:
     juce::File loadedPreview;
     void togglePreview (const juce::File&);
     void exportDryNow();
+    void exportDryTo (juce::File dest);
+    void makeClaudeFile();
+    juce::TextButton forClaude { "Small file for Claude  (vocal + guitar, one MP3)" };
+    std::unique_ptr<juce::FileChooser> saveChooser;
     BusyOverlay overlay;
     juce::Label hint;
     juce::Rectangle<int> songPanel, takePanel, versionPanel, filePanel, comparePanel;

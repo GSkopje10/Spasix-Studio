@@ -23,6 +23,10 @@ namespace VideoTools
     /** 320 kbps MP3 copy of a WAV (for sharing). Returns an error message, empty on success. */
     juce::String encodeMp3 (const juce::File& wav, const juce::File& mp3Out);
 
+    /** One small MP3 for sending a take to Claude: the vocal on the LEFT channel, the guitar on the RIGHT, kept fully separate
+        (no joint stereo). guitar may be an invalid File (one-mic takes): then a mono MP3. Returns an error message, empty on success. */
+    juce::String encodeAnalysisPack (const juce::File& vocal, const juce::File& guitar, const juce::File& mp3Out);
+
     /** Replaces the video's sound with `audio`. Returns an error message, empty on success. */
     juce::String replaceAudio (const juce::File& video, const juce::File& audio, const juce::File& videoOut);
 }

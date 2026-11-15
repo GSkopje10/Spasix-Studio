@@ -1,5 +1,6 @@
 #include "VideoTools.h"
 #include "Pages.h"
+#include "ExportPlace.h"
 #include "MixSummary.h"
 #include "spasix/SongPolish.h"
 
@@ -93,7 +94,40 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     for (auto* b : { &wavToggle, &flacToggle, &mp3 }) b->onClick = [this] { updateExportButton(); };
     alsoDry.setToggleState (true, juce::dontSendNotification);
     alsoDry.setTooltip ("Keeps a dry copy of the same song (exactly as recorded, no presets, no mastering) in the Exports folder too.");
-    for (auto* l : { &whatLabel, &formatLabel })
+    saveWhere.addItem ("The Pool only (the song's Exports folder)", 1);
+    saveWhere.addItem ("Ask me where, every time I export", 2);
+    saveWhere.addItem ("Always this folder (pick it once)...", 3);
+    saveWhere.setTooltip ("Every export is also kept in the Pool so you can play it there. Here you choose where ELSE it is saved.");
+    saveWhere.onChange = [this]
+    {
+        const int id = saveWhere.getSelectedId();
+        if (id == 3)
+        {
+            ExportPlace::pickFolder (chooser, "Pick the folder for your exports", [safe = juce::Component::SafePointer<MasterPage> (this)] (juce::File f)
+            {
+                if (safe == nullptr) return;
+                if (f.isDirectory()) { ExportPlace::setFolder (f); ExportPlace::setMode (ExportPlace::Folder); }
+                safe->syncSaveWhere();
+            });
+            return;
+        }
+        ExportPlace::setMode (id == 2 ? ExportPlace::Ask : ExportPlace::PoolOnly);
+        syncSaveWhere();
+    };
+    changeFolder.onClick = [this]
+    {
+        ExportPlace::pickFolder (chooser, "Pick the folder for your exports", [safe = juce::Component::SafePointer<MasterPage> (this)] (juce::File f)
+        {
+            if (safe == nullptr) return;
+            if (f.isDirectory()) { ExportPlace::setFolder (f); ExportPlace::setMode (ExportPlace::Folder); }
+            safe->syncSaveWhere();
+        });
+    };
+    saveInfo.setFont (Theme::font (12.0f));
+    saveInfo.setColour (juce::Label::textColourId, Theme::cyan);
+    for (auto* c : std::initializer_list<juce::Component*> { &saveWhere, &saveLabel, &saveInfo, &changeFolder }) addAndMakeVisible (c);
+    syncSaveWhere();
+    for (auto* l : { &whatLabel, &formatLabel, &saveLabel })
     {
         l->setFont (Theme::font (11.0f, true));
         l->setColour (juce::Label::textColourId, Theme::textDim);
@@ -112,6 +146,7 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     openFolder.onClick = [this]
     {
         auto f = engine.getSongFolder().getChildFile ("Exports");
+        if (ExportPlace::mode() != ExportPlace::PoolOnly && ExportPlace::folder().isDirectory()) f = ExportPlace::folder();
         f.createDirectory();
         f.startAsProcess();
     };
@@ -267,6 +302,17 @@ void MasterPage::exportMaster()
     if (busy) return;
     if (take < 0) { result.setText ("Pick a take first (Record tab or Pool).", juce::dontSendNotification); return; }
     if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
+    ExportPlace::chooseDestination (chooser, [safe = juce::Component::SafePointer<MasterPage> (this)] (juce::File dest, bool go)
+    {
+        if (safe != nullptr && go) safe->exportTo (dest);
+        if (safe != nullptr) safe->syncSaveWhere();
+    });
+}
+
+void MasterPage::exportTo (juce::File dest)
+{
+    const int take = engine.getSelectedTake();
+    if (busy || take < 0) return;
     const auto o = currentOptions();
     const auto video = withVideo.isVisible() && withVideo.getToggleState() && o.what == AudioEngine::ExportOptions::What::Master
                      ? engine.getTakes()[take].video : juce::File();
@@ -278,7 +324,7 @@ void MasterPage::exportMaster()
     auto* eng = &engine;
     auto* ov = &overlay;
     const bool withDry = alsoDry.getToggleState() && o.what != AudioEngine::ExportOptions::What::Dry && o.what != AudioEngine::ExportOptions::What::TracksDry;
-    juce::Thread::launch ([safe, eng, ov, take, o, video, withDry]
+    juce::Thread::launch ([safe, eng, ov, take, o, video, withDry, dest]
     {
         const float share = withDry ? 0.8f : 0.95f;
         auto res = eng->exportTake (take, o, [ov, share] (float p, const juce::String& what)
@@ -301,7 +347,15 @@ void MasterPage::exportMaster()
             videoOut = VideoTools::outputFor (video, res.wav.getParentDirectory(), res.wav.getFileNameWithoutExtension() + " (video)");
             videoErr = VideoTools::replaceAudio (video, res.wav, videoOut);
         }
-        juce::MessageManager::callAsync ([safe, res, videoOut, videoErr]
+        juce::String copied;
+        if (res.ok && dest.isDirectory())
+        {
+            ov->setProgress (0.99f, "Saving a copy to " + dest.getFileName() + "...");
+            auto all = res.files;
+            if (videoOut.existsAsFile()) all.add (videoOut);
+            copied = ExportPlace::copyTo (all, dest);
+        }
+        juce::MessageManager::callAsync ([safe, res, videoOut, videoErr, copied]
         {
             if (safe == nullptr) return;
             safe->busy = false;
@@ -316,7 +370,7 @@ void MasterPage::exportMaster()
                 t << "Loudness " << juce::String (res.master.lufsAfter, 1) << " LUFS,  peak " << juce::String (res.master.truePeakAfter, 1) << " dBTP - release ready.\n";
             for (auto& f : res.files) t << f.getFileName() << "\n";
             if (videoOut != juce::File()) t << (videoErr.isEmpty() ? videoOut.getFileName() + "  (video with the new sound)\n" : "Video not written - " + videoErr + "\n");
-            t << res.message;
+            t << (copied.isNotEmpty() ? copied : res.message);
             safe->overlay.finish (true, t);
             safe->result.setText ("LAST EXPORT\n" + t, juce::dontSendNotification);
         });
@@ -456,7 +510,16 @@ void MasterPage::resized()
         mp3.setBounds (f.removeFromLeft (240));
     }
     alsoDry.setBounds (l.removeFromTop (28));
-    l.removeFromTop (8);
+    l.removeFromTop (4);
+    saveLabel.setBounds (l.removeFromTop (16));
+    {
+        auto f = l.removeFromTop (30);
+        saveWhere.setBounds (f.removeFromLeft (juce::jmin (380, f.getWidth() - 170)));
+        f.removeFromLeft (8);
+        changeFolder.setBounds (f.removeFromLeft (150));
+    }
+    saveInfo.setBounds (l.removeFromTop (20));
+    l.removeFromTop (6);
     auto btns = l.removeFromTop (44);
     exportButton.setBounds (btns.removeFromLeft (juce::jmin (420, btns.getWidth() - 210)));
     btns.removeFromLeft (10);
@@ -483,4 +546,13 @@ void MasterPage::resized()
     }
     result.setBounds (rr);
     overlay.setBounds (getLocalBounds());
+}
+
+void MasterPage::syncSaveWhere()
+{
+    const auto m = ExportPlace::mode();
+    saveWhere.setSelectedId (m == ExportPlace::Ask ? 2 : m == ExportPlace::Folder ? 3 : 1, juce::dontSendNotification);
+    changeFolder.setVisible (m == ExportPlace::Folder);
+    saveInfo.setText (ExportPlace::describe(), juce::dontSendNotification);
+    openFolder.setButtonText (m == ExportPlace::Folder && ExportPlace::folder().isDirectory() ? "Open my export folder" : "Open export folder");
 }
