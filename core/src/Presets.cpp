@@ -367,6 +367,29 @@ namespace
         // ---------------- Anything else ----------------
         v.push_back (make ("Clean Track", "Neutral starting point for any instrument.", S::Generic,
                            Builder().hpf (40).comp (-18, 2.0f, 15, 150, 1)));
+
+        // Natural pass. Echo, chorus / doubler and exciter on an acoustic guitar make it sound electric
+        // and smear the strums ("weird effects at random moments"); saturation adds pickup grit.
+        // Your personal vocals and the one-mic sound stay natural too: depth comes from EQ and reverb only.
+        for (auto& p : v)
+        {
+            const bool guitar = p.source == S::AcousticGuitarDI || p.source == S::AcousticGuitarMic;
+            const bool personal = ! p.family.empty() || p.name.rfind ("Signature", 0) == 0 || p.name.rfind ("Natural", 0) == 0;
+            if (! guitar && ! (personal && (p.source == S::Vocal || p.source == S::OneMicCombined))) continue;
+            auto& st = p.settings;
+            st.delaySend = 0.0f;
+            st.doubler = 0.0f;
+            st.exciter = 0.0f;
+            if (guitar) { st.warmth = 0.0f; st.reverbSend = std::min (st.reverbSend, 0.2f); }
+            std::vector<ModuleSettings> keep;
+            for (auto& m : st.inserts)
+            {
+                if (m.type == ModuleType::Delay || m.type == ModuleType::Chorus || m.type == ModuleType::Doubler || m.type == ModuleType::Exciter) continue;
+                if (guitar && m.type == ModuleType::Saturation) continue;
+                keep.push_back (m);
+            }
+            st.inserts = keep;
+        }
         return v;
     }
 }

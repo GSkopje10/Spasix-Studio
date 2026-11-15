@@ -81,6 +81,23 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
 
     exportButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
     exportButton.onClick = [this] { exportMaster(); };
+    exportWhat.addItem ("Final song - mixed and MASTERED (ready to release)", 1);
+    exportWhat.addItem ("Mix with your presets - no mastering", 2);
+    exportWhat.addItem ("DRY original - exactly as recorded, no effects", 3);
+    exportWhat.addItem ("Separate tracks - DRY (vocal, guitar... each its own file)", 4);
+    exportWhat.addItem ("Separate tracks - with their presets", 5);
+    exportWhat.setSelectedId (1, juce::dontSendNotification);
+    exportWhat.onChange = [this] { updateExportButton(); };
+    wavToggle.setToggleState (true, juce::dontSendNotification);
+    flacToggle.setToggleState (false, juce::dontSendNotification);
+    for (auto* b : { &wavToggle, &flacToggle, &mp3 }) b->onClick = [this] { updateExportButton(); };
+    for (auto* l : { &whatLabel, &formatLabel })
+    {
+        l->setFont (Theme::font (11.0f, true));
+        l->setColour (juce::Label::textColourId, Theme::textDim);
+    }
+    for (auto* c : std::initializer_list<juce::Component*> { &exportWhat, &wavToggle, &flacToggle, &whatLabel, &formatLabel })
+        addAndMakeVisible (c);
     aiButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     aiButton.setTooltip ("The AI listens to your whole mix and sets the master: tone, glue, warmth and width for the destination you picked.");
     aiButton.onClick = [this] { aiMaster(); };
@@ -122,6 +139,7 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     addAndMakeVisible (mixer);
     mixer.onLayoutChange = [this] { resized(); repaint(); };
     progressBar.setVisible (false);
+    addChildComponent (overlay);
     startTimerHz (2);
     push();
 }
@@ -145,7 +163,8 @@ void MasterPage::aiMaster()
     if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
     busy = true;
     aiButton.setEnabled (false);
-    result.setText ("AI is listening to your whole mix...", juce::dontSendNotification);
+    overlay.start ("AI is mastering your song", false, true);
+    overlay.setProgress (0.0f, "Listening to the whole mix: loudness, tone, dynamics, stereo width...");
     const auto tgt = (MasterTarget) juce::jmax (0, target.getSelectedId() - 1);
     juce::Component::SafePointer<MasterPage> safe (this);
     auto* eng = &engine;
@@ -161,6 +180,11 @@ void MasterPage::aiMaster()
             safe->busy = false;
             safe->aiButton.setEnabled (true);
             safe->engine.setMasterSettings (m);
+            {
+                juce::String w;
+                for (auto& x : why) w << "- " << juce::String (x) << "\n";
+                safe->overlay.finish (true, "AI master is set - press Play to hear it.\n" + w, false);
+            }
             safe->syncKnobs();
             safe->preview.setToggleState (true, juce::sendNotification);
             juce::String t = "AI MASTER IS SET (not saved yet). Press Play: you're hearing it mastered.\n"
@@ -186,6 +210,7 @@ void MasterPage::push()
 
 void MasterPage::timerCallback()
 {
+    updateExportButton();
     {
         const int sel = engine.getSelectedTake();
         if (sel != namedTake && sel >= 0 && sel < engine.getTakes().size())
@@ -206,19 +231,85 @@ void MasterPage::timerCallback()
     if (withVideo.isVisible() != hasVideo) { withVideo.setVisible (hasVideo); resized(); }
 }
 
+AudioEngine::ExportOptions MasterPage::currentOptions() const
+{
+    AudioEngine::ExportOptions o;
+    o.what = (AudioEngine::ExportOptions::What) juce::jmax (0, exportWhat.getSelectedId() - 1);
+    o.wav = wavToggle.getToggleState();
+    o.flac = flacToggle.getToggleState();
+    o.mp3 = mp3.getToggleState();
+    o.name = exportName.getText();
+    return o;
+}
+
+void MasterPage::updateExportButton()
+{
+    const int take = engine.getSelectedTake();
+    const auto o = currentOptions();
+    static const char* names[] = { "2.  Export the final song (mastered)", "2.  Export the mix (no mastering)", "2.  Export the DRY original",
+                                   "2.  Export separate DRY tracks", "2.  Export separate tracks with presets" };
+    const bool done = take >= 0 && engine.alreadyExported (take, o);
+    const bool none = ! o.wav && ! o.flac && ! o.mp3;
+    const juce::String text = done ? juce::String ("Already exported - change something to export again")
+                            : none ? juce::String ("Tick a format first")
+                                   : juce::String (names[juce::jlimit (0, 4, (int) o.what)]);
+    if (exportButton.getButtonText() != text) exportButton.setButtonText (text);
+    exportButton.setEnabled (! busy && take >= 0 && ! done && ! none);
+    exportButton.setTooltip (done ? "You already exported exactly this (same take, same sound, same choice). Change a preset, a knob, the name or the formats to export again."
+                                  : "Writes the files into this song's Exports folder.");
+}
+
 void MasterPage::exportMaster()
 {
     const int take = engine.getSelectedTake();
     if (busy) return;
-    if (take < 0)
+    if (take < 0) { result.setText ("Pick a take first (Record tab or Pool).", juce::dontSendNotification); return; }
+    if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
+    const auto o = currentOptions();
+    const auto video = withVideo.isVisible() && withVideo.getToggleState() && o.what == AudioEngine::ExportOptions::What::Master
+                     ? engine.getTakes()[take].video : juce::File();
+    busy = true;
+    updateExportButton();
+    static const char* titles[] = { "Mastering & exporting", "Exporting the mix", "Exporting the dry original", "Exporting dry tracks", "Exporting tracks with presets" };
+    overlay.start (titles[juce::jlimit (0, 4, (int) o.what)], true);
+    juce::Component::SafePointer<MasterPage> safe (this);
+    auto* eng = &engine;
+    auto* ov = &overlay;
+    juce::Thread::launch ([safe, eng, ov, take, o, video]
     {
-        result.setText ("Select a take in the Record tab first.", juce::dontSendNotification);
-        return;
-    }
-    const auto video = engine.getTakes()[take].video;
-    const auto name = exportName.getText();
-    runJob ([eng = &engine, take, name] (std::function<bool (float)> p) { return eng->masterAndExport (take, p, name); },
-            withVideo.isVisible() && withVideo.getToggleState() && video.existsAsFile() ? video : juce::File());
+        auto res = eng->exportTake (take, o, [ov] (float p, const juce::String& what)
+        {
+            ov->setProgress (p * 0.95f, what);
+            return ov->keepGoing();   // waits here while paused; false = cancelled
+        });
+        juce::File videoOut;
+        juce::String videoErr;
+        if (res.ok && video.existsAsFile() && res.wav.existsAsFile())
+        {
+            ov->setProgress (0.97f, "Putting the new sound into your video...");
+            videoOut = VideoTools::outputFor (video, res.wav.getParentDirectory(), res.wav.getFileNameWithoutExtension() + " (video)");
+            videoErr = VideoTools::replaceAudio (video, res.wav, videoOut);
+        }
+        juce::MessageManager::callAsync ([safe, res, videoOut, videoErr]
+        {
+            if (safe == nullptr) return;
+            safe->busy = false;
+            safe->updateExportButton();
+            if (! res.ok)
+            {
+                safe->overlay.finish (false, res.message.isEmpty() ? juce::String ("Export stopped - nothing half-written was kept.") : res.message);
+                return;
+            }
+            juce::String t;
+            if (res.mastered)
+                t << "Loudness " << juce::String (res.master.lufsAfter, 1) << " LUFS,  peak " << juce::String (res.master.truePeakAfter, 1) << " dBTP - release ready.\n";
+            for (auto& f : res.files) t << f.getFileName() << "\n";
+            if (videoOut != juce::File()) t << (videoErr.isEmpty() ? videoOut.getFileName() + "  (video with the new sound)\n" : "Video not written - " + videoErr + "\n");
+            t << res.message;
+            safe->overlay.finish (true, t);
+            safe->result.setText ("LAST EXPORT\n" + t, juce::dontSendNotification);
+        });
+    });
 }
 
 void MasterPage::masterOutsideFile()
@@ -342,14 +433,24 @@ void MasterPage::resized()
     l.removeFromTop (10);
     nameLabel.setBounds (l.removeFromTop (16));
     exportName.setBounds (l.removeFromTop (34).removeFromLeft (520));
-    l.removeFromTop (10);
+    l.removeFromTop (8);
+    whatLabel.setBounds (l.removeFromTop (16));
+    exportWhat.setBounds (l.removeFromTop (32).removeFromLeft (520));
+    l.removeFromTop (6);
+    formatLabel.setBounds (l.removeFromTop (16));
+    {
+        auto f = l.removeFromTop (28);
+        wavToggle.setBounds (f.removeFromLeft (240));
+        flacToggle.setBounds (f.removeFromLeft (220));
+        mp3.setBounds (f.removeFromLeft (240));
+    }
+    l.removeFromTop (8);
     auto btns = l.removeFromTop (44);
-    exportButton.setBounds (btns.removeFromLeft (320));
+    exportButton.setBounds (btns.removeFromLeft (juce::jmin (420, btns.getWidth() - 210)));
     btns.removeFromLeft (10);
     openFolder.setBounds (btns.removeFromLeft (200));
-    l.removeFromTop (8);
+    l.removeFromTop (6);
     if (withVideo.isVisible()) withVideo.setBounds (l.removeFromTop (28));
-    mp3.setBounds (l.removeFromTop (28));
     outsideButton.setVisible (false);   // Import mode is the place for finished songs now
     l.removeFromTop (10);
     progressBar.setBounds (l.removeFromTop (8));
@@ -369,4 +470,5 @@ void MasterPage::resized()
         rr.removeFromTop (12);
     }
     result.setBounds (rr);
+    overlay.setBounds (getLocalBounds());
 }

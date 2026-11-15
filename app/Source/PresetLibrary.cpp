@@ -96,9 +96,10 @@ namespace PresetLibrary
         return found;
     }
 
-    bool acceptsImportedChains (spasix::SourceType)
+    bool acceptsImportedChains (spasix::SourceType s)
     {
-        return true;   // your Cubase chains are offered on every track - vocal, guitar or the whole song
+        // Cubase track presets are vocal chains: offered for voices only, never on the guitar
+        return s == spasix::SourceType::Vocal || s == spasix::SourceType::OneMicCombined || s == spasix::SourceType::PhoneOrLaptopMic;
     }
 
     std::vector<Entry> forSource (spasix::SourceType source)
@@ -176,7 +177,7 @@ namespace PresetLibrary
         {
             if (forSong) return s == SourceType::Vocal || s == SourceType::OneMicCombined || s == SourceType::AcousticGuitarMic || s == SourceType::AcousticGuitarDI;
             if (guitar) return s == SourceType::AcousticGuitarMic || s == SourceType::AcousticGuitarDI;
-            if (voice)  return s == SourceType::Vocal || s == SourceType::OneMicCombined;
+            if (voice)  return s == source;   // a vocal track gets vocal presets only; one mic gets one-mic presets only
             return s == source;
         };
         auto familyOf = [] (SourceType s) -> juce::String

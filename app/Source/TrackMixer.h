@@ -12,7 +12,7 @@ public:
     {
         balance.setToggleState (engine.isBalanceOn(), juce::dontSendNotification);
         balance.setTooltip ("Keeps the vocal and guitar in balance through the whole song: quiet words come up, loud ones go down, "
-                            "and the guitar dips about 3 dB while you sing. Hear it with AFTER, compare with BEFORE.");
+                            "and the guitar dips 1.5 dB while you sing. Hear it with AFTER, compare with BEFORE. Switch it off any time.");
         balance.onClick = [this] { engine.setBalanceOn (balance.getToggleState()); };
         addAndMakeVisible (balance);
         startTimerHz (4);

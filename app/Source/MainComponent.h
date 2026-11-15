@@ -3,6 +3,8 @@
 #include "GuideOverlay.h"
 #include "SoundPage.h"
 #include "PoolPage.h"
+#include "Updater.h"
+#include "BusyOverlay.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
@@ -30,17 +32,25 @@ private:
 class HomeScreen : public juce::Component, private juce::Timer
 {
 public:
-    HomeScreen() { startTimerHz (30); }
+    HomeScreen()
+    {
+        poolButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
+        poolButton.setTooltip ("All your songs, takes, versions and exports - listen, compare, export. No recording needed.");
+        poolButton.onClick = [this] { if (onChoose) onChoose (3); };
+        addAndMakeVisible (poolButton);
+        startTimerHz (30);
+    }
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { hover = -1; }
     void mouseUp (const juce::MouseEvent&) override;
-    std::function<void (int choice)> onChoose;   // 0 record, 1 sing over a song, 2 import
+    std::function<void (int choice)> onChoose;   // 0 record, 1 sing over a song, 2 import, 3 the Pool
 
 private:
     void timerCallback() override { t += 1.0f / 30.0f; repaint(); }
     juce::Rectangle<float> cards[3];
+    juce::TextButton poolButton { "My songs, takes & exports  (Pool)" };
     int hover = -1;
     float t = 0;
 };
@@ -94,8 +104,11 @@ private:
 
     juce::ApplicationProperties appProps;
     std::unique_ptr<GuideOverlay> guide;
-    juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" };
-    juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
+    juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" }, updateButton { "Update available" };
+    void checkForUpdate (bool userAsked);
+    void installUpdate();
+    BusyOverlay updateOverlay;
+    juce::TextButton recButton { "REC" }, playButton { "Play" }, pauseButton { "Pause" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;
     juce::TextButton nextButton, fxButton { "HEARING: AFTER" };

@@ -522,6 +522,19 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     levelButton.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.6f));
     levelButton.setTooltip ("Sets every track to the studio-standard level: vocal in front (-18 dB average), guitar just under it (-21 dB). Change any fader after.");
     levelButton.onClick = [this] { autoLevel (false); };
+    undoLevels.setColour (juce::TextButton::buttonColourId, Theme::amber.darker (0.5f));
+    undoLevels.setTooltip ("Puts every volume back to how it was before 'AI: perfect levels'.");
+    undoLevels.onClick = [this]
+    {
+        for (auto& [r, db] : levelUndo) setVolume (r, db);
+        levelUndo.clear();
+        for (auto* c : cards) c->refresh();
+        undoLevels.setVisible (false);
+        resized();
+        setStatus ("AI levels undone - your volumes are back.", Theme::green);
+    };
+    addChildComponent (undoLevels);
+    addChildComponent (overlay);
     checkButton.setTooltip ("The AI listens to your take: pitch, timing, level, noise - and tells you what to redo.");
     checkButton.onClick = [this] { if (onAICheck) onAICheck(); };
     importButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
@@ -1200,6 +1213,8 @@ void SoundPage::aiBest()
     auto cands = entries;
     busy = true;
     setStatus ("The AI is listening to " + nameOf (ref) + "...", Theme::cyan);
+    overlay.start ("AI is choosing the best sound", false, true);
+    overlay.setProgress (0.0f, "Listening to " + nameOf (ref) + ": tone, level, boom, harshness...");
     juce::Component::SafePointer<SoundPage> safe (this);
     juce::Thread::launch ([safe, take, ref, source, cands]
     {
@@ -1209,9 +1224,10 @@ void SoundPage::aiBest()
         {
             if (safe == nullptr) return;
             safe->busy = false;
-            if (pick.name.isEmpty()) { safe->setStatus ("The AI couldn't decide - try a preset by ear.", Theme::amber); return; }
+            if (pick.name.isEmpty()) { safe->setStatus ("The AI couldn't decide - try a preset by ear.", Theme::amber); safe->overlay.finish (false, "The AI couldn't decide - try a preset by ear.", true); return; }
             safe->applyEntry (ref, pick);
             safe->setStatus ("AI chose " + pick.name + ". " + why, Theme::green);
+            safe->overlay.finish (true, "Added " + pick.name + " to " + safe->nameOf (ref) + ".\n" + why, false);
         });
     });
 }
@@ -1232,7 +1248,14 @@ void SoundPage::autoLevel (bool quiet)
         jobs.push_back ({ r, fileOf (take, r), target, nameOf (r) });
     }
     if (jobs.empty()) { if (! quiet) setStatus ("Levels are for recorded tracks - a finished song keeps its own level (use AI master).", Theme::amber); return; }
-    if (! quiet) setStatus ("The AI is measuring every track...", Theme::cyan);
+    if (! quiet)
+    {
+        setStatus ("The AI is measuring every track...", Theme::cyan);
+        overlay.start ("AI is setting the levels", false, true);
+        overlay.setProgress (0.0f, "Measuring how loud you sing and play in every track...");
+        levelUndo.clear();
+        for (auto& j : jobs) levelUndo.push_back ({ j.ref, volumeOf (j.ref) });
+    }
     const int number = take.number;
     juce::Component::SafePointer<SoundPage> safe (this);
     juce::Thread::launch ([safe, jobs, number, quiet]
@@ -1273,7 +1296,12 @@ void SoundPage::autoLevel (bool quiet)
             for (auto& [r, db] : out) safe->setVolume (r, db);
             for (auto* c : safe->cards) c->refresh();
             if (! quiet && ! lines.isEmpty())
+            {
                 safe->setStatus ("Levels set to the studio standard: " + lines.joinIntoString (",  ") + ".  Vocal in front, guitar just under it.", Theme::green);
+                safe->overlay.finish (true, "Levels set: " + lines.joinIntoString (",  ") + "\nVocal in front, guitar just under it. Don't like it? Press 'Undo AI levels'.", true);
+                safe->undoLevels.setVisible (true);
+                safe->resized();
+            }
         });
     });
 }
@@ -1348,6 +1376,8 @@ void SoundPage::aiBackingVocals()
     {
         busy = true;
         setStatus ("Singing your backing vocals... (about a minute)", Theme::cyan);
+        overlay.start ("AI is singing your backing vocals", false, true);
+        overlay.setProgress (0.0f, "Finding the song's key, chords and choruses, then singing harmonies from your own voice (about a minute)...");
         juce::Component::SafePointer<SoundPage> safe (this);
         juce::Thread::launch ([safe, ti, take, lead]
         {
@@ -1386,9 +1416,10 @@ void SoundPage::aiBackingVocals()
             {
                 if (safe == nullptr) return;
                 safe->busy = false;
-                if (out.empty()) { safe->setStatus ("Couldn't hear a voice to sing from.", Theme::amber); return; }
+                if (out.empty()) { safe->setStatus ("Couldn't hear a voice to sing from.", Theme::amber); safe->overlay.finish (false, "Couldn't hear a voice to sing from.", false); return; }
                 const auto err = safe->engine.addStems (ti, out, "vocals");
                 safe->setStatus (err.isEmpty() ? bvText : err, err.isEmpty() ? Theme::green : Theme::red);
+                safe->overlay.finish (err.isEmpty(), err.isEmpty() ? bvText : err, false);
             });
         });
     };
@@ -1422,10 +1453,8 @@ void SoundPage::resized()
     headerRow = r.removeFromTop (40);
     {
         auto h = headerRow;
-        playButton.setBounds (h.removeFromLeft (100).reduced (0, 3));
-        h.removeFromLeft (6);
-        stopButton.setBounds (h.removeFromLeft (80).reduced (0, 3));
-        h.removeFromLeft (18);
+        playButton.setVisible (false);   // one transport for the whole studio: the bar at the bottom
+        stopButton.setVisible (false);
         for (auto* b : { &original, &improved, &mastered }) { b->setBounds (h.removeFromLeft (112).reduced (0, 3)); h.removeFromLeft (4); }
         h.removeFromLeft (10);
         importButton.setVisible (songMode);
@@ -1436,6 +1465,7 @@ void SoundPage::resized()
         h.removeFromRight (8);
         levelButton.setVisible (! songMode);
         if (! songMode) { levelButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
+        if (undoLevels.isVisible()) { undoLevels.setBounds (h.removeFromRight (150).reduced (0, 3)); h.removeFromRight (8); }
         listenInfo.setBounds (h);
     }
     status.setBounds (r.removeFromBottom (26).withTrimmedLeft (36));
@@ -1504,4 +1534,5 @@ void SoundPage::resized()
         browserHint.setBounds (p.removeFromTop (34));
         browser.setBounds (p);
     }
+    overlay.setBounds (getLocalBounds());
 }

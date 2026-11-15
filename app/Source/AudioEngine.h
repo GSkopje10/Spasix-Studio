@@ -95,6 +95,10 @@ public:
     juce::String getOutputDeviceName() const;
     juce::String setOutputDevice (const juce::String& name);   // returns an error, empty when ok
     static bool isBluetoothName (const juce::String& name);
+    /** Bluetooth headsets have a phone-call mode ("Hands-Free"): mono, telephone quality, choppy. Never for music. */
+    static bool isHandsFreeName (const juce::String& name);
+    /** Look for devices again right now (headphones switched on, Scarlett plugged in). */
+    void rescanDevicesNow()                   { lastScanMs.clear(); }
     /** A Focusrite / Scarlett (or a USB interface Windows names generically). */
     static bool isFocusriteName (const juce::String& name);
     bool isBluetoothOutput() const { return isBluetoothName (getOutputDeviceName()); }
@@ -231,6 +235,8 @@ public:
     bool startRecording();
     void startPlayback();
     void stop();
+    /** Playback stops where it is; Play carries on from there. */
+    void pause();
     State getState() const              { return state.load(); }
     double getPositionSec() const;
     double getCountInRemainingBeats() const;
@@ -244,12 +250,35 @@ public:
     juce::Array<Take>& getTakes()       { return takes; }
     int  getSelectedTake() const        { return selectedTake; }
     bool selectTake (int index);        // loads it for playback
+    /** Nothing loaded: an empty arrange, ready for a new recording. */
+    void deselectTake();
+    /** The Record tab shows what you recorded in this session; older takes live in the Pool. */
+    bool isSessionTake (int index) const      { return index >= 0 && index < takes.size() && sessionTakes.contains (takes[index].number); }
+    void removeFromSession (int index)        { if (index >= 0 && index < takes.size()) sessionTakes.removeFirstMatchingValue (takes[index].number); if (index == selectedTake) deselectTake(); sendChangeMessage(); }
     const juce::AudioBuffer<float>* getLoadedTrack (int track) const;
     void scanTakesOnDisk();
 
     /** Mixes the take through the track chains (+ bleed cancelling), offline. */
+    /** raw: no effects, no AI balance, no bleed cleaning - the recording as it is (volumes / pan / mute kept).
+        onlyTrack >= 0: just that recorded track (no AI parts, no backing). */
     juce::AudioBuffer<float> renderMix (int takeIndex, std::function<bool (float)> progress = {},
-                                       const std::array<spasix::ChannelSettings, 4>* trackSettings = nullptr);
+                                       const std::array<spasix::ChannelSettings, 4>* trackSettings = nullptr,
+                                       bool raw = false, int onlyTrack = -1);
+
+    /** What to export and as what. */
+    struct ExportOptions
+    {
+        enum class What { Master, Mix, Dry, TracksDry, TracksFx };
+        What what = What::Master;
+        bool wav = true, flac = false, mp3 = true;
+        juce::String name;
+    };
+    struct ExportResult;
+    /** Writes the chosen export into the song's Exports folder. progress returns false to cancel (it may block to pause). */
+    ExportResult exportTake (int takeIndex, const ExportOptions& options, std::function<bool (float, const juce::String&)> progress);
+    /** Same take, same sound, same choice already exported? (the Export button greys out) */
+    bool alreadyExported (int takeIndex, const ExportOptions& options) const;
+    juce::String exportKey (int takeIndex, const ExportOptions& options) const;
 
     // ---- versions: every sound you try on a take is kept (the recording itself never changes)
     struct Version { juce::File file; juce::String name; juce::Time saved; bool favourite = false; bool original = false; };
@@ -262,7 +291,7 @@ public:
     std::array<spasix::ChannelSettings, 4> settingsOfVersion (const Version& v) const;
 
     /** Renders, masters and writes WAV + FLAC files into <song>/Exports. */
-    struct ExportResult { bool ok = false; juce::String message; juce::File wav, flac; spasix::MasterResult master; };
+    struct ExportResult { bool ok = false; juce::String message; juce::File wav, flac; spasix::MasterResult master; juce::Array<juce::File> files; bool mastered = false; };
     ExportResult masterAndExport (int takeIndex, std::function<bool (float)> progress = {}, const juce::String& fileName = {});
     /** Masters any stereo file (e.g. a finished mix from another studio). */
     ExportResult masterExternalFile (const juce::File& file, std::function<bool (float)> progress = {});
@@ -313,6 +342,7 @@ private:
     std::atomic<float> outputGain { 0.5f };   // -6 dB: comfortable on laptop speakers
     InputCheck inputCheck;
     int finishedTakes = 0;
+    juce::Array<int> sessionTakes;
     /** Scanning devices can block for seconds while Windows is busy (Bluetooth headphones sleeping / waking):
         never more than once every few seconds per device type. */
     void scanDevices (juce::AudioIODeviceType* type, double minGapMs = 3000.0);

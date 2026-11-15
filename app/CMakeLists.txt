@@ -44,7 +44,14 @@ target_sources (SpasiXStudio PRIVATE
     Source/PoolPage.cpp
     Source/SystemCapture.cpp)
 
+# the GitHub build number (v0.3.N): the in-app updater compares it with the newest release
+set (SPASIX_BUILD_NUMBER "$ENV{GITHUB_RUN_NUMBER}")
+if (NOT SPASIX_BUILD_NUMBER)
+    set (SPASIX_BUILD_NUMBER 0)
+endif()
+
 target_compile_definitions (SpasiXStudio PRIVATE
+    SPASIX_BUILD_NUMBER=${SPASIX_BUILD_NUMBER}
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:SpasiXStudio,JUCE_PRODUCT_NAME>"

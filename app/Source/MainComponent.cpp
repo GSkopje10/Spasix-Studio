@@ -71,6 +71,7 @@ MainComponent::MainComponent()
     tabs.onChange = [this] (int i) { showPage (i); };
     home.onChoose = [this] (int choice)
     {
+        if (choice == 3) { setMode (Mode::Record); goTo (&pool); return; }
         const bool importMode = choice == 2;
         setMode (importMode ? Mode::Import : Mode::Record);
         if (choice == 1)
@@ -111,15 +112,28 @@ MainComponent::MainComponent()
     saveButton.setTooltip ("Save the song: presets, effects, volumes, mastering (Ctrl+S). SpasiX asks before closing if you didn't.");
     saveButton.onClick = [this] { saveProject(); };
     addAndMakeVisible (saveButton);
+    updateButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
+    updateButton.setTooltip ("A newer SpasiX is out. One click: it downloads, replaces this one and restarts - your songs and settings stay.");
+    updateButton.onClick = [this] { installUpdate(); };
+    addChildComponent (updateButton);
+    addChildComponent (updateOverlay);
+    // look for a newer version a few seconds after start
+    juce::Timer::callAfterDelay (4000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->checkForUpdate (false); });
 
     recButton.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.3f));
     recButton.onClick = [this]
     {
         const auto st = engine.getState();
         if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn) engine.stop();
-        else { if (mode != Mode::Record) setMode (Mode::Record); engine.startRecording(); goTo (&record); }
+        else engine.startRecording();
     };
+    // the ONE transport: every tab plays the same song from the same place
+    playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    playButton.setTooltip ("Play (Space) - from where it stopped. Same everywhere: switch tabs while it plays.");
     playButton.onClick = [this] { engine.startPlayback(); };
+    pauseButton.setTooltip ("Pause (Space) - stays where it is.");
+    pauseButton.onClick = [this] { engine.pause(); };
+    stopButton.setTooltip ("Stop - back to the start.");
     stopButton.onClick = [this] { engine.stop(); };
 
     transportInfo.setFont (Theme::font (14.0f, true));
@@ -127,7 +141,7 @@ MainComponent::MainComponent()
     deviceInfo.setColour (juce::Label::textColourId, Theme::textDim);
     deviceInfo.setJustificationType (juce::Justification::centredRight);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &recButton, &playButton, &stopButton, &transportInfo, &deviceInfo, &meterL, &meterR })
+    for (auto* c : std::initializer_list<juce::Component*> { &recButton, &playButton, &pauseButton, &stopButton, &transportInfo, &deviceInfo, &meterL, &meterR })
         addAndMakeVisible (c);
 
     // always-there A/B: hear the take with or without every effect
@@ -242,6 +256,61 @@ void MainComponent::requestQuit (std::function<void()> quit)
     }), true);
 }
 
+void MainComponent::checkForUpdate (bool userAsked)
+{
+    if (Updater::thisBuild() == 0) return;   // a local build
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::Thread::launch ([safe, userAsked]
+    {
+        const auto r = Updater::latest();
+        juce::MessageManager::callAsync ([safe, r, userAsked]
+        {
+            if (safe == nullptr) return;
+            if (! Updater::isNewer (r))
+            {
+                if (userAsked) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "SpasiX is up to date", "You have the newest version.");
+                return;
+            }
+            safe->updateButton.setButtonText ("Update to " + r.tag);
+            safe->updateButton.setVisible (true);
+            safe->resized();
+        });
+    });
+}
+
+void MainComponent::installUpdate()
+{
+    if (updateOverlay.isActive()) return;
+    if (engine.getState() == AudioEngine::State::Recording || engine.getState() == AudioEngine::State::CountIn)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Update", "Finish recording first.");
+        return;
+    }
+    engine.stop();
+    engine.saveMix();
+    updateOverlay.setBounds (getLocalBounds());
+    updateOverlay.start ("Updating SpasiX", false);
+    updateOverlay.setProgress (0.0f, "Downloading the new version... your songs, presets and settings stay exactly where they are.");
+    juce::Component::SafePointer<MainComponent> safe (this);
+    auto* ov = &updateOverlay;
+    juce::Thread::launch ([safe, ov]
+    {
+        const auto r = Updater::latest();
+        const auto err = Updater::isNewer (r) ? Updater::prepare (r, [ov] (float p) { ov->setProgress (p, "Downloading the new version..."); })
+                                              : juce::String ("You already have the newest version.");
+        juce::MessageManager::callAsync ([safe, err, r]
+        {
+            if (safe == nullptr) return;
+            if (err.isNotEmpty()) { safe->updateOverlay.finish (false, err); return; }
+            safe->updateOverlay.finish (true, "SpasiX " + r.tag + " is ready. SpasiX closes now, updates itself and opens again in a few seconds.");
+            juce::Timer::callAfterDelay (1800, []
+            {
+                if (Updater::launchSwap()) juce::JUCEApplication::getInstance()->quit();
+            });
+        });
+    });
+}
+
 void MainComponent::saveProject()
 {
     engine.saveMix();
@@ -253,6 +322,8 @@ void MainComponent::showPage (int i)
 {
     juce::Component* target = i >= 0 && i < (int) modePages.size() ? modePages[(size_t) i] : nullptr;
     for (auto* p : pages) p->setVisible (p == target);
+    recButton.setVisible (target == &record);   // recording happens in the Record tab only
+    resized();
     updateNextStep();
     repaint();
 }
@@ -272,10 +343,10 @@ void MainComponent::setMode (Mode m)
     if (rec)       { modePages = { &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Setup", "Record", "Sound", "Master & Export", "Pool" }); }
     else if (m == Mode::Import) { modePages = { &sound, &master, &pool }; tabs.setNames ({ "Sound", "Master & Export", "Pool" }); }
     else modePages.clear();
-    for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
+    for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &pauseButton, &stopButton, &fxButton, &overview,
                                                              &transportInfo, &meterL, &meterR, &homeButton, &saveButton, &volume, &volumeLabel })
         c->setVisible (m != Mode::Home);
-    recButton.setVisible (rec);
+    recButton.setVisible (false);
     guideButton.setVisible (rec);
     if (m != Mode::Home) tabs.setCurrent (0);
     if (rec && props().getBoolValue ("showGuide", true) && engine.getTakes().isEmpty())
@@ -310,10 +381,10 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     if (guide != nullptr && guide->isVisible()) return false;
     if (k == juce::KeyPress::spaceKey)
     {
-        engine.getState() == AudioEngine::State::Stopped ? engine.startPlayback() : engine.stop();
+        engine.getState() == AudioEngine::State::Stopped ? engine.startPlayback() : engine.pause();
         return true;
     }
-    if (k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') { recButton.triggerClick(); return true; }
+    if ((k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') && recButton.isVisible()) { recButton.triggerClick(); return true; }
     if (k.getTextCharacter() == 'b' || k.getTextCharacter() == 'B') { fxButton.triggerClick(); return true; }
     if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveProject(); return true; }
     return false;
@@ -537,14 +608,17 @@ void MainComponent::resized()
     homeButton.setBounds (guideButton.getBounds().translated (guideButton.isVisible() ? -162 : 0, 0).withWidth (110).translated (guideButton.isVisible() ? 40 : 40, 0));
     saveButton.setBounds (homeButton.getBounds().translated (-122, 0));
     h.removeFromRight (162 + 122);
+    if (updateButton.isVisible()) { updateButton.setBounds (saveButton.getBounds().translated (-200, 0).withWidth (190)); h.removeFromRight (200); }
+    updateOverlay.setBounds (getLocalBounds());
     deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
 
     auto t2 = transport.reduced (16, 10);
-    recButton.setBounds (t2.removeFromLeft (80));
-    t2.removeFromLeft (8);
-    playButton.setBounds (t2.removeFromLeft (80));
-    t2.removeFromLeft (8);
-    stopButton.setBounds (t2.removeFromLeft (80));
+    if (recButton.isVisible()) { recButton.setBounds (t2.removeFromLeft (90)); t2.removeFromLeft (8); }
+    playButton.setBounds (t2.removeFromLeft (96));
+    t2.removeFromLeft (6);
+    pauseButton.setBounds (t2.removeFromLeft (84));
+    t2.removeFromLeft (6);
+    stopButton.setBounds (t2.removeFromLeft (84));
     t2.removeFromLeft (8);
     fxButton.setBounds (t2.removeFromLeft (190));
     t2.removeFromLeft (16);
@@ -571,6 +645,7 @@ void HomeScreen::resized()
     const float w = juce::jmin (420.0f, (row.getWidth() - 2 * gap) / 3.0f);
     auto all = row.withSizeKeepingCentre (w * 3 + 2 * gap, row.getHeight());
     for (int i = 0; i < 3; ++i) { cards[i] = all.removeFromLeft (w); all.removeFromLeft (gap); }
+    poolButton.setBounds (juce::Rectangle<int> (0, (int) row.getBottom() + 36, 420, 48).withCentre ({ getWidth() / 2, (int) row.getBottom() + 60 }));
 }
 
 void HomeScreen::paint (juce::Graphics& g)

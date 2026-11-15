@@ -4,6 +4,7 @@
 #include "PresetLibrary.h"
 #include "StudioTheme.h"
 #include "Timeline.h"
+#include "BusyOverlay.h"
 
 /** The one place where sound is made: every track (or the imported song) with its effects chain,
     a preset browser to drag from (your sound, SpasiX, your Cubase presets, single effects),
@@ -101,8 +102,11 @@ private:
     juce::TextButton playButton { "Play" }, stopButton { "Stop" }, original { "BEFORE" }, improved { "AFTER" }, mastered { "AFTER + MASTER" };
     juce::Label listenInfo, status, rackTitle, emptyText, summary;
     int summaryTick = 0;
-    bool batchApplying = false;   // the AI applies several presets at once: save one version, not one per track
-    juce::ToggleButton bleedToggle { "Remove the guitar from the vocal mic" };
+    bool batchApplying = false;
+    BusyOverlay overlay;
+    std::vector<std::pair<TrackRef, float>> levelUndo;   // the volumes before "AI: perfect levels"
+    juce::TextButton undoLevels { "Undo AI levels" };   // the AI applies several presets at once: save one version, not one per track
+    juce::ToggleButton bleedToggle { "Experimental: remove guitar from vocal mic" };
     juce::TextButton levelButton { "AI: perfect levels" }, bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
 
     juce::Component trackHolder;

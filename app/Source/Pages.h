@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TrackMixer.h"
+#include "BusyOverlay.h"
 
 #include "AudioEngine.h"
 #include "StudioTheme.h"
@@ -80,11 +81,12 @@ private:
 
     AudioEngine& engine;
     juce::OwnedArray<ModeCard> cards;
-    juce::TextButton autoButton { "Auto Setup" }, advancedButton { "Advanced" }, latencyButton { "Headphone delay test" };
+    juce::TextButton autoButton { "Auto Setup" }, advancedButton { "Advanced" }, latencyButton { "Headphone delay test" },
+                     refreshButton { "Refresh devices" };
     juce::Label inputLabel { {}, "RECORD FROM" }, outputLabel { {}, "LISTEN ON" }, inputInfo, outputInfo, deviceStatus;
     juce::ComboBox inputDevice, outputDevice;
     juce::OwnedArray<Row> rows;
-    juce::ToggleButton bleedToggle { "Remove the guitar from the vocal mic (set the inputs right first - Find my vocal input)" };
+    juce::ToggleButton bleedToggle { "Experimental: remove the guitar from the vocal mic (can make the sound thin or swishy)" };
     juce::TextButton swapButton { "Swap: vocal <-> guitar input" }, detectButton { "Find my vocal input" };
     bool detecting = false;
     void swapInputs();
@@ -160,7 +162,7 @@ private:
     juce::TextButton playButton { "Play" }, stopButton { "Stop" };
     juce::Label timeLabel, stateLabel;
     Timeline timeline { engine };
-    juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Delete take" }, swapTake { "Swap vocal <-> guitar on this take" };
+    juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Remove from this list" }, newRecording { "+ New recording" }, swapTake { "Swap vocal <-> guitar on this take" };
 public:
     void importAudio();
     /** Sing over a song: pick the instrumental (audio or video), hear it with your own voice, record. */
@@ -416,7 +418,13 @@ private:
     juce::ToggleButton preview { "Hear the mastering (switch off = the mix without mastering - compare!)" };
     juce::TextButton exportButton { "2.  Export the final song  (WAV + FLAC)" }, openFolder { "Open export folder" },
                      outsideButton { "Master a finished song or video..." };
-    juce::ToggleButton withVideo { "Also export the video with the new sound" }, mp3 { "Also save an MP3 (320 kbps) for sharing" };
+    juce::ToggleButton withVideo { "Also export the video with the new sound" }, mp3 { "MP3 (320 kbps, for sharing)" },
+                       wavToggle { "WAV (24-bit, studio quality)" }, flacToggle { "FLAC (lossless, smaller)" };
+    juce::Label whatLabel { {}, "WHAT TO EXPORT" }, formatLabel { {}, "FORMATS" };
+    juce::ComboBox exportWhat;
+    AudioEngine::ExportOptions currentOptions() const;
+    void updateExportButton();
+    BusyOverlay overlay;
     juce::TextButton aiButton { "1.  AI master - set it up & listen" };
     juce::Label nameLabel { {}, "NAME OF THE EXPORTED SONG" };
     juce::TextEditor exportName;

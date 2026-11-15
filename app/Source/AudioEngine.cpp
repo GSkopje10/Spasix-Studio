@@ -266,6 +266,12 @@ bool AudioEngine::isBluetoothName (const juce::String& n)
         || l.contains ("hands-free") || l.contains ("buds") || l.contains ("jbl") || l.contains ("bose") || l.contains ("beats");
 }
 
+bool AudioEngine::isHandsFreeName (const juce::String& n)
+{
+    const auto l = n.toLowerCase();
+    return l.contains ("hands-free") || l.contains ("hands free") || l.contains ("handsfree") || (l.startsWith ("headset (") && isBluetoothName (n));
+}
+
 juce::StringArray AudioEngine::getOutputDeviceNames()
 {
     for (auto* type : deviceManager.getAvailableDeviceTypes())
@@ -445,6 +451,7 @@ juce::String AudioEngine::getDeviceSummary() const
         juce::String s = d->getName() + "  |  " + juce::String (d->getCurrentSampleRate() / 1000.0, 1) + " kHz  |  "
                        + juce::String (d->getCurrentBufferSizeSamples()) + " samples  |  ~" + juce::String (latencyMs, 1) + " ms";
         if (bridge.isOpen()) s << "  ->  " << bridge.getDeviceName() << " (" << juce::String (bridge.getDeviceRate() / 1000.0, 1) << " kHz)";
+        if (isHandsFreeName (getOutputDeviceName())) s = "PHONE-CALL MODE (bad sound) - in Setup pick 'Headphones ... Stereo'   |   " + s;
         return s;
     }
     return "No audio device";
@@ -571,6 +578,7 @@ void AudioEngine::setSongName (const juce::String& name)
 {
     const auto legal = juce::File::createLegalFileName (name.trim());
     if (legal == songName && ! takes.isEmpty()) return;
+    sessionTakes.clear();
     if (mixDirty) saveMix();
     songName = legal.isEmpty() ? "My Song" : legal;
     scanTakesOnDisk();
@@ -780,12 +788,19 @@ void AudioEngine::stop()
 
     if (prev == State::Recording || prev == State::CountIn)
         finishRecording();
-    else if (prev == State::Playing)
+    else
     {
         const juce::ScopedLock sl (lock);
-        position = 0;
+        position = 0;   // Stop = back to the start (Pause keeps the place)
     }
     sendChangeMessage();
+}
+
+void AudioEngine::pause()
+{
+    comparePlaying = false;
+    if (state == State::Recording || state == State::CountIn) { stop(); return; }
+    if (state == State::Playing) { state = State::Stopped; sendChangeMessage(); }
 }
 
 void AudioEngine::finishRecording()
@@ -805,6 +820,7 @@ void AudioEngine::finishRecording()
     }
     pendingTake.reports.resize ((size_t) pendingTake.trackFiles.size());
     takes.add (pendingTake);
+    sessionTakes.addIfNotAlreadyThere (pendingTake.number);
     selectTake (takes.size() - 1);
     ++finishedTakes;
     finishComputerCapture (takes.size() - 1);
@@ -1029,6 +1045,20 @@ std::vector<TakeReport> AudioEngine::getSoundCheckResults() const
 }
 
 // ============================================================== takes
+
+void AudioEngine::deselectTake()
+{
+    if (state != State::Stopped) stop();
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& b : loaded) b.setSize (0, 0);
+        loadedStems.clear();
+        selectedTake = -1;
+        position = 0;
+        loadedLength = backing.getNumSamples();
+    }
+    sendChangeMessage();
+}
 
 void AudioEngine::scanTakesOnDisk()
 {
@@ -1287,7 +1317,8 @@ std::array<int, AudioEngine::maxTracks> AudioEngine::rolesFor (const Take& t) co
     return roles;
 }
 
-juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress, const std::array<ChannelSettings, 4>* trackSettings)
+juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress, const std::array<ChannelSettings, 4>* trackSettings,
+                                                bool raw, int onlyTrack)
 {
     juce::AudioBuffer<float> out;
     if (takeIndex < 0 || takeIndex >= takes.size()) return out;
@@ -1336,13 +1367,27 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     {
         const juce::ScopedLock sl (lock);
         s = session;
-        for (int i = 0; i < maxTracks; ++i) { offline[(size_t) i].prepare (fs, block); offline[(size_t) i].setSettings (trackSettings != nullptr ? (*trackSettings)[(size_t) i] : settings[(size_t) i]); }
+        for (int i = 0; i < maxTracks; ++i)
+        {
+            auto cs = trackSettings != nullptr ? (*trackSettings)[(size_t) i] : settings[(size_t) i];
+            if (raw)
+            {
+                // the recording as it is: no effects at all, only its volume, pan and mute
+                ChannelSettings clean;
+                clean.hpfOn = false; clean.compOn = false;
+                clean.faderDb = cs.faderDb; clean.pan = cs.pan; clean.mute = cs.mute;
+                cs = clean;
+            }
+            if (onlyTrack >= 0) cs.mute = (i != onlyTrack);
+            offline[(size_t) i].prepare (fs, block);
+            offline[(size_t) i].setSettings (cs);
+        }
     }
 
     // bleed cleaning follows what each track of THIS take is (not the current setup)
     const auto roles = rolesFor (t);
     int refTrack = -1, micTrack = -1;
-    if (s.bleedCancel)
+    if (s.bleedCancel && ! raw)
         for (int i = 0; i < (int) tracks.size() && i < maxTracks; ++i)
         {
             if (roles[(size_t) i] == Balancer::Guitar && refTrack < 0) refTrack = i;
@@ -1357,7 +1402,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     for (int i = 0; i < maxTracks; ++i) anySolo |= trackSolo[(size_t) i].load();
     for (auto& st : t.stems) anySolo |= st.solo;
 
-    const bool balance = balanceOn.load();
+    const bool balance = balanceOn.load() && ! raw;
     Balancer offlineBalancer;
     offlineBalancer.prepare (fs);
     const int numT = juce::jmin ((int) tracks.size(), (int) maxTracks);
@@ -1386,7 +1431,8 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
         if (balance) offlineBalancer.process (ins.data(), roles.data(), numT, n);
         for (int i = 0; i < numT; ++i)
         {
-            if (anySolo && ! trackSolo[(size_t) i].load()) continue;
+            if (anySolo && ! trackSolo[(size_t) i].load() && onlyTrack < 0) continue;
+            if (onlyTrack >= 0 && i != onlyTrack) continue;
             auto& work = works[(size_t) i];
             offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
         }
@@ -1394,14 +1440,14 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     }
 
     // stems: AI backing vocals through their own chain, instruments / beats straight in
-    for (size_t si = 0; si < t.stems.size(); ++si)
+    for (size_t si = 0; si < t.stems.size() && onlyTrack < 0; ++si)
     {
         const auto& st = t.stems[si];
         if (st.mute || st.group == "band" || (anySolo && ! st.solo)) continue;
         const auto& b = stemAudio[si];
         const int n = juce::jmin (b.getNumSamples(), out.getNumSamples());
         if (n <= 0) continue;
-        if (st.isVocal)
+        if (st.isVocal && ! raw)
         {
             ChannelStrip strip;
             strip.prepare (fs, block);
@@ -1417,7 +1463,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             fx.clear();
             fx.copyFrom (0, 0, b, 0, 0, n);
             fx.copyFrom (1, 0, b, b.getNumChannels() > 1 ? 1 : 0, 0, n);
-            if (! st.rack.empty())
+            if (! st.rack.empty() && ! raw)
             {
                 // the song's effects chain, with room for its reverb tail
                 FxChain chain;
@@ -1431,7 +1477,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     }
 
     // backing track, at the gain used when the take was recorded (or the current one)
-    if (backingAudio.getNumSamples() > 0)
+    if (backingAudio.getNumSamples() > 0 && onlyTrack < 0)
     {
         const auto& b = backingAudio;
         const float g = juce::Decibels::decibelsToGain (t.backing == backingFile ? session.backingGainDb : t.backingGainDb);
@@ -1444,6 +1490,150 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     while (end > len && std::abs (out.getSample (0, end - 1)) < 1.0e-5f && std::abs (out.getSample (1, end - 1)) < 1.0e-5f) --end;
     out.setSize (2, end, true);
     return out;
+}
+
+juce::String AudioEngine::exportKey (int takeIndex, const ExportOptions& o) const
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return {};
+    juce::String k;
+    k << takes[takeIndex].folder.getFileName() << "|" << (int) o.what << "|" << (int) o.wav << (int) o.flac << (int) o.mp3 << "|" << o.name.trim() << "|";
+    // the sound: every track's chain and level, the AI parts, the master
+    if (o.what != ExportOptions::What::Dry && o.what != ExportOptions::What::TracksDry)
+    {
+        for (auto& st : settings) k << juce::JSON::toString (SettingsIO::toVar (st), true);
+        k << juce::JSON::toString (SettingsIO::toVar (masterSettings), true) << (int) balanceOn.load() << (int) session.bleedCancel;
+    }
+    else for (auto& st : settings) k << st.faderDb << st.pan << (int) st.mute;
+    for (auto& st : takes[takeIndex].stems) k << st.file.getFileName() << st.gainDb << st.pan << (int) st.mute << st.rack.size();
+    return juce::String::toHexString (k.hashCode64());
+}
+
+bool AudioEngine::alreadyExported (int takeIndex, const ExportOptions& o) const
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return false;
+    const auto f = takes[takeIndex].folder.getChildFile ("exports.json");
+    if (! f.existsAsFile()) return false;
+    const auto key = exportKey (takeIndex, o);
+    const auto parsed = juce::JSON::parse (f);   // keep the parsed list alive while reading it
+    if (auto* arr = parsed.getArray())
+        for (auto& v : *arr) if (v.toString() == key) return true;
+    return false;
+}
+
+AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOptions& o, std::function<bool (float, const juce::String&)> progress)
+{
+    ExportResult res;
+    if (takeIndex < 0 || takeIndex >= takes.size()) { res.message = "Pick a take first (Pool or Record tab)."; return res; }
+    if (! o.wav && ! o.flac && ! o.mp3) { res.message = "Tick at least one format: WAV, FLAC or MP3."; return res; }
+    const auto t = takes[takeIndex];
+    using W = ExportOptions::What;
+    auto step = [&] (float p, const juce::String& what) { return ! progress || progress (p, what); };
+
+    double fs = sampleRate;
+    if (! t.trackFiles.isEmpty())
+        if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (t.trackFiles[0]) }) fs = r->sampleRate;
+
+    juce::String base = juce::File::createLegalFileName (o.name.trim());
+    if (base.isEmpty())
+    {
+        base = songName + " - Take " + juce::String (t.number);
+        for (auto& st : t.stems) if (t.trackFiles.isEmpty() && (st.group == "song" || st.group == "import")) { base = st.name; break; }
+    }
+    auto exports = getSongFolder().getChildFile ("Exports");
+    exports.createDirectory();
+
+    // writes one stereo buffer in every chosen format; false = couldn't
+    auto writeAll = [&] (const juce::AudioBuffer<float>& buf, const juce::String& fileBase, float p0, float p1) -> bool
+    {
+        const float* chans[2] = { buf.getReadPointer (0), buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0) };
+        const auto legal = juce::File::createLegalFileName (fileBase);
+        const auto wavFile = exports.getChildFile (legal + ".wav");
+        const auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-export-" + juce::String (juce::Random::getSystemRandom().nextInt()) + ".wav");
+        const auto wavTarget = o.wav ? wavFile : tmpWav;
+        if (o.wav || o.mp3)
+        {
+            juce::WavAudioFormat wav;
+            auto w = makeWriter (wav, wavTarget, fs, 2, 24);
+            if (w == nullptr || ! w->writeFromFloatArrays (chans, 2, buf.getNumSamples())) { res.message = "Could not write " + wavTarget.getFullPathName(); return false; }
+            if (o.wav) { res.files.add (wavFile); res.wav = wavFile; }
+        }
+        if (! step (p0 + (p1 - p0) * 0.4f, "Writing " + legal + "...")) return false;
+        if (o.flac)
+        {
+            juce::FlacAudioFormat flac;
+            const auto f = exports.getChildFile (legal + ".flac");
+            auto w = makeWriter (flac, f, fs, 2, 24);
+            if (w != nullptr && w->writeFromFloatArrays (chans, 2, buf.getNumSamples())) { res.files.add (f); res.flac = f; }
+        }
+        if (! step (p0 + (p1 - p0) * 0.7f, "Writing " + legal + "...")) return false;
+        if (o.mp3)
+        {
+            const auto mp3 = exports.getChildFile (legal + ".mp3");
+            const auto err = VideoTools::encodeMp3 (wavTarget, mp3);
+            if (err.isEmpty()) res.files.add (mp3);
+            else res.message << "MP3 not written: " << err << "\n";
+        }
+        tmpWav.deleteFile();
+        return true;
+    };
+    // a mix that would clip is brought down to -1 dBFS (only the mastered export is pushed loud)
+    auto safePeak = [] (juce::AudioBuffer<float>& b)
+    {
+        const float pk = b.getMagnitude (0, b.getNumSamples());
+        if (pk > 0.891f) b.applyGain (0.891f / pk);
+    };
+    auto renderStep = [&] (float p0, float p1, const juce::String& what) { return [&, p0, p1, what] (float p) { return step (p0 + (p1 - p0) * p, what); }; };
+
+    if (o.what == W::TracksDry || o.what == W::TracksFx)
+    {
+        const bool dry = o.what == W::TracksDry;
+        const int n = juce::jmin ((int) maxTracks, t.trackFiles.size());
+        if (n == 0) { res.message = "This take has no recorded tracks."; return res; }
+        for (int i = 0; i < n; ++i)
+        {
+            const float p0 = (float) i / (float) n, p1 = (float) (i + 1) / (float) n;
+            const auto name = i < t.trackNames.size() ? t.trackNames[i] : "Track " + juce::String (i + 1);
+            auto mix = renderMix (takeIndex, renderStep (p0, p0 + (p1 - p0) * 0.6f, (dry ? "Dry " : "Effects on ") + name + "..."), nullptr, dry, i);
+            if (mix.getNumSamples() == 0) { res.message = "Stopped."; return res; }
+            safePeak (mix);
+            if (! writeAll (mix, base + " - " + name + (dry ? " (dry)" : " (with effects)"), p0 + (p1 - p0) * 0.6f, p1)) { if (res.message.isEmpty()) res.message = "Stopped."; return res; }
+        }
+    }
+    else
+    {
+        const bool raw = o.what == W::Dry;
+        auto mix = renderMix (takeIndex, renderStep (0.0f, 0.5f, raw ? "Mixing the dry original..." : "Mixing your tracks with their presets..."), nullptr, raw);
+        if (mix.getNumSamples() == 0) { res.message = "Stopped."; return res; }
+        juce::String suffix = raw ? " (dry original)" : " (mix, no mastering)";
+        if (o.what == W::Master)
+        {
+            if (! step (0.55f, "Mastering: tone, glue, width, loudness for " + juce::String (toString (masterSettings.target)) + "...")) { res.message = "Stopped."; return res; }
+            std::vector<float> l (mix.getReadPointer (0), mix.getReadPointer (0) + mix.getNumSamples());
+            std::vector<float> r (mix.getReadPointer (1), mix.getReadPointer (1) + mix.getNumSamples());
+            res.master = masterOffline (l, r, fs, getMasterSettings());
+            res.mastered = true;
+            mix.setSize (2, (int) l.size(), false, false, true);
+            mix.copyFrom (0, 0, l.data(), (int) l.size());
+            mix.copyFrom (1, 0, r.data(), (int) r.size());
+            suffix = " (master)";
+        }
+        else safePeak (mix);
+        if (! writeAll (mix, base + suffix, 0.8f, 1.0f)) { if (res.message.isEmpty()) res.message = "Stopped."; return res; }
+    }
+
+    // remember it, so the same export isn't made twice
+    {
+        const auto f = t.folder.getChildFile ("exports.json");
+        juce::Array<juce::var> keys;
+        const auto parsed = juce::JSON::parse (f);
+        if (auto* arr = parsed.getArray()) keys = *arr;
+        keys.addIfNotAlreadyThere (exportKey (takeIndex, o));
+        f.replaceWithText (juce::JSON::toString (juce::var (keys)));
+    }
+    if (o.what == W::Master) markTake (takeIndex, takes[takeIndex].chainApplied, takes[takeIndex].bandDone, true);
+    res.ok = true;
+    res.message << "Saved in " << exports.getFullPathName();
+    return res;
 }
 
 AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::function<bool (float)> progress, const juce::String& fileName)
@@ -1808,6 +1998,7 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
     t.mode = juce::String (toString (s.mode));
     writeTakeMeta (t);
     setSession (s);
+    sessionTakes.addIfNotAlreadyThere (number);
     scanTakesOnDisk();
     for (int i = 0; i < takes.size(); ++i)
         if (takes[i].number == number) { selectTake (i); break; }
@@ -1826,7 +2017,7 @@ void AudioEngine::writeMix (const juce::File& file)
     SettingsIO::set (o, "tracks", tracks);
     SettingsIO::set (o, "master", SettingsIO::toVar (masterSettings));
     SettingsIO::set (o, "cleanDefaults", true);
-    SettingsIO::set (o, "bleedOptIn", true);
+    SettingsIO::set (o, "bleedOptIn2", true);
     SettingsIO::set (o, "balance", balanceOn.load());
     file.getParentDirectory().createDirectory();
     file.replaceWithText (juce::JSON::toString (o));
@@ -1870,7 +2061,8 @@ void AudioEngine::loadMix()
         const juce::ScopedLock sl (lock);
         session = s;
         // the bleed cleaner used to be on by default and can make a voice thin; it's opt-in now
-        if (! o.hasProperty ("bleedOptIn")) session.bleedCancel = false;
+        // the bleed cleaner adapts all the time and could make songs swing between warm and thin: off once more for every song
+        if (! o.hasProperty ("bleedOptIn2")) session.bleedCancel = false;
         balanceOn = o.hasProperty ("balance") ? (bool) o["balance"] : true;
         if (auto* arr = o["tracks"].getArray())
             for (int i = 0; i < juce::jmin (maxTracks, arr->size()); ++i)

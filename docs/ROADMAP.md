@@ -23,6 +23,21 @@ Verdict: liked it, keep it as is for now. Revisit after recording with a better 
 - [x] Confirmation boxes; Scarlett setup panel; Scarlett + Bluetooth headphones together
 - [x] Import a video, edit its sound, export the video with the new sound
 
+## Feedback round, 14-15 Nov 2026 (v0.3.24)
+Done: natural presets (no echo / chorus / doubler / exciter / tape grit on acoustic guitar; personal vocals echo-free),
+bleed cleaner off + "experimental", gentle AI balance, Hands-Free headset warning + Refresh devices, one transport
+(Play / Pause / Stop), REC only on the Record tab, export choices (master / mix / dry / separate tracks, WAV / FLAC / MP3),
+progress screen with Pause / Cancel / Done, export greys out once done, Undo AI levels, Record tab = this session +
+New recording, Pool on Home, Load & play versions, colours per instrument, sound-check advice, in-app updater.
+
+Still to build (in this order):
+- [ ] Editing on the timeline: select a region, cut / delete / split / join / fade, zoom and scroll (Cubase-style)
+- [ ] One-mic placement coach: live meter of voice vs guitar in one mic, "move the mic up / closer"
+- [ ] Two separate mics without bleed: placement guide + a safer bleed reducer, tested on real separate tracks
+- [ ] Presets tuned on the dry Lead Vocal.wav + Guitar.wav (waiting for the files) - pickup, studio mic, vocal
+- [ ] Per-song sound profiles ("effect studios") and live AI suggestions while playing
+- [ ] Bigger effect editor windows, preview a preset on hover
+
 ## Next steps
 1. **Test v0.3 on the laptop**: Scarlett + Sony headphones, delay set once, record a vocal + guitar take, run AI Producer,
    try Signature Soul Vocal, master, and try one video.

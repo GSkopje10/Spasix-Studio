@@ -20,6 +20,7 @@ public:
     void setSongsOnly (bool s) { songsOnly = s; repaint(); }
     /** Record tab: never show an imported song there. */
     void setRecordingsOnly (bool r) { recordingsOnly = r; repaint(); }
+    void setSessionOnly (bool s)    { sessionOnly = s; repaint(); }
 
 private:
     struct Row
@@ -39,7 +40,7 @@ private:
     void drawPeaks (juce::Graphics&, juce::Rectangle<float> r, const juce::AudioBuffer<float>& b, juce::Colour c, int cacheKey);
 
     AudioEngine& engine;
-    bool compact = false, songsOnly = false, recordingsOnly = false;
+    bool compact = false, songsOnly = false, recordingsOnly = false, sessionOnly = false;
     std::vector<Row> rows;
     juce::Rectangle<float> laneArea;
     std::map<int, std::pair<const void*, std::vector<float>>> peakCache;

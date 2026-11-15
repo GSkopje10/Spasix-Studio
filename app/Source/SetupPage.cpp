@@ -247,10 +247,23 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         refreshDevices();
         rebuildRows();
     };
+    refreshButton.setTooltip ("Headphones switched on after SpasiX started, or the Scarlett plugged back in? Look for them again.");
+    refreshButton.onClick = [this]
+    {
+        engine.rescanDevicesNow();
+        refreshDevices();
+        updateScarlett (true);
+        deviceStatus.setText ("Devices refreshed - pick your headphones in 'Listen on'.", juce::dontSendNotification);
+    };
     outputDevice.onChange = [this]
     {
         const auto name = outputDevice.getText();
         if (name.isEmpty() || name == engine.getOutputDeviceName()) return;
+        if (AudioEngine::isHandsFreeName (name))
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "That's the headset's phone-call mode",
+                "'" + name + "' is your headphones' phone-call mode: mono, telephone quality and choppy - music sounds bad and different from your exports.\n\n"
+                "Pick the same headphones with 'Stereo' in the name instead (e.g. 'Headphones (WH-CH700N Stereo)').\n"
+                "Not in the list? Close any app using the headphones' microphone (Zoom, Discord, WhatsApp call), then press 'Refresh devices'.");
         const auto err = engine.setOutputDevice (name);
         if (err.isNotEmpty()) deviceStatus.setText (err, juce::dontSendNotification);
         refreshDevices();
@@ -300,7 +313,7 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         ed->setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     }
 
-    for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &inputLabel, &outputLabel, &inputInfo,
+    for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &refreshButton, &inputLabel, &outputLabel, &inputInfo,
                                                              &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton, &swapButton, &detectButton,
                                                              &soundCheckButton, &checkResults, &tips, &useScarlett, &searchAgain, &getDriver })
         addAndMakeVisible (c);
@@ -371,6 +384,12 @@ void SetupPage::timerCallback()
 {
     // the delay result arrives asynchronously; keep the read-out fresh
     const float ms = engine.getMeasuredLatencyMs();
+    if (AudioEngine::isHandsFreeName (engine.getOutputDeviceName()))
+    {
+        outputInfo.setText ("PHONE-CALL MODE - bad, choppy sound. Pick 'Headphones (... Stereo)' above, or press Refresh devices.", juce::dontSendNotification);
+        outputInfo.setColour (juce::Label::textColourId, Theme::red);
+        return;
+    }
     juce::String out = engine.isBluetoothOutput() ? "Bluetooth headphones." : "Wired - no delay.";
     if (ms > 0) out << "  Delay " << juce::roundToInt (ms) << " ms - SpasiX lines your recordings up automatically.";
     else if (engine.isBluetoothOutput()) out << "  Press 'Headphone delay test' once so your takes line up.";
@@ -623,11 +642,7 @@ void SetupPage::showSoundCheckResults()
         }
         else if (pv > pg + 6.0f)
             text = "All good: your voice is on input " + juce::String (s.tracks[(size_t) v].inputChannel + 1) + " - the tracks are the right way round.";
-        if (pv > pg + 6.0f || pg > pv + 6.0f)
-        {
-            engine.setBleedCancel (true);   // inputs confirmed: the guitar line can now clean the vocal mic
-            text << "\nGuitar bleed cleaning is ON: the guitar is taken back out of the vocal mic when you play back and export.";
-        }
+
         else
             text = "Both inputs were about as loud, so I couldn't tell. Sing again without playing the guitar - or press SWAP yourself.";
         checkResults.setText ("FIND MY VOCAL INPUT\n" + text, false);
@@ -651,11 +666,24 @@ void SetupPage::showSoundCheckResults()
                 any = true;
             }
         }
-        if (! any)
+        // what to turn, in plain words
+        const auto src = t < s.tracks.size() ? s.tracks[t].source : SourceType::Generic;
+        const juce::String in = "input " + juce::String ((t < s.tracks.size() ? s.tracks[t].inputChannel : (int) t) + 1);
+        const bool pickup = src == SourceType::AcousticGuitarDI || src == SourceType::ElectricGuitarDI;
+        if (r.peakDb < -60.0f)
+            text << "   - No signal. Check the cable, that it's in " << in << ", and turn that GAIN knob up.\n";
+        else if (r.peakDb > -1.0f)
+            text << "   - TOO LOUD (it distorts): turn the Scarlett GAIN for " << in << " down a little"
+                 << (pickup ? " - or the guitar's own volume knob." : " - or sing a bit further from the mic.") << "\n";
+        else if (r.peakDb < -20.0f)
         {
-            if (r.peakDb < -60.0f) text << "   - No signal. Check the cable, the input number above, and the gain knob.\n";
-            else                   text << "   - Levels look great. You're ready to record.\n";
+            if (pickup) text << "   - Too quiet: first turn the GUITAR's own volume knob all the way up, then turn the Scarlett GAIN for " << in << " up until the ring is green when you strum hard.\n";
+            else        text << "   - Too quiet: turn the Scarlett GAIN for " << in << " up, and sing 5-15 cm from the mic. The ring should be green on your loudest notes.\n";
         }
+        else if (r.peakDb < -12.0f)
+            text << "   - A little quiet: turn the Scarlett GAIN for " << in << " up a quarter turn" << (pickup ? " (guitar volume knob fully up first)" : "") << ".\n";
+        else if (! any)
+            text << "   - Perfect level. You're ready to record.\n";
         text << "\n";
     }
     checkResults.setText (text, false);
@@ -752,6 +780,8 @@ void SetupPage::resized()
         outputDevice.setBounds (line.removeFromLeft (360).reduced (0, 2));
         line.removeFromLeft (10);
         latencyButton.setBounds (line.removeFromLeft (200));
+        line.removeFromLeft (8);
+        refreshButton.setBounds (line.removeFromLeft (150));
         d.removeFromTop (2);
         outputInfo.setBounds (d.removeFromTop (22).withTrimmedLeft (100));
         d.removeFromTop (6);

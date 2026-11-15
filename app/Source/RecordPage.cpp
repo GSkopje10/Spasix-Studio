@@ -135,6 +135,7 @@ void TrackLane::paint (juce::Graphics& g)
 RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
 {
     timeline.setRecordingsOnly (true);
+    timeline.setSessionOnly (true);
     songLabel.setFont (Theme::font (12.0f, true));
     songLabel.setColour (juce::Label::textColourId, Theme::textDim);
     songName.setText (engine.getSongName(), false);
@@ -225,6 +226,11 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     importButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     importButton.onClick = [this] { importAudio(); };
     deleteButton.onClick = [this] { deleteTake(); };
+    deleteButton.setTooltip ("Takes it off this list and clears the arrange. It stays in the Pool - delete it for good there.");
+    newRecording.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.45f));
+    newRecording.setTooltip ("A fresh, empty arrange, ready to record. Your earlier takes stay in the Pool.");
+    newRecording.onClick = [this] { engine.deselectTake(); rebuildLanes(); takeList.updateContent(); };
+    addAndMakeVisible (newRecording);
     swapTake.setTooltip ("Your voice ended up on the Guitar track (and the guitar on Lead Vocal)? One click puts the names, kinds and presets right - and records the right way from now on.");
     swapTake.onClick = [this]
     {
@@ -328,18 +334,12 @@ void RecordPage::importAudio()
 
 void RecordPage::deleteTake()
 {
+    // the Record tab is for what you're recording now: removing a take here keeps it safe in the Pool
     const int sel = engine.getSelectedTake();
-    if (sel < 0) return;
-    const auto t = engine.getTakes()[sel];
-    Theme::confirm ("Delete Take " + juce::String (t.number) + "?",
-                    "The recording, its AI stems and analysis will be removed from your computer. This can't be undone.",
-                    "Delete", [this, folder = t.folder]
-    {
-        engine.stop();
-        folder.deleteRecursively();
-        engine.scanTakesOnDisk();
-        if (engine.getTakes().size() > 0) engine.selectTake (engine.getTakes().size() - 1);
-    });
+    if (sel < 0 || ! engine.isSessionTake (sel)) return;
+    engine.removeFromSession (sel);
+    rebuildLanes();
+    takeList.updateContent();
 }
 
 void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -511,7 +511,7 @@ void RecordPage::timerCallback()
 std::vector<int> RecordPage::recordedTakes() const
 {
     std::vector<int> out;
-    for (int i = 0; i < engine.getTakes().size(); ++i) if (! engine.getTakes()[i].trackFiles.isEmpty()) out.push_back (i);
+    for (int i = 0; i < engine.getTakes().size(); ++i) if (! engine.getTakes()[i].trackFiles.isEmpty() && engine.isSessionTake (i)) out.push_back (i);
     return out;
 }
 
@@ -551,9 +551,7 @@ void RecordPage::visibilityChanged()
 {
     // imported songs live on the Song tab: coming back here shows your latest recording
     if (! isVisible() || engine.getState() != AudioEngine::State::Stopped) return;
-    const auto rows = recordedTakes();
-    const int sel = engine.getSelectedTake();
-    if (sel >= 0 && std::find (rows.begin(), rows.end(), sel) == rows.end() && ! rows.empty()) engine.selectTake (rows.back());
+    juce::ignoreUnused (this);   // the Record tab only shows this session's recordings (the timeline hides anything else)
 }
 
 void RecordPage::listBoxItemClicked (int row, const juce::MouseEvent&)
@@ -625,10 +623,8 @@ void RecordPage::resized()
         timeLabel.setBounds (right.removeFromTop (60));
         stateLabel.setBounds (right.removeFromTop (24));
         right.removeFromTop (10);
-        auto btns = right.removeFromTop (40).withSizeKeepingCentre (240, 40);
-        playButton.setBounds (btns.removeFromLeft (115));
-        btns.removeFromLeft (10);
-        stopButton.setBounds (btns);
+        playButton.setVisible (false);   // Play / Pause / Stop live in the bar at the bottom, the same on every tab
+        stopButton.setVisible (false);
     }
     {
         auto l = lanePanel.reduced (20, 14);
@@ -637,6 +633,8 @@ void RecordPage::resized()
     }
     auto tp = takePanel.reduced (12, 14).withTrimmedTop (34);
     deleteButton.setBounds (tp.removeFromBottom (34));
+    tp.removeFromBottom (8);
+    newRecording.setBounds (tp.removeFromBottom (40));
     tp.removeFromBottom (8);
     {
         bool both = false;

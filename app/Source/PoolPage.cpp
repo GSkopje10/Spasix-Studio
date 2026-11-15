@@ -75,8 +75,10 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         if (r < 0 || r >= (int) versions.size()) return;
         const auto& v = versions[(size_t) r];
         rowBackground (g, w, h, sel, false);
-        g.setColour (v.original ? Theme::cyan : v.favourite ? Theme::gold : Theme::violet);
-        g.fillRoundedRectangle (juce::Rectangle<float> (2, 2, 3, (float) h - 4), 1.5f);
+        // a colour per kind: the dry original, AI picks, favourites, your own
+        const auto col = v.original ? Theme::cyan : v.favourite ? Theme::gold : v.name.startsWith ("AI pick") ? Theme::magenta : Theme::violet;
+        g.setColour (col);
+        g.fillRoundedRectangle (juce::Rectangle<float> (2, 2, 5, (float) h - 4), 2.0f);
         g.setColour (Theme::text);
         g.setFont (Theme::font (13.5f, true));
         g.drawText ((v.favourite ? juce::String (juce::CharPointer_UTF8 ("\xe2\x98\x85 ")) : juce::String()) + v.name, 14, 4, w - 20, 20, juce::Justification::centredLeft, true);
@@ -334,8 +336,11 @@ void PoolPage::loadSelectedVersion()
     const int r = versionList.getSelectedRow();
     const int sel = engine.getSelectedTake();
     if (r < 0 || r >= (int) versions.size() || sel < 0) return;
+    engine.stop();
     engine.loadVersion (sel, versions[(size_t) r]);
-    compareInfo.setText ("Loaded '" + versions[(size_t) r].name + "' - press Play (or open it in Sound to change it).", juce::dontSendNotification);
+    engine.setFxBypass (false);
+    engine.startPlayback();
+    compareInfo.setText ("Playing '" + versions[(size_t) r].name + "' - open it in Sound to change it.", juce::dontSendNotification);
 }
 
 void PoolPage::renameSelectedVersion()

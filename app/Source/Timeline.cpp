@@ -3,15 +3,26 @@
 
 namespace
 {
-    juce::Colour trackColour (int t)
+    /** One colour per kind of instrument, everywhere: vocal purple, guitar gold, electric amber, other green. */
+    juce::Colour roleColour (spasix::SourceType s)
     {
-        const juce::Colour c[] = { Theme::violet, Theme::gold, Theme::cyan, Theme::green };
-        return c[t % 4];
+        using S = spasix::SourceType;
+        switch (s)
+        {
+            case S::Vocal:              return Theme::violet;
+            case S::AcousticGuitarDI:
+            case S::AcousticGuitarMic:  return Theme::gold;
+            case S::ElectricGuitarDI:   return Theme::amber;
+            case S::OneMicCombined:     return Theme::cyan;
+            case S::PhoneOrLaptopMic:   return Theme::textDim;
+            default:                    return Theme::green;
+        }
     }
 
     juce::Colour stemColour (const Stem& s)
     {
         if (s.isVocal) return Theme::magenta;
+        if (s.group == "karaoke") return Theme::cyan;
         if (s.name.containsIgnoreCase ("drum")) return Theme::red;
         if (s.name.containsIgnoreCase ("bass")) return Theme::green;
         if (s.name.containsIgnoreCase ("keys")) return Theme::cyan;
@@ -46,6 +57,7 @@ std::vector<Timeline::Row> Timeline::buildRows() const
     int sel = engine.getSelectedTake();
     const bool songTake = sel >= 0 && sel < engine.getTakes().size() && engine.getTakes()[sel].trackFiles.isEmpty();
     if (recordingsOnly && songTake) sel = -1;
+    if (sessionOnly && ! engine.isSessionTake (sel)) sel = -1;   // the Record tab: this session's recordings only
     const bool showTake = sel >= 0 && sel < engine.getTakes().size() && engine.getState() != AudioEngine::State::Recording
                           && engine.getState() != AudioEngine::State::CountIn;
     const int numTracks = showTake ? engine.getTakes()[sel].trackFiles.size() : (int) s.tracks.size();
@@ -73,13 +85,18 @@ std::vector<Timeline::Row> Timeline::buildRows() const
             r.fx = on ? 1 : 0;
             r.sub = on ? (ts.chainName.empty() ? juce::String ("effects on") : juce::String (ts.chainName)) : juce::String ("dry - no effects");
         }
-        r.colour = trackColour (t);
+        {
+            const int sel = engine.getSelectedTake();
+            const auto src = showTake && sel >= 0 && t < engine.getTakes()[sel].sources.size() ? (spasix::SourceType) engine.getTakes()[sel].sources[t]
+                           : t < (int) s.tracks.size() ? s.tracks[(size_t) t].source : spasix::SourceType::Generic;
+            r.colour = roleColour (src);
+        }
         r.track = t;
         r.mute = engine.getTrackSettings (t).mute;
         r.solo = engine.getTrackSolo (t);
         out.push_back (r);
     }
-    const auto stems = (recordingsOnly && songTake) ? std::vector<Stem> {} : engine.getStems();
+    const auto stems = (recordingsOnly && songTake) || (sessionOnly && sel < 0) ? std::vector<Stem> {} : engine.getStems();
     for (int i = 0; i < (int) stems.size(); ++i)
     {
         Row r;

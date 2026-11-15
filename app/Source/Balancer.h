@@ -7,8 +7,8 @@
 #include <vector>
 
 /** Keeps vocal and guitar in balance through the whole song, the way an engineer rides the faders:
-    - vocal rider: quiet words come up, shouted ones go down (at most +-4 dB, slow and smooth),
-    - guitar dips about 3 dB while you sing and comes back between the lines.
+    - vocal rider: quiet words come up, shouted ones go down (at most +-2.5 dB, slow and smooth),
+    - guitar dips 1.5 dB while you sing and comes back between the lines.
     Works on the dry inputs, before the track chains, so reverb tails and compressors stay natural. */
 class Balancer
 {
@@ -49,10 +49,11 @@ public:
             avgDb += (1.0f - std::exp (-blockSec / 4.0f)) * (envDb - avgDb);   // the song's typical vocal level
         }
 
-        const float riderTarget = singing ? juce::jlimit (-4.0f, 4.0f, 0.6f * (avgDb - envDb)) : riderDb;
-        riderDb += (1.0f - std::exp (-blockSec / 0.25f)) * (riderTarget - riderDb);
-        const float duckTarget = singing ? -3.0f : 0.0f;
-        duckDb += (1.0f - std::exp (-blockSec / (duckTarget < duckDb ? 0.15f : 0.5f))) * (duckTarget - duckDb);
+        // gentle and slow, like a careful engineer - never audible as "pumping"
+        const float riderTarget = singing ? juce::jlimit (-2.5f, 2.5f, 0.4f * (avgDb - envDb)) : riderDb;
+        riderDb += (1.0f - std::exp (-blockSec / 0.6f)) * (riderTarget - riderDb);
+        const float duckTarget = singing ? -1.5f : 0.0f;
+        duckDb += (1.0f - std::exp (-blockSec / (duckTarget < duckDb ? 0.4f : 0.9f))) * (duckTarget - duckDb);
 
         const float gv = juce::Decibels::decibelsToGain (riderDb), gg = juce::Decibels::decibelsToGain (duckDb);
         for (int t = 0; t < numTracks && t < maxTracks; ++t)

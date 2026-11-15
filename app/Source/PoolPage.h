@@ -68,7 +68,7 @@ private:
     std::vector<AudioEngine::Version> versions;
     ListModel songModel, takeModel, versionModel, fileModel;
     juce::ListBox songList, takeList, versionList, fileList;
-    juce::TextButton loadVersionButton { "Load" }, compareVersion { "+ Compare" }, renameVersionButton { "Rename" }, starVersion { "Favourite" }, saveVersionButton { "Save current" };
+    juce::TextButton loadVersionButton { "Load & play" }, compareVersion { "+ Compare" }, renameVersionButton { "Rename" }, starVersion { "Favourite" }, saveVersionButton { "Save current" };
     juce::TextButton newSongButton { "+ New song" }, openSong { "Open" }, renameSongButton { "Rename" }, deleteSongButton { "Delete" };
     juce::TextButton playTake { "Play" }, openTake { "Open in Sound" }, deleteTakeButton { "Delete take" }, takeFolder { "Show in folder" };
     juce::TextButton playFileButton { "Play" }, showFile { "Show in folder" };
