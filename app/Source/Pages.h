@@ -2,6 +2,7 @@
 
 #include "TrackMixer.h"
 #include "BusyOverlay.h"
+#include "PlacementCoach.h"
 
 #include "AudioEngine.h"
 #include "StudioTheme.h"
@@ -88,6 +89,7 @@ private:
     juce::OwnedArray<Row> rows;
     juce::ToggleButton bleedToggle { "Experimental: remove the guitar from the vocal mic (can make the sound thin or swishy)" };
     juce::TextButton swapButton { "Swap: vocal <-> guitar input" }, detectButton { "Find my vocal input" };
+    PlacementCoach coach { engine };
     bool detecting = false;
     void swapInputs();
     juce::TextButton addButton { "+ Add instrument line" }, soundCheckButton { "Sound Check (6 s)" };

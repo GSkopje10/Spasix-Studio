@@ -222,6 +222,9 @@ public:
     /** What happened with the computer's sound on the last take (shown once), empty if nothing to say. */
     juce::String takeCaptureNote()            { auto n = captureNote; captureNote.clear(); return n; }
 
+    /** The last n samples a track's input heard (for the live placement coach). Any thread, approximate. */
+    void copyRecentInput (int track, std::vector<float>& out, int n) const;
+
     // ---- listen to any file inside SpasiX (Pool: recordings, exports) - play / pause / seek
     juce::String previewFile (const juce::File& f);           // blocking load (call from a background thread)
     void playPreview (bool on);
@@ -474,6 +477,10 @@ private:
     std::atomic<int> compareActive { 0 };
     std::atomic<long long> comparePos { 0 };
     std::atomic<bool> comparePlaying { false }, compareLevelMatch { true };
+
+    static constexpr int ringTracks = 2;
+    std::array<std::vector<float>, ringTracks> liveRing;
+    std::atomic<int> ringPos { 0 };
 
     juce::AudioBuffer<float> previewBuf;
     juce::String previewName;

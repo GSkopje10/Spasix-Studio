@@ -9,7 +9,17 @@ public:
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override          { return false; }
 
-    void initialise (const juce::String&) override      { window = std::make_unique<MainWindow> (getApplicationName()); }
+    void initialise (const juce::String&) override
+    {
+        // the colour theme must be set before any component is built
+        juce::PropertiesFile::Options opts;
+        opts.applicationName = "SpasiX Studio";
+        opts.filenameSuffix = ".settings";
+        opts.folderName = "SpasiX Studio";
+        opts.osxLibrarySubFolder = "Application Support";
+        { juce::PropertiesFile p (opts); Theme::applyTheme (p.getIntValue ("theme", 0)); }
+        window = std::make_unique<MainWindow> (getApplicationName());
+    }
     void shutdown() override                            { window = nullptr; }
     void systemRequestedQuit() override
     {
@@ -22,7 +32,7 @@ public:
     {
     public:
         explicit MainWindow (const juce::String& name)
-            : DocumentWindow (name, juce::Colour (0xff07060b), DocumentWindow::allButtons)
+            : DocumentWindow (name, Theme::bg0, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new MainComponent(), true);

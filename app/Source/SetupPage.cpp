@@ -313,6 +313,7 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         ed->setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     }
 
+    addChildComponent (coach);
     for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &refreshButton, &inputLabel, &outputLabel, &inputInfo,
                                                              &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton, &swapButton, &detectButton,
                                                              &soundCheckButton, &checkResults, &tips, &useScarlett, &searchAgain, &getDriver })
@@ -822,6 +823,10 @@ void SetupPage::resized()
         for (auto* btn : { &useScarlett, &searchAgain, &getDriver })
             if (btn->isVisible()) { btn->setBounds (b.removeFromLeft (btn == &getDriver ? 230 : 170).reduced (0, 2)); b.removeFromLeft (8); }
         t.removeFromBottom (8);
+        // the live coach under the hook-up tips (whenever an input is open)
+        const bool showCoach = engine.getDeviceManager().getCurrentAudioDevice() != nullptr && ! engine.getSession().tracks.empty();
+        coach.setVisible (showCoach);
+        if (showCoach) { coach.setBounds (t.removeFromBottom (juce::jmin (220, t.getHeight() / 2))); t.removeFromBottom (8); }
         tips.setBounds (t);
     }
 }

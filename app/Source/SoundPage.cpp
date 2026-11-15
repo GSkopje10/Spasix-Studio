@@ -550,6 +550,21 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
         });
     };
     addChildComponent (cleanButton);
+    suggestLabel.setFont (Theme::font (12.0f, true));
+    suggestLabel.setColour (juce::Label::textColourId, Theme::magenta);
+    addAndMakeVisible (suggestLabel);
+    for (auto& b : suggestButtons)
+    {
+        b.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.6f));
+        b.setTooltip ("One click: try this preset on the track (saved as a version - Undo with another preset or the Pool).");
+        addChildComponent (b);
+    }
+    saveProfile.setTooltip ("Saves the whole sound (every track's preset, effects and level) under a name - use it on any song.");
+    saveProfile.onClick = [this] { saveProfileAs(); };
+    useProfile.setTooltip ("Use one of your saved sounds on this song.");
+    useProfile.onClick = [this] { profileMenu(); };
+    addAndMakeVisible (saveProfile);
+    addAndMakeVisible (useProfile);
     addChildComponent (restoreButton);
     addChildComponent (overlay);
     checkButton.setTooltip ("The AI listens to your take: pitch, timing, level, noise - and tells you what to redo.");
@@ -837,6 +852,7 @@ void SoundPage::select (TrackRef r)
     for (auto* c : cards) c->repaint();
     rebuildBrowser();
     rebuildModules();
+    requestSuggestions();
 }
 
 const PresetLibrary::Entry* SoundPage::entryFromDrag (const juce::var& d) const
@@ -976,6 +992,13 @@ void SoundPage::setStatus (const juce::String& text, juce::Colour c)
 void SoundPage::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     rebuildTracks();
+    {
+        // another take (or track) now: new suggestions
+        const int ti = engine.getSelectedTake();
+        const juce::String key = ti >= 0 && ti < engine.getTakes().size() && selected.track >= 0
+                               ? engine.getTakes()[ti].folder.getFullPathName() + ":" + juce::String (selected.track) : juce::String();
+        if (key != suggestKey && isShowing()) requestSuggestions();
+    }
     if (bleedToggle.isVisible() != (engine.getSelectedTake() >= 0)) resized();
     if (engine.isFxBypassed() && listen != Listen::Original) setListen (Listen::Original);
     else if (! engine.isFxBypassed() && listen == Listen::Original) setListen (Listen::Improved);
@@ -997,6 +1020,7 @@ void SoundPage::visibilityChanged()
     }
     rebuildTracks();
     setListen (listen);
+    requestSuggestions();
 }
 
 void SoundPage::timerCallback()
@@ -1155,6 +1179,58 @@ namespace
         return pick;
     }
 
+    /** The AI chooses among YOUR presets (signature + made for you) when there are enough of them -
+        never a lo-fi or rock preset you didn't ask for. */
+    std::vector<PresetLibrary::Entry> personalFirst (const std::vector<PresetLibrary::Entry>& cands)
+    {
+        std::vector<PresetLibrary::Entry> mine;
+        for (auto& e : cands) if (! e.isEffect && (e.group == "Your signature" || e.group == "Your sound")) mine.push_back (e);
+        return mine.size() >= 2 ? mine : cands;
+    }
+
+    /** Three presets to try for a track, best first; the score is shown only when the AI measured one. */
+    std::vector<std::pair<juce::String, int>> suggestTop (const juce::File& file, SourceType source, const std::vector<PresetLibrary::Entry>& cands)
+    {
+        std::vector<std::pair<juce::String, int>> out;
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (file) };
+        if (rd == nullptr) return out;
+        const int n = (int) juce::jmin ((juce::int64) rd->lengthInSamples, (juce::int64) (rd->sampleRate * 120.0));   // two minutes is plenty
+        juce::AudioBuffer<float> b (1, n);
+        rd->read (&b, 0, n, 0, true, false);
+        const double fs = rd->sampleRate;
+        auto has = [&] (const juce::String& name) { for (auto& e : cands) if (e.name == name) return true; return false; };
+        if (source == SourceType::AcousticGuitarMic || source == SourceType::AcousticGuitarDI)
+        {
+            const auto t = measureGuitar (b.getReadPointer (0), n, fs);
+            const bool strum = t.busy > 0.07f;
+            juce::StringArray order;
+            if (source == SourceType::AcousticGuitarDI)
+            {
+                if (t.low < 0.2f) order = { "Deep Ballad Guitar (pickup)", "Pickup To Real Acoustic", "Fingerpick Intimate (pickup)" };
+                else if (strum)   order = { "Pickup To Real Acoustic", "Deep Ballad Guitar (pickup)", "Natural Acoustic" };
+                else              order = { "Fingerpick Intimate (pickup)", "Pickup To Real Acoustic", "Deep Ballad Guitar (pickup)" };
+            }
+            else
+            {
+                if (t.low > 0.6f)        order = { "Real Acoustic Guitar", "Bright Strum", "Fingerstyle Deep" };
+                else if (t.low < 0.2f)   order = { "Warm Acoustic Body", "Fingerstyle Deep", "Real Acoustic Guitar" };
+                else if (t.high < 0.02f) order = strum ? juce::StringArray { "Bright Strum", "Real Acoustic Guitar", "Warm Acoustic Body" }
+                                                       : juce::StringArray { "Fingerstyle Deep", "Real Acoustic Guitar", "Warm Acoustic Body" };
+                else                     order = strum ? juce::StringArray { "Real Acoustic Guitar", "Bright Strum", "Warm Acoustic Body" }
+                                                       : juce::StringArray { "Fingerstyle Deep", "Warm Acoustic Body", "Real Acoustic Guitar" };
+            }
+            for (auto& o : order) if (has (o) && out.size() < 3) out.push_back ({ o, -1 });
+            return out;
+        }
+        const auto rep = analyzeTake (b.getReadPointer (0), n, fs, source);
+        std::vector<ChainCandidate> cc;
+        for (auto& e : cands) if (! e.isEffect && e.group != "For the whole song") cc.push_back ({ e.name.toStdString(), e.settings, false });
+        for (auto& m : rankChains (b.getReadPointer (0), n, fs, rep, cc))
+            if (out.size() < 3 && m.score > 0) out.push_back ({ juce::String (m.name), m.score });
+        return out;
+    }
+
     juce::File fileOf (const Take& take, SoundPage::TrackRef ref)
     {
         if (ref.track >= 0 && ref.track < take.trackFiles.size()) return take.trackFiles[ref.track];
@@ -1217,6 +1293,135 @@ void SoundPage::importCubase()
         rebuildBrowser();
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Cubase presets", msg);
     }), true);
+}
+
+void SoundPage::requestSuggestions()
+{
+    const int ti = engine.getSelectedTake();
+    if (songMode || ti < 0 || ti >= engine.getTakes().size() || selected.track < 0) { showSuggestions ({}); return; }
+    const auto& take = engine.getTakes().getReference (ti);
+    if (selected.track >= take.trackFiles.size()) { showSuggestions ({}); return; }
+    const juce::String key = take.folder.getFullPathName() + ":" + juce::String (selected.track);
+    suggestKey = key;
+    if (auto it = suggestCache.find (key); it != suggestCache.end()) { showSuggestions (it->second); return; }
+    suggestLabel.setText ("AI is listening to " + nameOf (selected) + "...", juce::dontSendNotification);
+    for (auto& b : suggestButtons) b.setVisible (false);
+    const auto file = take.trackFiles[selected.track];
+    const auto source = sourceOf (selected);
+    const auto cands = personalFirst (PresetLibrary::browser (false, source));
+    juce::Component::SafePointer<SoundPage> safe (this);
+    juce::Thread::launch ([safe, file, source, cands, key]
+    {
+        const auto top = suggestTop (file, source, cands);
+        juce::MessageManager::callAsync ([safe, top, key]
+        {
+            if (safe == nullptr) return;
+            safe->suggestCache[key] = top;
+            if (safe->suggestKey == key) safe->showSuggestions (top);
+        });
+    });
+}
+
+void SoundPage::showSuggestions (const std::vector<std::pair<juce::String, int>>& top)
+{
+    if (top.empty()) { suggestLabel.setText ({}, juce::dontSendNotification); for (auto& b : suggestButtons) b.setVisible (false); return; }
+    suggestLabel.setText ("AI SUGGESTS FOR " + nameOf (selected).toUpperCase() + ":", juce::dontSendNotification);
+    for (size_t i = 0; i < suggestButtons.size(); ++i)
+    {
+        auto& b = suggestButtons[i];
+        b.setVisible (i < top.size());
+        if (i >= top.size()) continue;
+        const auto name = top[i].first;
+        b.setButtonText ((i == 0 ? juce::String ("Best: ") : juce::String()) + name + (top[i].second > 0 ? "  " + juce::String (top[i].second) + "%" : juce::String()));
+        b.onClick = [this, name]
+        {
+            for (auto& e : entries) if (e.name == name) { applyEntry (selected, e); return; }
+            for (auto& e : PresetLibrary::browser (false, sourceOf (selected))) if (e.name == name) { applyEntry (selected, e); return; }
+        };
+    }
+    resized();
+}
+
+juce::File SoundPage::profileFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("SpasiX Studio").getChildFile ("Profiles");
+}
+
+void SoundPage::saveProfileAs()
+{
+    const int ti = engine.getSelectedTake();
+    if (ti < 0 || songMode) return;
+    auto* w = new juce::AlertWindow ("Save my sound", "Give this sound a name - every track's preset, effects and level is saved, and you can use it on any song.",
+                                     juce::MessageBoxIconType::QuestionIcon);
+    w->addTextEditor ("name", engine.describeCurrentSound(), "Name:");
+    w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, ti] (int r)
+    {
+        const auto name = juce::File::createLegalFileName (w->getTextEditorContents ("name").trim());
+        if (r != 1 || name.isEmpty() || ti >= engine.getTakes().size()) return;
+        juce::Array<juce::var> arr;
+        const auto& take = engine.getTakes().getReference (ti);
+        for (int t = 0; t < juce::jmin (AudioEngine::maxTracks, take.trackFiles.size()); ++t)
+        {
+            auto o = SettingsIO::obj();
+            TrackRef ref; ref.track = t;
+            SettingsIO::set (o, "source", (int) sourceOf (ref));
+            SettingsIO::set (o, "settings", SettingsIO::toVar (engine.getTrackSettings (t)));
+            arr.add (o);
+        }
+        profileFolder().createDirectory();
+        profileFolder().getChildFile (name + ".json").replaceWithText (juce::JSON::toString (juce::var (arr)));
+        setStatus ("Saved your sound '" + name + "' - use it on any song with 'My sounds...'.", Theme::green);
+    }), true);
+}
+
+void SoundPage::profileMenu()
+{
+    auto files = profileFolder().findChildFiles (juce::File::findFiles, false, "*.json");
+    files.sort();
+    juce::PopupMenu m;
+    if (files.isEmpty()) m.addItem (-1, "No saved sounds yet - press 'Save my sound...' first", false);
+    juce::PopupMenu del;
+    for (int i = 0; i < files.size(); ++i)
+    {
+        m.addItem (i + 1, "Use '" + files[i].getFileNameWithoutExtension() + "' on this song");
+        del.addItem (1000 + i, files[i].getFileNameWithoutExtension());
+    }
+    if (! files.isEmpty()) { m.addSeparator(); m.addSubMenu ("Delete a saved sound", del); }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&useProfile), [this, files] (int r)
+    {
+        if (r >= 1000 && r - 1000 < files.size()) { files[r - 1000].deleteFile(); setStatus ("Deleted.", Theme::green); return; }
+        if (r < 1 || r > files.size()) return;
+        const auto parsed = juce::JSON::parse (files[r - 1]);
+        const auto* arr = parsed.getArray();
+        const int ti = engine.getSelectedTake();
+        if (arr == nullptr || ti < 0) return;
+        const auto& take = engine.getTakes().getReference (ti);
+        auto role = [] (SourceType s) { return s == SourceType::AcousticGuitarDI || s == SourceType::AcousticGuitarMic || s == SourceType::ElectricGuitarDI ? 1
+                                             : s == SourceType::Vocal ? 0 : s == SourceType::OneMicCombined ? 2 : 3; };
+        int applied = 0;
+        for (int t = 0; t < juce::jmin (AudioEngine::maxTracks, take.trackFiles.size()); ++t)
+        {
+            TrackRef ref; ref.track = t;
+            const auto src = sourceOf (ref);
+            for (auto& v : *arr)
+                if (role ((SourceType) (int) v["source"]) == role (src))
+                {
+                    auto s = SettingsIO::channelFromVar (v["settings"]);
+                    const auto cur = engine.getTrackSettings (t);
+                    s.pan = cur.pan; s.mute = cur.mute;   // your sound, this song's panning
+                    engine.setTrackSettings (t, s);
+                    ++applied;
+                    break;
+                }
+        }
+        for (auto* c : cards) c->refresh();
+        rebuildModules();
+        engine.saveVersion (ti, "My sound: " + files[r - 1].getFileNameWithoutExtension(), true);
+        setStatus (applied > 0 ? "Using your sound '" + files[r - 1].getFileNameWithoutExtension() + "' on " + juce::String (applied) + " track(s) - saved as a version."
+                               : juce::String ("That sound has no matching tracks (vocal / guitar) in this take."), applied > 0 ? Theme::green : Theme::amber);
+    });
 }
 
 void SoundPage::cleanUp()
@@ -1360,7 +1565,7 @@ void SoundPage::autoPickTake()
     {
         TrackRef r; r.track = t;
         const auto src = sourceOf (r);
-        jobs.push_back ({ r, src, nameOf (r), PresetLibrary::browser (false, src) });
+        jobs.push_back ({ r, src, nameOf (r), personalFirst (PresetLibrary::browser (false, src)) });
     }
     const int number = take.number;
     juce::Component::SafePointer<SoundPage> safe (this);
@@ -1523,7 +1728,7 @@ void SoundPage::resized()
     const int lanes = juce::jmax (1, (int) trackList().size());
     timeline.setBounds (r.removeFromTop (juce::jlimit (150, juce::jmax (150, r.getHeight() * 30 / 100), 68 + lanes * 58)));
     r.removeFromTop (8);
-    rackPanel = r.removeFromBottom (juce::jmax (220, r.getHeight() * 44 / 100)).withTrimmedTop (4);
+    rackPanel = r.removeFromBottom (juce::jmax (250, r.getHeight() * 47 / 100)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
     summaryPanel = tracksPanel.removeFromRight (juce::jlimit (280, 440, tracksPanel.getWidth() * 42 / 100));
     summaryPanel.removeFromLeft (8);
@@ -1567,7 +1772,13 @@ void SoundPage::resized()
         saveVersion.setVisible (! songMode);
         if (! songMode) { saveVersion.setBounds (top.removeFromRight (170).reduced (0, 2)); top.removeFromRight (6); }
         rackTitle.setBounds (top);
-        p.removeFromTop (6);
+        p.removeFromTop (4);
+        {
+            auto sr = p.removeFromTop (30);
+            suggestLabel.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 4)));
+            for (auto& b : suggestButtons) if (b.isVisible()) { b.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 3 + 40)).reduced (2, 2)); sr.removeFromLeft (4); }
+        }
+        p.removeFromTop (4);
         moduleView.setBounds (p);
         layoutModules();
     }
@@ -1577,6 +1788,18 @@ void SoundPage::resized()
         p.removeFromTop (6);
         cubaseButton.setBounds (p.removeFromTop (32));
         p.removeFromTop (6);
+        {
+            auto pr = p.removeFromTop (32);
+            saveProfile.setVisible (! songMode);
+            useProfile.setVisible (! songMode);
+            if (! songMode)
+            {
+                saveProfile.setBounds (pr.removeFromLeft (pr.getWidth() / 2 - 3));
+                pr.removeFromLeft (6);
+                useProfile.setBounds (pr);
+                p.removeFromTop (6);
+            }
+        }
         browserHint.setBounds (p.removeFromTop (34));
         browser.setBounds (p);
     }

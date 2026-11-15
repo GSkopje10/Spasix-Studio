@@ -106,7 +106,21 @@ private:
     BusyOverlay overlay;
     std::vector<std::pair<TrackRef, float>> levelUndo;   // the volumes before "AI: perfect levels"
     juce::TextButton undoLevels { "Undo AI levels" }, cleanButton { "Clean up recording" }, restoreButton { "Restore original" };
-    void cleanUp();   // the AI applies several presets at once: save one version, not one per track
+    void cleanUp();
+
+    // AI suggestions for the selected track: three presets to try, one click each
+    void requestSuggestions();
+    void showSuggestions (const std::vector<std::pair<juce::String, int>>& s);
+    juce::Label suggestLabel;
+    std::array<juce::TextButton, 3> suggestButtons;
+    juce::String suggestKey;
+    std::map<juce::String, std::vector<std::pair<juce::String, int>>> suggestCache;
+
+    // my sound profiles: the whole sound (every track's preset) saved once, used on any song
+    juce::TextButton saveProfile { "Save my sound..." }, useProfile { "My sounds..." };
+    static juce::File profileFolder();
+    void saveProfileAs();
+    void profileMenu();   // the AI applies several presets at once: save one version, not one per track
     juce::ToggleButton bleedToggle { "Experimental: remove guitar from vocal mic" };
     juce::TextButton levelButton { "AI: perfect levels" }, bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
 

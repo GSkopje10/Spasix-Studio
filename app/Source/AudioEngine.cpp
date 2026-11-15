@@ -524,6 +524,8 @@ void AudioEngine::prepareProcessors()
     bleed2.prepare (sampleRate);
     master.prepare (sampleRate, maxBlock);
     safety.prepare (sampleRate, 2, 1.5f);
+    for (auto& r : liveRing) r.assign ((size_t) (sampleRate * 2.0), 0.0f);
+    ringPos = 0;
     balancer.prepare (sampleRate);
     safety.setCeilingDb (-1.0f);
     safety.setReleaseMs (80.0f);
@@ -675,6 +677,18 @@ void AudioEngine::playPreview (bool on)
     }
     previewPlaying = on && previewLen.load() > 0;
     sendChangeMessage();
+}
+
+void AudioEngine::copyRecentInput (int track, std::vector<float>& out, int n) const
+{
+    out.assign ((size_t) juce::jmax (0, n), 0.0f);
+    if (track < 0 || track >= ringTracks || liveRing[(size_t) track].empty()) return;
+    const auto& ring = liveRing[(size_t) track];
+    const int size = (int) ring.size();
+    n = juce::jmin (n, size);
+    int p = ringPos.load() - n;
+    while (p < 0) p += size;
+    for (int i = 0; i < n; ++i) { out[(size_t) i] = ring[(size_t) p]; if (++p >= size) p = 0; }
 }
 
 void AudioEngine::playCompare (bool on)
@@ -2303,6 +2317,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
 
         const float pk = bufferPeak (dst, numSamples);
         inputPeak[(size_t) t].store (juce::jmax (pk, inputPeak[(size_t) t].load() * 0.92f));
+        if (t < ringTracks && ! liveRing[(size_t) t].empty())
+        {
+            auto& ring = liveRing[(size_t) t];
+            int p = ringPos.load();
+            for (int i = 0; i < numSamples; ++i) { ring[(size_t) p] = dst[i]; if (++p >= (int) ring.size()) p = 0; }
+            if (t == juce::jmin (numTracks, (int) ringTracks) - 1) ringPos = p;
+        }
         historyAccum[(size_t) t] = juce::jmax (historyAccum[(size_t) t], pk);
     }
     if (++historyCounter >= juce::jmax (1, (int) (sampleRate * 0.02) / juce::jmax (1, numSamples)))

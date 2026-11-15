@@ -205,6 +205,41 @@ namespace Theme
 
 // ================================================================= look and feel
 
+namespace Theme
+{
+    static int themeIndex = 0;
+
+    juce::StringArray themeNames() { return { "Midnight Gold", "Studio Light", "Royal Velvet", "Ocean Teal", "Emerald Lounge" }; }
+    int currentTheme() { return themeIndex; }
+
+    juce::Colour textOn (juce::Colour bgc)
+    {
+        return bgc.getPerceivedBrightness() > 0.62f ? juce::Colour (0xff1b1626) : juce::Colour (0xfff7f4ff);
+    }
+
+    void applyTheme (int index)
+    {
+        themeIndex = juce::jlimit (0, 4, index);
+        struct P { juce::uint32 bg0, bg1, panel, panelHi, line, text, textDim, gold, goldDeep, violet, magenta, cyan, green, amber, red; };
+        static const P palettes[] = {
+            // Midnight Gold - deep midnight, gold + violet
+            { 0xff07060b, 0xff0e0c16, 0xff151220, 0xff1e1a2e, 0xff2b2541, 0xffefeafd, 0xff9a93b6, 0xfff2c46d, 0xffc8913a, 0xff8b5cf6, 0xffec4899, 0xff22d3ee, 0xff34d399, 0xfffbbf24, 0xffff3b5c },
+            // Studio Light - bright, airy, ivory and lavender with deep accents
+            { 0xffeef0f6, 0xfff8f8fc, 0xffffffff, 0xfff1eef9, 0xffd6d0e6, 0xff1c1830, 0xff5f5878, 0xffb07a1c, 0xff8f5f12, 0xff6a3ee0, 0xffc22a76, 0xff0b8aa6, 0xff13936a, 0xffb87800, 0xffd2213f },
+            // Royal Velvet - black cherry, champagne and wine
+            { 0xff0b0507, 0xff150a0e, 0xff1e0e15, 0xff2a141d, 0xff422030, 0xfff8eee6, 0xffbc9fa6, 0xffeac58d, 0xffc49a5b, 0xffb3426f, 0xffe56a87, 0xff74d4c8, 0xff5fcf9f, 0xfff2b450, 0xffff4d5e },
+            // Ocean Teal - deep navy, teal and coral
+            { 0xff04101a, 0xff08192a, 0xff0d2236, 0xff142e46, 0xff1f3d5a, 0xffeaf6ff, 0xff8ba8c1, 0xffffc77d, 0xffe0994a, 0xff2bb3c8, 0xffff7a8a, 0xff4fe0d2, 0xff4fd18f, 0xffffc04d, 0xffff5a6e },
+            // Emerald Lounge - black-green, emerald and antique gold
+            { 0xff040a07, 0xff08130d, 0xff0e1c14, 0xff15281d, 0xff21392b, 0xffeef8f1, 0xff93ab9c, 0xffe9c46a, 0xffc99b3c, 0xff2fbf71, 0xffe76f51, 0xff2ec4b6, 0xff80ed99, 0xfff4a261, 0xffef476f } };
+        const auto& p = palettes[themeIndex];
+        bg0 = juce::Colour (p.bg0); bg1 = juce::Colour (p.bg1); panel = juce::Colour (p.panel); panelHi = juce::Colour (p.panelHi);
+        line = juce::Colour (p.line); text = juce::Colour (p.text); textDim = juce::Colour (p.textDim);
+        gold = juce::Colour (p.gold); goldDeep = juce::Colour (p.goldDeep); violet = juce::Colour (p.violet); magenta = juce::Colour (p.magenta);
+        cyan = juce::Colour (p.cyan); green = juce::Colour (p.green); amber = juce::Colour (p.amber); red = juce::Colour (p.red);
+    }
+}
+
 StudioLookAndFeel::StudioLookAndFeel()
 {
     using namespace Theme;
@@ -348,8 +383,9 @@ void StudioLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
 void StudioLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
 {
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
-                  .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+    // always readable: dark text on light buttons, light text on dark ones (whatever the theme)
+    const auto bgc = b.findColour (b.getToggleState() ? juce::TextButton::buttonOnColourId : juce::TextButton::buttonColourId);
+    g.setColour (Theme::textOn (bgc).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
     g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (10, 2), juce::Justification::centred, 1);
 }
 

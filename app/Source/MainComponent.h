@@ -38,6 +38,15 @@ public:
         poolButton.setTooltip ("All your songs, takes, versions and exports - listen, compare, export. No recording needed.");
         poolButton.onClick = [this] { if (onChoose) onChoose (3); };
         addAndMakeVisible (poolButton);
+        themeLabel.setFont (Theme::font (12.0f, true));
+        themeLabel.setColour (juce::Label::textColourId, Theme::textDim);
+        themeLabel.setJustificationType (juce::Justification::centredRight);
+        addAndMakeVisible (themeLabel);
+        themeBox.addItemList (Theme::themeNames(), 1);
+        themeBox.setSelectedItemIndex (Theme::currentTheme(), juce::dontSendNotification);
+        themeBox.setTooltip ("The colours of your studio. SpasiX restarts to switch.");
+        themeBox.onChange = [this] { if (onTheme) onTheme (themeBox.getSelectedItemIndex()); };
+        addAndMakeVisible (themeBox);
         startTimerHz (30);
     }
     void paint (juce::Graphics&) override;
@@ -46,11 +55,14 @@ public:
     void mouseExit (const juce::MouseEvent&) override { hover = -1; }
     void mouseUp (const juce::MouseEvent&) override;
     std::function<void (int choice)> onChoose;   // 0 record, 1 sing over a song, 2 import, 3 the Pool
+    std::function<void (int theme)> onTheme;
 
 private:
     void timerCallback() override { t += 1.0f / 30.0f; repaint(); }
     juce::Rectangle<float> cards[3];
     juce::TextButton poolButton { "My songs, takes & exports  (Pool)" };
+    juce::Label themeLabel { {}, "STUDIO LOOK" };
+    juce::ComboBox themeBox;
     int hover = -1;
     float t = 0;
 };

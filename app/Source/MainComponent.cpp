@@ -103,6 +103,22 @@ MainComponent::MainComponent()
         }
     };
     sound.onAICheck = [this] { openCoach(); };
+    home.onTheme = [this] (int t)
+    {
+        props().setValue ("theme", t);
+        props().saveIfNeeded();
+        Theme::confirm ("New studio look: " + Theme::themeNames()[t], "SpasiX restarts to put on its new colours (your song is saved first).", "Restart now", [this]
+        {
+            engine.stop();
+            engine.saveMix();
+           #if JUCE_WINDOWS
+            const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
+            juce::ChildProcess p;
+            p.start ("cmd.exe /c ping -n 3 127.0.0.1 >nul & start \"\" \"" + exe + "\"");
+           #endif
+            juce::JUCEApplication::getInstance()->quit();
+        });
+    };
     sound.onAutoPicked = [this] (const juce::String& msg) { autoNote = msg; updateNextStep(); };
     homeButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
     homeButton.setTooltip ("Back to the start: record, or import a song / video");
@@ -650,6 +666,8 @@ void HomeScreen::resized()
     auto all = row.withSizeKeepingCentre (w * 3 + 2 * gap, row.getHeight());
     for (int i = 0; i < 3; ++i) { cards[i] = all.removeFromLeft (w); all.removeFromLeft (gap); }
     poolButton.setBounds (juce::Rectangle<int> (0, (int) row.getBottom() + 36, 420, 48).withCentre ({ getWidth() / 2, (int) row.getBottom() + 60 }));
+    themeBox.setBounds (getWidth() - 260, getHeight() - 56, 220, 32);
+    themeLabel.setBounds (themeBox.getBounds().translated (-130, 0).withWidth (122));
 }
 
 void HomeScreen::paint (juce::Graphics& g)

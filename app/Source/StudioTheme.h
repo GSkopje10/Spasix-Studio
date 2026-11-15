@@ -9,21 +9,29 @@
 /** SpasiX Studio visual identity: deep midnight surfaces, gold + violet accents, glowing controls. */
 namespace Theme
 {
-    const juce::Colour bg0       { 0xff07060b };
-    const juce::Colour bg1       { 0xff0e0c16 };
-    const juce::Colour panel     { 0xff151220 };
-    const juce::Colour panelHi   { 0xff1e1a2e };
-    const juce::Colour line      { 0xff2b2541 };
-    const juce::Colour text      { 0xffefeafd };
-    const juce::Colour textDim   { 0xff9a93b6 };
-    const juce::Colour gold      { 0xfff2c46d };
-    const juce::Colour goldDeep  { 0xffc8913a };
-    const juce::Colour violet    { 0xff8b5cf6 };
-    const juce::Colour magenta   { 0xffec4899 };
-    const juce::Colour cyan      { 0xff22d3ee };
-    const juce::Colour green     { 0xff34d399 };
-    const juce::Colour amber     { 0xfffbbf24 };
-    const juce::Colour red       { 0xffff3b5c };
+    inline juce::Colour bg0       { 0xff07060b };
+    inline juce::Colour bg1       { 0xff0e0c16 };
+    inline juce::Colour panel     { 0xff151220 };
+    inline juce::Colour panelHi   { 0xff1e1a2e };
+    inline juce::Colour line      { 0xff2b2541 };
+    inline juce::Colour text      { 0xffefeafd };
+    inline juce::Colour textDim   { 0xff9a93b6 };
+    inline juce::Colour gold      { 0xfff2c46d };
+    inline juce::Colour goldDeep  { 0xffc8913a };
+    inline juce::Colour violet    { 0xff8b5cf6 };
+    inline juce::Colour magenta   { 0xffec4899 };
+    inline juce::Colour cyan      { 0xff22d3ee };
+    inline juce::Colour green     { 0xff34d399 };
+    inline juce::Colour amber     { 0xfffbbf24 };
+    inline juce::Colour red       { 0xffff3b5c };
+
+    /** Colour themes: Midnight Gold (the original), Studio Light, Royal Velvet, Ocean Teal, Emerald Lounge.
+        Applied before any window is built (SpasiX restarts to switch). */
+    juce::StringArray themeNames();
+    void applyTheme (int index);
+    int currentTheme();
+    /** Readable text on top of a coloured button / chip (dark text on light colours, light on dark). */
+    juce::Colour textOn (juce::Colour background);
 
     juce::Font font (float size, bool bold = false);
     juce::Font display (float size);   // headings
