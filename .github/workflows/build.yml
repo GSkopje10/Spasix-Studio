@@ -60,6 +60,17 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist/* -DestinationPath SpasiX-Studio-v0.3.${{ github.run_number }}-Windows.zip
 
+      # the installer wizard (Start menu + desktop icon, uninstall in Windows Settings); updates run it silently
+      - name: Build installer
+        if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[release]')
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          if (-not (Test-Path $iscc)) { $iscc = (Get-Command iscc.exe).Source }
+          & $iscc /Qp "/DAppVer=0.3.${{ github.run_number }}" "/DSrcDir=..\dist" "/DOutName=SpasiX-Studio-v0.3.${{ github.run_number }}-Setup" installer\SpasiX.iss
+          if (-not (Test-Path "SpasiX-Studio-v0.3.${{ github.run_number }}-Setup.exe")) { throw "installer not built" }
+
       # Only commits marked [release] become the newest release (work in progress just builds and tests), so
       # https://github.com/<owner>/<repo>/releases/latest always has the current app.
       - name: Publish release
@@ -70,9 +81,12 @@ jobs:
           name: SpasiX Studio v0.3.${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           make_latest: true
-          files: SpasiX-Studio-v0.3.${{ github.run_number }}-Windows.zip
+          files: |
+            SpasiX-Studio-v0.3.${{ github.run_number }}-Setup.exe
+            SpasiX-Studio-v0.3.${{ github.run_number }}-Windows.zip
           body: |
-            Download **SpasiX-Studio-v0.3.${{ github.run_number }}-Windows.zip** below, unzip it and run `SpasiX Studio.exe` (no install needed). Keep `ffmpeg.exe` in the same folder - it handles video import/export.
+            **Install:** download **SpasiX-Studio-v0.3.${{ github.run_number }}-Setup.exe** below and run it - it puts SpasiX in your Start menu (and on the desktop if you like). Already installed? SpasiX updates itself: press **Update** on the Home screen.
+            (The .zip is the same app without an installer, for older versions' updater.)
             If Windows says "Windows protected your PC": click **More info**, then **Run anyway**.
 
             Changes: ${{ github.event.head_commit.message }}

@@ -22,7 +22,7 @@ namespace Updater
     /** "v0.3.31" - the same name as on the Releases page; "test build" for a local build. */
     inline juce::String versionText() { return thisBuild() > 0 ? "v0.3." + juce::String (thisBuild()) : juce::String ("test build"); }
 
-    struct Release { int build = 0; juce::String tag, zipUrl, notes; };
+    struct Release { int build = 0; juce::String tag, zipUrl, setupUrl, notes; };
 
     /** Blocking: call from a background thread. */
     inline Release latest()
@@ -40,11 +40,15 @@ namespace Updater
         r.notes = json["body"].toString().fromFirstOccurrenceOf ("Changes:", false, false).trim();
         if (auto* assets = json["assets"].getArray())
             for (auto& a : *assets)
-                if (a["name"].toString().endsWithIgnoreCase (".zip")) { r.zipUrl = a["browser_download_url"].toString(); break; }
+            {
+                const auto name = a["name"].toString();
+                if (name.endsWithIgnoreCase ("-Setup.exe") && r.setupUrl.isEmpty()) r.setupUrl = a["browser_download_url"].toString();
+                if (name.endsWithIgnoreCase (".zip") && r.zipUrl.isEmpty())        r.zipUrl = a["browser_download_url"].toString();
+            }
         return r;
     }
 
-    inline bool isNewer (const Release& r) { return thisBuild() > 0 && r.build > thisBuild() && r.zipUrl.isNotEmpty(); }
+    inline bool isNewer (const Release& r) { return thisBuild() > 0 && r.build > thisBuild() && (r.zipUrl.isNotEmpty() || r.setupUrl.isNotEmpty()); }
 
     /** Blocking: downloads and unpacks the new version, writes the swap script.
         Returns an error, or empty when ready - then quit SpasiX and the script finishes the job. */
@@ -53,9 +57,10 @@ namespace Updater
         const auto work = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SpasiX-update");
         work.deleteRecursively();
         work.createDirectory();
-        const auto zip = work.getChildFile ("SpasiX-Studio-Windows.zip");
+        const bool viaInstaller = r.setupUrl.isNotEmpty();
+        const auto zip = work.getChildFile (viaInstaller ? "SpasiX-Studio-Setup.exe" : "SpasiX-Studio-Windows.zip");
 
-        auto stream = juce::URL (r.zipUrl).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+        auto stream = juce::URL (viaInstaller ? r.setupUrl : r.zipUrl).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                                                                  .withConnectionTimeoutMs (15000).withNumRedirectsToFollow (8));
         if (stream == nullptr) return "Couldn't reach GitHub to download the update.";
         {
@@ -74,6 +79,29 @@ namespace Updater
             }
             out.flush();
             if (got < 1000000) return "The download was incomplete - try again later.";
+            if (total > 0 && got < total) return "The download was interrupted - try again.";
+        }
+
+        const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        if (viaInstaller)
+        {
+            // the installer replaces the app in place (silently, no questions) and SpasiX opens again
+            const bool installed = exe.getParentDirectory().getChildFile ("unins000.exe").existsAsFile();
+            const auto target = installed ? exe
+                              : juce::File (juce::SystemStats::getEnvironmentVariable ("LOCALAPPDATA", juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getFullPathName())).getChildFile ("Programs").getChildFile ("SpasiX Studio").getChildFile (exe.getFileName());
+            const auto bat = work.getChildFile ("update.bat");
+            juce::String s;
+            s << "@echo off\r\n"
+              << "title Updating SpasiX Studio\r\n"
+              << "echo Updating SpasiX Studio - one moment...\r\n"
+              << ":wait\r\n"
+              << "tasklist /FI \"IMAGENAME eq " << exe.getFileName() << "\" 2>NUL | find /I \"" << exe.getFileName() << "\" >NUL\r\n"
+              << "if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait)\r\n"
+              << "\"" << zip.getFullPathName() << "\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n"
+              << "start \"\" \"" << target.getFullPathName() << "\"\r\n";
+            if (! bat.replaceWithText (s)) return "Couldn't write the update script.";
+            if (progress) progress (1.0f);
+            return {};
         }
 
         const auto unpacked = work.getChildFile ("new");
