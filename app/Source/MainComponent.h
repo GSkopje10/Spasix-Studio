@@ -6,6 +6,7 @@
 #include "Updater.h"
 #include "BusyOverlay.h"
 #include "Producer.h"
+#include "StylePage.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
@@ -90,11 +91,46 @@ private:
     float t = 0;
 };
 
+/** A round transport button with a drawn symbol: record, play / pause, stop, back to the start. */
+class TransportButton : public juce::Button
+{
+public:
+    enum Kind { Rec, Play, Stop, ToStart };
+    TransportButton (Kind k, const juce::String& name) : juce::Button (name), kind (k) { setWantsKeyboardFocus (false); setMouseClickGrabsKeyboardFocus (false); }
+    bool playing = false;   // Play shows a pause symbol while the song plays
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (2.0f);
+        const auto base = kind == Rec ? Theme::red : kind == Play ? Theme::violet : Theme::textDim;
+        const bool lit = kind == Rec ? getToggleState() : kind == Play && playing;
+        if (lit) Theme::drawGlow (g, r, base, 10.0f, 0.7f);
+        g.setColour (base.darker (kind == Stop || kind == ToStart ? 0.35f : 0.1f).withAlpha (! isEnabled() ? 0.3f : lit ? 1.0f : (down ? 0.95f : over ? 0.92f : 0.82f)));
+        g.fillRoundedRectangle (r, r.getHeight() / 2);
+        g.setColour (base.brighter (0.4f).withAlpha (isEnabled() ? 0.9f : 0.3f));
+        g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() / 2, 1.5f);
+        // symbol + word
+        auto icon = r.removeFromLeft (r.getHeight()).reduced (r.getHeight() * 0.3f);
+        const auto ink = juce::Colours::white.withAlpha (isEnabled() ? 1.0f : 0.5f);
+        g.setColour (ink);
+        juce::Path p;
+        if (kind == Rec) p.addEllipse (icon);
+        else if (kind == Stop) p.addRoundedRectangle (icon.reduced (1.0f), 2.0f);
+        else if (kind == Play && playing) { p.addRoundedRectangle (icon.withWidth (icon.getWidth() * 0.36f), 1.5f); p.addRoundedRectangle (icon.withTrimmedLeft (icon.getWidth() * 0.64f), 1.5f); }
+        else if (kind == Play) p.addTriangle (icon.getX(), icon.getY(), icon.getX(), icon.getBottom(), icon.getRight(), icon.getCentreY());
+        else { p.addRectangle (icon.withWidth (icon.getWidth() * 0.18f)); p.addTriangle (icon.getRight(), icon.getY(), icon.getRight(), icon.getBottom(), icon.getX() + icon.getWidth() * 0.2f, icon.getCentreY()); }
+        g.fillPath (p);
+        g.setFont (Theme::font (14.0f, true));
+        g.drawText (kind == Play ? (playing ? "Pause" : "Play") : getName(), r.withTrimmedRight (10), juce::Justification::centred);
+    }
+private:
+    Kind kind;
+};
+
 /** Puts a new colour theme on the open studio (Main.cpp): the window's content is rebuilt in place, nothing closes.
     previous >= 0: the new studio asks 'Keep this look?' and goes back to `previous` if you say no. */
 void rebuildStudioWindow (int theme, int previous);
 
-class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener
+class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener, private juce::FocusChangeListener
 {
 public:
     enum class Mode { Home, Record, Import };
@@ -152,13 +188,14 @@ private:
     } lnfHolder;
     AudioEngine engine;
     TabStrip tabs;
+    StylePage style;
     SetupPage setup { engine };
     RecordPage record { engine };
     SoundPage sound { engine };
     CoachPage coach { engine };   // shown in a window from the Sound page ("AI check my take")
     MasterPage master { engine };
     PoolPage pool { engine };
-    std::array<juce::Component*, 5> pages {};
+    std::array<juce::Component*, 6> pages {};
     HomeScreen home;
 
     std::unique_ptr<GuideOverlay> guide;
@@ -170,7 +207,9 @@ private:
     void runProducer (bool exportToo, bool askWhere = true);
     std::unique_ptr<juce::FileChooser> produceChooser;
     void startProducer (juce::File dest, bool exportToo = true);
-    juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
+    TransportButton recButton { TransportButton::Rec, "REC" }, playButton { TransportButton::Play, "Play" }, stopButton { TransportButton::Stop, "Stop" },
+                    toStartButton { TransportButton::ToStart, "Start" };
+    void globalFocusChanged (juce::Component* focused) override;
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;
     juce::TextButton nextButton, fxButton { "HEARING: AFTER" };

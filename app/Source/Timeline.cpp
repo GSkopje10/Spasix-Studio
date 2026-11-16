@@ -49,6 +49,10 @@ Timeline::Timeline (AudioEngine& e) : engine (e)
     zoomOut.onClick = [this] { zoomBy (2.0, viewStart + visibleLen() * 0.5); };
     zoomFit.onClick = [this] { viewStart = 0; viewLen = 0; repaint(); };
     cutButton.onClick     = [this] { edit (TimelineEdit::Cut); };
+    deleteButton.onClick  = [this] { deleteSelection(); };
+    deleteButton.setTooltip ("Deletes the selected part of the track you selected it on (the Delete key does the same). "
+                             "Selected on the time ruler: removed from every track. Undo brings it back.");
+    setWantsKeyboardFocus (true);
     silenceButton.onClick = [this] { edit (TimelineEdit::Silence); };
     keepButton.onClick    = [this] { edit (TimelineEdit::KeepOnly); };
     fadeInButton.onClick  = [this] { edit (TimelineEdit::FadeIn); };
@@ -75,7 +79,7 @@ Timeline::Timeline (AudioEngine& e) : engine (e)
     zoomIn.setTooltip ("Zoom in (Ctrl + mouse wheel). Scroll with the mouse wheel.");
     selInfo.setFont (Theme::font (12.5f, true));
     selInfo.setColour (juce::Label::textColourId, Theme::cyan);
-    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &duplicateButton, &undoButton, &redoButton })
+    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &deleteButton, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &duplicateButton, &undoButton, &redoButton })
         addChildComponent (b);
     addChildComponent (selInfo);
     startTimerHz (30);
@@ -84,7 +88,7 @@ Timeline::Timeline (AudioEngine& e) : engine (e)
 void Timeline::setEditable (bool e)
 {
     editable = e;
-    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &duplicateButton, &undoButton, &redoButton })
+    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &deleteButton, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &duplicateButton, &undoButton, &redoButton })
         b->setVisible (e);
     selInfo.setVisible (e);
     resized();
@@ -97,7 +101,7 @@ void Timeline::resized()
     auto put = [&bar] (juce::Component& c, int w) { c.setBounds (bar.removeFromLeft (w)); bar.removeFromLeft (4); };
     put (zoomOut, 30); put (zoomIn, 30); put (zoomFit, 100);
     bar.removeFromLeft (10);
-    put (cutButton, 84); put (silenceButton, 76); put (keepButton, 112); put (fadeInButton, 76); put (fadeOutButton, 82); put (duplicateButton, 88);
+    put (deleteButton, 72); put (cutButton, 84); put (silenceButton, 76); put (keepButton, 112); put (fadeInButton, 76); put (fadeOutButton, 82); put (duplicateButton, 88);
     bar.removeFromLeft (10);
     put (undoButton, 62); put (redoButton, 62);
     bar.removeFromLeft (8);
@@ -109,7 +113,7 @@ void Timeline::timerCallback()
     if (editable)
     {
         const bool canEdit = hasSelection() && engine.getSelectedTake() >= 0 && engine.getState() != AudioEngine::State::Recording;
-        for (auto* b : { &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton }) b->setEnabled (canEdit);
+        for (auto* b : { &deleteButton, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton }) b->setEnabled (canEdit);
         duplicateButton.setEnabled (canEdit && selTrack >= 0);
         const bool hasAudio = engine.getLoadedTrack (0) != nullptr || engine.getLoadedStem (0) != nullptr;
         for (auto* b : { &zoomOut, &zoomIn, &zoomFit }) b->setEnabled (hasAudio);
@@ -142,7 +146,7 @@ float Timeline::rowHeight() const
 {
     if (rows.empty()) return 0.0f;
     const float avail = laneArea.getHeight() - (showsAddRow() ? addRowH : 0.0f);
-    return juce::jlimit (84.0f, 150.0f, avail / (float) rows.size());
+    return juce::jlimit (minLaneH, maxLaneH, avail / (float) rows.size());
 }
 
 juce::Rectangle<float> Timeline::rowBounds (int i) const
@@ -400,7 +404,7 @@ void Timeline::paint (juce::Graphics& g)
 
     // ---- lanes (all the same comfortable height; scroll with the mouse wheel when there are many)
     {
-        const float h = rows.empty() ? 0.0f : juce::jlimit (84.0f, 150.0f, (lanes.getHeight() - (showsAddRow() ? addRowH : 0.0f)) / (float) rows.size());
+        const float h = rows.empty() ? 0.0f : juce::jlimit (minLaneH, maxLaneH, (lanes.getHeight() - (showsAddRow() ? addRowH : 0.0f)) / (float) rows.size());
         const float content = h * (float) rows.size() + (showsAddRow() ? addRowH : 0.0f);
         scrollY = juce::jlimit (0.0f, juce::jmax (0.0f, content - lanes.getHeight()), scrollY);
     }
@@ -580,6 +584,7 @@ void Timeline::seekFrom (const juce::MouseEvent& e)
 void Timeline::mouseDown (const juce::MouseEvent& e)
 {
     if (compact) { seekFrom (e); return; }
+    if (editable) grabKeyboardFocus();   // Delete / Backspace remove the selected part
     if (e.position.y < laneArea.getY() - rulerH) return;   // the edit bar (its buttons handle themselves)
     if (e.position.x >= headerW)
     {
@@ -838,4 +843,19 @@ void Timeline::showTrackMenu (int i)
         }
         self.repaint();
     });
+}
+
+void Timeline::deleteSelection()
+{
+    if (! hasSelection() || engine.getSelectedTake() < 0 || engine.getState() == AudioEngine::State::Recording) return;
+    // on one track: that part of that track goes (the song keeps its length and timing); on the ruler: removed from every track
+    edit (selTrack >= 0 ? TimelineEdit::Silence : TimelineEdit::Cut);
+}
+
+bool Timeline::keyPressed (const juce::KeyPress& k)
+{
+    if (editable && (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && hasSelection()) { deleteSelection(); return true; }
+    if (editable && k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { engine.undoEdit(); selA = selB = -1; return true; }
+    if (editable && k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { engine.redoEdit(); selA = selB = -1; return true; }
+    return false;
 }

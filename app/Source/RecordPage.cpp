@@ -1,5 +1,6 @@
 #include "VideoTools.h"
 #include "Pages.h"
+#include "SettingsIO.h"
 
 using namespace spasix;
 
@@ -621,6 +622,7 @@ void RecordPage::timerCallback()
         if (proInterface) timeline.onAddTrack = [this] { addTrack(); }; else timeline.onAddTrack = nullptr;
         resized();
     }
+    followInterface();
     if (engine.getState() == AudioEngine::State::Stopped)
     {
         checkInputs();
@@ -988,6 +990,33 @@ namespace
             case S::AcousticGuitarMic: return "Acoustic Guitar";
             default:                   return "Instrument";
         }
+    }
+}
+
+void RecordPage::followInterface()
+{
+    // only between recordings, never while you build a song track by track
+    if (engine.getState() != AudioEngine::State::Stopped || engine.isLayerMode()) return;
+    auto* props = Theme::settings();
+    const auto& now = engine.getSession();
+    const bool laptopSession = now.tracks.size() == 1 && (now.mode == spasix::RecordingMode::QuickSketch || now.mode == spasix::RecordingMode::OneMic);
+    if (! proInterface && ! laptopSession)
+    {
+        // the laptop's mic can't give separate tracks: one track, and your own setup is kept for when the interface is back
+        if (props != nullptr) { props->setValue ("sessionBeforeLaptop", juce::JSON::toString (SettingsIO::toVar (now), true)); props->saveIfNeeded(); }
+        auto s = spasix::SessionSetup::defaultsFor (spasix::RecordingMode::QuickSketch);
+        s.tracks[0].name = "Laptop mic";
+        s.bpm = now.bpm;
+        engine.setSession (s);
+        stateLabel.setText ("LAPTOP MIC - ONE TRACK", juce::dontSendNotification);
+    }
+    else if (proInterface && laptopSession && props != nullptr && props->containsKey ("sessionBeforeLaptop"))
+    {
+        // the interface is back: your tracks are back
+        auto s = SettingsIO::sessionFromVar (juce::JSON::parse (props->getValue ("sessionBeforeLaptop")));
+        props->removeValue ("sessionBeforeLaptop");
+        props->saveIfNeeded();
+        if (! s.tracks.empty()) { s.bpm = now.bpm; engine.setSession (s); stateLabel.setText ("INTERFACE FOUND - YOUR TRACKS ARE BACK", juce::dontSendNotification); }
     }
 }
 

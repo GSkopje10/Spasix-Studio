@@ -3,6 +3,7 @@
 #include "ExportPlace.h"
 #include "SettingsIO.h"
 #include "MixSummary.h"
+#include "Styles.h"
 #include "spasix/SongPolish.h"
 
 using namespace spasix;
@@ -75,8 +76,9 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     target.onChange = [this] { push(); };
 
     // ---- mastering templates: a finished sound in one click (then fine-tune the knobs)
-    templateBox.setTextWhenNothingSelected ("Mastering template...");
-    templateBox.setTooltip ("Ready-made masters. Pick one, press Play, then fine-tune any knob. 'Save as my template' keeps your own.");
+    templateBox.setTextWhenNothingSelected ("Master style...");
+    templateBox.setTooltip ("The finish of the WHOLE song (loudness, glue, warmth, width) - not the presets on your tracks. "
+                            "Your song style (step 1) already chose one; change it only if you want a different finish.");
     fillTemplates();
     templateBox.onChange = [this] { applyTemplate (templateBox.getSelectedId()); };
     addAndMakeVisible (templateBox);
@@ -212,23 +214,6 @@ void MasterPage::syncKnobs()
     meter.setTarget (s.target == MasterTarget::Custom ? s.customLufs : targetLufs (s.target));
 }
 
-namespace
-{
-    struct MasterTemplate { const char* name; MasterTarget target; float lufs, ceiling, glue, warmth, bright, low, width; };
-    // built-in masters; "VIP" ones are tuned to this singer's acoustic songs (pickup guitar a little boomy, voice dark)
-    const MasterTemplate builtInTemplates[] = {
-        { "VIP Acoustic - your sound (streaming)",  MasterTarget::Spotify,     -14.0f, -1.0f, 0.35f, 0.25f,  0.15f, -0.10f, 1.05f },
-        { "VIP Warm Ballad",                         MasterTarget::Spotify,     -14.0f, -1.0f, 0.30f, 0.35f, -0.05f,  0.05f, 1.15f },
-        { "VIP Live / Unplugged (natural)",          MasterTarget::Spotify,     -15.0f, -1.0f, 0.20f, 0.20f,  0.05f, -0.05f, 1.00f },
-        { "Pop Radio (bright, wide)",                MasterTarget::AppleMusic,  -12.0f, -1.0f, 0.60f, 0.20f,  0.25f,  0.15f, 1.25f },
-        { "Loud & Punchy (-9 LUFS)",                 MasterTarget::Custom,       -9.0f, -0.8f, 0.70f, 0.30f,  0.15f,  0.20f, 1.15f },
-        { "Clean & Open (gentle, dynamic)",          MasterTarget::Spotify,     -16.0f, -1.0f, 0.15f, 0.10f,  0.10f,  0.00f, 1.05f },
-        { "Social media / phone speakers",           MasterTarget::SocialMedia, -14.0f, -1.0f, 0.55f, 0.25f,  0.20f, -0.20f, 1.00f },
-        { "Dark & Vintage (tape)",                   MasterTarget::Spotify,     -14.0f, -1.0f, 0.45f, 0.60f, -0.30f,  0.10f, 1.10f },
-    };
-    constexpr int builtInCount = (int) (sizeof (builtInTemplates) / sizeof (builtInTemplates[0]));
-}
-
 juce::File MasterPage::templateFolder() const
 {
     return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("SpasiX Studio").getChildFile ("Master Templates");
@@ -237,8 +222,8 @@ juce::File MasterPage::templateFolder() const
 void MasterPage::fillTemplates()
 {
     templateBox.clear (juce::dontSendNotification);
-    templateBox.addSectionHeading ("SpasiX templates");
-    for (int i = 0; i < builtInCount; ++i) templateBox.addItem (builtInTemplates[i].name, 1 + i);
+    templateBox.addSectionHeading ("The finish of the whole song (master style)");
+    for (int i = 0; i < Styles::masterTemplateCount; ++i) templateBox.addItem (Styles::masterTemplates[i].name, 1 + i);
     const auto mine = templateFolder().findChildFiles (juce::File::findFiles, false, "*.json");
     if (! mine.isEmpty())
     {
@@ -280,7 +265,7 @@ void MasterPage::applyTemplate (int id)
     }
     else
     {
-        const auto& t = builtInTemplates[juce::jlimit (0, builtInCount - 1, id - 1)];
+        const auto& t = Styles::masterTemplates[juce::jlimit (0, Styles::masterTemplateCount - 1, id - 1)];
         s.target = t.target; s.customLufs = t.lufs; s.ceilingDb = t.ceiling; s.glue = t.glue; s.warmth = t.warmth;
         s.brightness = t.bright; s.lowEnd = t.low; s.width = t.width;
     }
@@ -352,6 +337,9 @@ void MasterPage::push()
 
 void MasterPage::timerCallback()
 {
+    // the song style (step 1) already decided the finish: show it, so nothing looks unchosen
+    if (templateBox.getSelectedId() == 0 && Styles::current() >= 0)
+        templateBox.setSelectedId (Styles::styles[Styles::current()].master + 1, juce::dontSendNotification);
     updateExportButton();
     {
         // nothing recorded or loaded: nothing to master or export

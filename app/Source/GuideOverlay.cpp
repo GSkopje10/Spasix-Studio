@@ -93,7 +93,7 @@ namespace
                 { "Guitar only", "Lay down the music first", Theme::Icon::Guitar, RecordingMode::GuitarOnly, false, Theme::green },
                 { "Sing over a backing track", "Karaoke-style: load a track and sing on top", Theme::Icon::Karaoke, RecordingMode::VocalOnly, true, Theme::cyan },
                 { "Live: one mic for both", "Voice and guitar together through one mic", Theme::Icon::OneMic, RecordingMode::OneMic, false, Theme::gold },
-                { "Quick idea", "Laptop or phone mic, no setup", Theme::Icon::Phone, RecordingMode::QuickSketch, false, Theme::cyan },
+                { "Laptop / internal mic", "No interface needed - one track, demo quality", Theme::Icon::Phone, RecordingMode::QuickSketch, false, Theme::cyan },
             };
             for (const auto& c : list)
             {

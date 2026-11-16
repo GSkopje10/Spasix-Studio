@@ -2,12 +2,15 @@
 
 // ======================================================================= tab strip
 
-TabStrip::TabStrip() { startTimerHz (60); }
+TabStrip::TabStrip() { startTimerHz (24); }
 
 juce::Rectangle<float> TabStrip::tabBounds (int i) const
 {
-    const float w = juce::jmin (175.0f, (float) getWidth() / (float) names.size());
-    return { (float) i * w, 0.0f, w, (float) getHeight() };
+    const float gap = 10.0f;
+    const float w = juce::jmin (210.0f, ((float) getWidth() - gap * (float) (names.size() - 1)) / (float) juce::jmax (1, names.size()));
+    const float total = w * (float) names.size() + gap * (float) (names.size() - 1);
+    const float x0 = ((float) getWidth() - total) * 0.5f;
+    return { x0 + (float) i * (w + gap), 4.0f, w, (float) getHeight() - 8.0f };
 }
 
 void TabStrip::setCurrent (int i)
@@ -18,8 +21,8 @@ void TabStrip::setCurrent (int i)
 
 void TabStrip::timerCallback()
 {
-    const float target = (float) current;
-    if (std::abs (indicator - target) > 0.001f) { indicator += (target - indicator) * 0.2f; repaint(); }
+    indicator = (float) current;
+    repaint();   // the open step breathes softly
 }
 
 void TabStrip::mouseMove (const juce::MouseEvent& e)
@@ -35,27 +38,100 @@ void TabStrip::mouseUp (const juce::MouseEvent& e)
         if (tabBounds (i).contains (e.position)) { setCurrent (i); repaint(); }
 }
 
+namespace
+{
+    /** Each step of the studio has its own colour and symbol. */
+    juce::Colour tabColour (const juce::String& n)
+    {
+        if (n.startsWithIgnoreCase ("Style"))  return Theme::magenta;
+        if (n.startsWithIgnoreCase ("Setup"))  return Theme::cyan;
+        if (n.startsWithIgnoreCase ("Record")) return Theme::red;
+        if (n.startsWithIgnoreCase ("Mix"))    return Theme::violet;
+        if (n.startsWithIgnoreCase ("Master")) return Theme::gold;
+        return Theme::green;   // Pool
+    }
+
+    void tabIcon (juce::Graphics& g, const juce::String& n, juce::Rectangle<float> r)
+    {
+        juce::Path p;
+        const auto c = r.getCentre();
+        const float s = juce::jmin (r.getWidth(), r.getHeight());
+        if (n.startsWithIgnoreCase ("Style"))          // a sparkle
+        {
+            for (int k = 0; k < 4; ++k)
+            {
+                const float a = juce::MathConstants<float>::halfPi * (float) k;
+                p.addTriangle (c.x, c.y, c.x + std::cos (a - 0.35f) * s * 0.16f, c.y + std::sin (a - 0.35f) * s * 0.16f, c.x + std::cos (a) * s * 0.5f, c.y + std::sin (a) * s * 0.5f);
+                p.addTriangle (c.x, c.y, c.x + std::cos (a + 0.35f) * s * 0.16f, c.y + std::sin (a + 0.35f) * s * 0.16f, c.x + std::cos (a) * s * 0.5f, c.y + std::sin (a) * s * 0.5f);
+            }
+            g.fillPath (p);
+        }
+        else if (n.startsWithIgnoreCase ("Setup"))     // a plug / cable
+        {
+            g.fillRoundedRectangle (juce::Rectangle<float> (s * 0.5f, s * 0.42f).withCentre ({ c.x, c.y - s * 0.05f }), 3.0f);
+            g.fillRect (juce::Rectangle<float> (s * 0.08f, s * 0.2f).withCentre ({ c.x - s * 0.12f, c.y - s * 0.34f }));
+            g.fillRect (juce::Rectangle<float> (s * 0.08f, s * 0.2f).withCentre ({ c.x + s * 0.12f, c.y - s * 0.34f }));
+            g.fillRect (juce::Rectangle<float> (s * 0.1f, s * 0.3f).withCentre ({ c.x, c.y + s * 0.3f }));
+        }
+        else if (n.startsWithIgnoreCase ("Record"))    // the red dot
+            g.fillEllipse (juce::Rectangle<float> (s * 0.7f, s * 0.7f).withCentre (c));
+        else if (n.startsWithIgnoreCase ("Mix"))       // three faders
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                const float x = c.x + (float) (k - 1) * s * 0.3f;
+                g.fillRect (juce::Rectangle<float> (s * 0.06f, s * 0.9f).withCentre ({ x, c.y }));
+                g.fillRoundedRectangle (juce::Rectangle<float> (s * 0.22f, s * 0.14f).withCentre ({ x, c.y + (k == 0 ? 0.2f : k == 1 ? -0.22f : 0.05f) * s }), 2.0f);
+            }
+        }
+        else if (n.startsWithIgnoreCase ("Master"))    // a crown
+        {
+            p.startNewSubPath (c.x - s * 0.45f, c.y + s * 0.3f);
+            p.lineTo (c.x - s * 0.45f, c.y - s * 0.25f); p.lineTo (c.x - s * 0.2f, c.y + s * 0.02f);
+            p.lineTo (c.x, c.y - s * 0.38f); p.lineTo (c.x + s * 0.2f, c.y + s * 0.02f);
+            p.lineTo (c.x + s * 0.45f, c.y - s * 0.25f); p.lineTo (c.x + s * 0.45f, c.y + s * 0.3f);
+            p.closeSubPath();
+            g.fillPath (p);
+        }
+        else                                            // the pool: stacked takes
+            for (int k = 0; k < 3; ++k)
+                g.fillRoundedRectangle (juce::Rectangle<float> (s * (0.9f - 0.12f * (float) k), s * 0.18f).withCentre ({ c.x, c.y + (float) (1 - k) * s * 0.28f }), 2.0f);
+    }
+}
+
 void TabStrip::paint (juce::Graphics& g)
 {
+    const float pulse = 0.5f + 0.5f * std::sin ((float) juce::Time::getMillisecondCounter() * 0.004f);
     for (int i = 0; i < names.size(); ++i)
     {
         auto r = tabBounds (i);
-        const bool on = i == current;
-        g.setColour (on ? Theme::gold : (i == hover ? Theme::text : Theme::textDim));
-        g.setFont (Theme::font (11.0f, true));
-        g.drawText (juce::String (i + 1).paddedLeft ('0', 2), r.removeFromTop (r.getHeight() * 0.42f), juce::Justification::centredBottom);
-        g.setFont (Theme::display (15.0f));
-        g.drawText (names[i].toUpperCase(), r.withTrimmedBottom (8), juce::Justification::centredTop);
-    }
+        const bool on = i == current, over = i == hover;
+        const auto col = tabColour (names[i]);
+        if (on) Theme::drawGlow (g, r, col, 10.0f + 4.0f * pulse, 0.55f + 0.25f * pulse);
+        // the box: filled when it's the open step, a coloured frame otherwise
+        if (on)
+        {
+            juce::ColourGradient grad (col.brighter (0.15f), r.getX(), r.getY(), col.darker (0.35f), r.getRight(), r.getBottom(), false);
+            g.setGradientFill (grad);
+        }
+        else g.setColour (col.withAlpha (over ? 0.20f : 0.09f));
+        g.fillRoundedRectangle (r, 12.0f);
+        g.setColour (col.withAlpha (on ? 1.0f : over ? 0.8f : 0.45f));
+        g.drawRoundedRectangle (r.reduced (0.75f), 12.0f, on ? 2.0f : 1.4f);
 
-    // gliding underline
-    auto first = tabBounds (0);
-    auto ind = juce::Rectangle<float> (first.getWidth() * 0.5f, 3.0f)
-                   .withCentre ({ first.getWidth() * (indicator + 0.5f), (float) getHeight() - 3.0f });
-    Theme::drawGlow (g, ind, Theme::gold, 6.0f, 0.9f);
-    juce::ColourGradient grad (Theme::violet, ind.getX(), 0, Theme::gold, ind.getRight(), 0, false);
-    g.setGradientFill (grad);
-    g.fillRoundedRectangle (ind, 1.5f);
+        const auto ink = on ? Theme::textOn (col) : (over ? Theme::text : col.darker (Theme::currentTheme() == 1 ? 0.25f : 0.0f));
+        auto inner = r.reduced (12.0f, 6.0f);
+        auto iconArea = inner.removeFromLeft (inner.getHeight() * 0.62f);
+        g.setColour (ink);
+        tabIcon (g, names[i], iconArea.withSizeKeepingCentre (iconArea.getWidth(), iconArea.getWidth()));
+        inner.removeFromLeft (8.0f);
+        g.setFont (Theme::font (10.5f, true));
+        g.setColour (ink.withAlpha (0.75f));
+        g.drawText ("STEP " + juce::String (i + 1), inner.removeFromTop (inner.getHeight() * 0.42f), juce::Justification::bottomLeft);
+        g.setColour (ink);
+        g.setFont (Theme::display (15.5f));
+        g.drawFittedText (names[i].toUpperCase(), inner.toNearestInt(), juce::Justification::topLeft, 1, 0.8f);
+    }
 }
 
 // ======================================================================= main component
@@ -64,7 +140,8 @@ MainComponent::MainComponent()
     : meterL ([this] { return engine.getMasterPeakL(); }, false),
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
-    pages = { &setup, &record, &sound, &master, &pool };
+    pages = { &style, &setup, &record, &sound, &master, &pool };
+    style.onNext = [this] { goTo (mode == Mode::Import ? (juce::Component*) &sound : (juce::Component*) &setup); };
     pool.onOpenTake = [this] { goTo (&sound); };
     for (auto* p : pages) addChildComponent (p);
     addAndMakeVisible (tabs);
@@ -155,7 +232,11 @@ MainComponent::MainComponent()
     // look for a newer version a few seconds after start
     juce::Timer::callAfterDelay (4000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->checkForUpdate (false); });
 
-    recButton.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.3f));
+    recButton.setTooltip ("Record (R)");
+    toStartButton.setTooltip ("Back to the start of the song (Home key)");
+    toStartButton.onClick = [this] { engine.setPositionSec (0.0); };
+    addAndMakeVisible (toStartButton);
+    juce::Desktop::getInstance().addFocusChangeListener (this);
     recButton.onClick = [this]
     {
         const auto st = engine.getState();
@@ -163,7 +244,6 @@ MainComponent::MainComponent()
         else engine.startRecording();
     };
     // the ONE transport: every tab plays the same song from the same place
-    playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     playButton.setTooltip ("Play / Pause (Space). Pause stays where it is, Play carries on. The same everywhere: switch tabs while it plays.");
     playButton.onClick = [this]
     {
@@ -260,6 +340,7 @@ void MainComponent::saveSettings()
 
 MainComponent::~MainComponent()
 {
+    juce::Desktop::getInstance().removeFocusChangeListener (this);
     saveSettings();   // the song itself is saved (or not) by the quit question; a safety copy stays either way
     if (engine.consumeMixDirty()) engine.autosaveMix();
     engine.removeChangeListener (this);
@@ -284,6 +365,20 @@ void MainComponent::requestQuit (std::function<void()> quit)
         else return;
         quit();
     }), true);
+}
+
+void MainComponent::globalFocusChanged (juce::Component* focused)
+{
+    // Space must always play / stop: a clicked button, slider, list or menu never keeps the keyboard -
+    // only places you type in (names) and the instrument keyboard do
+    if (focused == nullptr || focused == this || ! isParentOf (focused)) return;
+    for (auto* c = focused; c != nullptr && c != this; c = c->getParentComponent())
+        if (dynamic_cast<juce::TextEditor*> (c) != nullptr       // typing a name
+            || dynamic_cast<Timeline*> (c) != nullptr            // Delete / Ctrl+Z there - Space still reaches us
+            || dynamic_cast<InstrumentPanel*> (c) != nullptr)    // playing notes on the computer keys
+            return;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::MessageManager::callAsync ([safe] { if (safe != nullptr && safe->isShowing()) safe->grabKeyboardFocus(); });
 }
 
 void MainComponent::askKeepTheme (int previous)
@@ -424,15 +519,15 @@ void MainComponent::setMode (Mode m)
     if (m == Mode::Home) { for (auto* p : pages) p->setVisible (false); home.toFront (false); }
     const bool rec = m == Mode::Record;
     sound.setSongMode (m == Mode::Import);
-    if (rec)       { modePages = { &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Setup", "Record", "Mix", "Master & Export", "Pool" }); }
-    else if (m == Mode::Import) { modePages = { &sound, &master, &pool }; tabs.setNames ({ "Mix", "Master & Export", "Pool" }); }
+    if (rec)       { modePages = { &style, &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Style", "Setup", "Record", "Mix", "Master & Export", "Pool" }); }
+    else if (m == Mode::Import) { modePages = { &style, &sound, &master, &pool }; tabs.setNames ({ "Style", "Mix", "Master & Export", "Pool" }); }
     else modePages.clear();
-    for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
+    for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &toStartButton, &fxButton, &overview,
                                                              &transportInfo, &meterL, &meterR, &homeButton, &saveButton, &volume, &volumeLabel })
         c->setVisible (m != Mode::Home);
     recButton.setVisible (false);
     guideButton.setVisible (rec);
-    if (m != Mode::Home) tabs.setCurrent (0);
+    if (m != Mode::Home) tabs.setCurrent (Styles::current() >= 0 ? 1 : 0);   // the Style step first, until you've chosen one
     if (rec && props().getBoolValue ("showGuide", true) && engine.getTakes().isEmpty())
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->guide->open(); });
     resized();
@@ -468,6 +563,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         engine.getState() == AudioEngine::State::Stopped ? engine.startPlayback() : engine.pause();
         return true;
     }
+    if (k == juce::KeyPress::homeKey) { engine.setPositionSec (0.0); return true; }
     if ((k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') && recButton.isVisible()) { recButton.triggerClick(); return true; }
     if (k.getTextCharacter() == 'b' || k.getTextCharacter() == 'B') { fxButton.triggerClick(); return true; }
     if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveProject(); return true; }
@@ -495,8 +591,8 @@ void MainComponent::timerCallback()
     transportInfo.setColour (juce::Label::textColourId, st == AudioEngine::State::Recording ? Theme::red : Theme::text);
     recButton.setToggleState (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn, juce::dontSendNotification);
     {
-        const juce::String pt = st == AudioEngine::State::Playing ? "Pause" : "Play";
-        if (playButton.getButtonText() != pt) playButton.setButtonText (pt);
+        const bool pl = st == AudioEngine::State::Playing;
+        if (playButton.playing != pl) { playButton.playing = pl; playButton.repaint(); }
     }
 
     // only the background strip in the header animates every frame - keeps CPU low
@@ -548,6 +644,12 @@ void MainComponent::updateNextStep()
 
     if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn)
         text = "Recording... sing / play now. Press Space or Stop when you're done.";
+    else if (page == &style)
+    {
+        text = "Step 1: pick the sound of your song (or let the AI decide). It sets the presets and the master for every take.";
+        button = mode == Mode::Import ? "Next: Mix" : "Next: Setup";
+        nextAction = [this] { goTo (mode == Mode::Import ? (juce::Component*) &sound : (juce::Component*) &setup); };
+    }
     else if (mode == Mode::Import)
     {
         if (page == &sound)
@@ -581,7 +683,7 @@ void MainComponent::updateNextStep()
         {
             text = haveTake ? (autoNote.isNotEmpty() ? autoNote : juce::String ("Got a take you like? Make it sound great on the Mix tab."))
                             : "Press the big REC button (or R) and perform.";
-            button = haveTake ? "Next: Sound" : "";
+            button = haveTake ? "Next: Mix" : "";
             if (haveTake) nextAction = [this] { goTo (&sound); };
         }
         else if (page == &sound)
@@ -689,8 +791,8 @@ void MainComponent::resized()
     auto r = getLocalBounds();
     header = r.removeFromTop (64);
     transport = r.removeFromBottom (56);
-    auto tabArea = r.removeFromTop (54);
-    tabs.setBounds (tabArea.withSizeKeepingCentre (juce::jmin (175 * juce::jmax (1, (int) modePages.size()), tabArea.getWidth()), tabArea.getHeight()));
+    auto tabArea = r.removeFromTop (62);
+    tabs.setBounds (tabArea.reduced (16, 0).withSizeKeepingCentre (juce::jmin (220 * juce::jmax (1, (int) modePages.size()), tabArea.getWidth() - 32), tabArea.getHeight()));
     nextBar = r.removeFromTop (44).reduced (16, 4);
     {
         auto nb = nextBar;
@@ -713,10 +815,14 @@ void MainComponent::resized()
     deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
 
     auto t2 = transport.reduced (16, 10);
-    if (recButton.isVisible()) { recButton.setBounds (t2.removeFromLeft (90)); t2.removeFromLeft (8); }
-    playButton.setBounds (t2.removeFromLeft (110));
+    // the transport, always in the same place: |< start   > play / pause   [] stop   o REC
+    toStartButton.setBounds (t2.removeFromLeft (96).reduced (0, 2));
     t2.removeFromLeft (6);
-    stopButton.setBounds (t2.removeFromLeft (84));
+    playButton.setBounds (t2.removeFromLeft (120).reduced (0, 2));
+    t2.removeFromLeft (6);
+    stopButton.setBounds (t2.removeFromLeft (100).reduced (0, 2));
+    t2.removeFromLeft (6);
+    if (recButton.isVisible()) { recButton.setBounds (t2.removeFromLeft (100).reduced (0, 2)); t2.removeFromLeft (6); }
     t2.removeFromLeft (8);
     fxButton.setBounds (t2.removeFromLeft (190));
     t2.removeFromLeft (16);

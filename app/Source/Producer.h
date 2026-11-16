@@ -6,6 +6,7 @@
 #include "spasix/SongPolish.h"
 #include "spasix/ToneMatch.h"
 #include "spasix/Detect.h"
+#include "Styles.h"
 
 /** The AI Producer: one click (or none - hands-free) from a dry take to a finished, exported song.
     1. trims the silence before you start and after you finish (non-destructive),
@@ -255,8 +256,13 @@ private:
                 auto m = spasix::suggestMaster (mix.getReadPointer (0), mix.getReadPointer (mix.getNumChannels() > 1 ? 1 : 0), mix.getNumSamples(),
                                                 engine.getSampleRate(), target, why);
                 m.customLufs = engine.getMasterSettings().customLufs;
+                // your song style decides the flavour of the finish; the AI's measurements stay underneath
+                const int style = Styles::current();
+                if (style >= 0) Styles::applyTemplate (m, Styles::styles[style].master);
                 onMessageThread ([this, m] { engine.setMasterSettings (m); engine.setMasterPreview (true); });
-                done.add ("Mastered for " + juce::String (spasix::toString (target)));
+                done.add (Styles::current() >= 0 ? "Mastered in your style: " + juce::String (Styles::styles[Styles::current()].name)
+                                                 + " (" + Styles::masterTemplates[Styles::styles[Styles::current()].master].name + ")"
+                                                 : "Mastered for " + juce::String (spasix::toString (target)));
             }
         }
 

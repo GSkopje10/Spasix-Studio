@@ -21,17 +21,19 @@ class ModeCard : public juce::Component, private juce::Timer
 public:
     ModeCard (spasix::RecordingMode m);
     void paint (juce::Graphics&) override;
-    void mouseUp (const juce::MouseEvent&) override       { if (onClick) onClick(); }
+    void mouseUp (const juce::MouseEvent&) override       { if (! available) { if (onBlocked) onBlocked(); } else if (onClick) onClick(); }
     void mouseEnter (const juce::MouseEvent&) override    { hover = true; }
     void mouseExit (const juce::MouseEvent&) override     { hover = false; }
     void setSelected (bool s)                             { selected = s; }
+    /** Greyed out when the audio interface it needs isn't connected. */
+    void setAvailable (bool a)                            { if (a != available) { available = a; repaint(); } }
 
-    std::function<void()> onClick;
+    std::function<void()> onClick, onBlocked;
     spasix::RecordingMode mode;
 
 private:
     void timerCallback() override;
-    bool selected = false, hover = false;
+    bool selected = false, hover = false, available = true;
     float glow = 0, phase = 0;
 };
 
@@ -214,6 +216,7 @@ private:
     juce::TextButton findInterfaceButton { "Find my interface" };
     bool proInterface = true;
     std::unique_ptr<juce::Timer> scanWatcher;
+    void followInterface();   // no interface: one laptop track; interface back: your own tracks again
 public:
     /** True once after a hands-free take stopped by itself (the main window then runs the AI Producer). */
     bool takeHandsFreeDone()                                        { const bool d = handsFreeDone; handsFreeDone = false; return d; }

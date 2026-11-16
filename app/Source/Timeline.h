@@ -15,6 +15,10 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    /** How tall each lane may be (Record: big lanes; Mix: compact so the rest of the page has room). */
+    void setLaneHeightRange (float minH, float maxH) { minLaneH = minH; maxLaneH = maxH; repaint(); }
+    void deleteSelection();
 
     /** The "+ Add track" lane under the tracks calls this (Record tab). */
     std::function<void()> onAddTrack;
@@ -82,10 +86,11 @@ private:
     float scrollY = 0;                          // the lanes scroll when there are many tracks
     juce::Rectangle<float> rulerArea;
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, zoomFit { "Whole song" }, cutButton { "Cut out" }, silenceButton { "Silence" },
-                     keepButton { "Keep only this" }, fadeInButton { "Fade in" }, fadeOutButton { "Fade out" }, undoButton { "Undo" }, redoButton { "Redo" },
+                     keepButton { "Keep only this" }, deleteButton { "Delete" }, fadeInButton { "Fade in" }, fadeOutButton { "Fade out" }, undoButton { "Undo" }, redoButton { "Redo" },
                      duplicateButton { "Duplicate" };
     juce::Label selInfo;
     static constexpr float barH = 34.0f;
     std::vector<float> hist;
     static constexpr float headerW = 236.0f, rulerH = 24.0f, addRowH = 46.0f;
+    float minLaneH = 84.0f, maxLaneH = 150.0f;
 };

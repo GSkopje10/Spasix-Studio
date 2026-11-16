@@ -21,6 +21,7 @@ void ModeCard::timerCallback()
 
 void ModeCard::paint (juce::Graphics& g)
 {
+    if (! available) g.beginTransparencyLayer (0.38f);   // needs the interface: greyed out
     auto r = getLocalBounds().toFloat().reduced (10.0f);
     const auto accent = Theme::accentFor (mode);
 
@@ -38,17 +39,18 @@ void ModeCard::paint (juce::Graphics& g)
     g.setColour (selected ? accent : Theme::text);
     g.setFont (Theme::display (19.0f));
     const char* title = mode == RecordingMode::Band ? "Full studio / band" : mode == RecordingMode::SplitRig ? "Vocals + Guitar" : mode == RecordingMode::VocalOnly ? "Vocals only"
-                      : mode == RecordingMode::GuitarOnly ? "Guitar only" : mode == RecordingMode::OneMic ? "One mic for both" : "Quick idea";
+                      : mode == RecordingMode::GuitarOnly ? "Guitar only" : mode == RecordingMode::OneMic ? "One mic for both" : "Laptop mic";
     const char* sub = mode == RecordingMode::Band ? "Any instruments, as many tracks as you need - record together, then add parts"
                     : mode == RecordingMode::SplitRig ? "Vocal mic and guitar on two Scarlett inputs - two clean tracks"
                     : mode == RecordingMode::VocalOnly ? "Just your voice (or sing over a backing track)"
                     : mode == RecordingMode::GuitarOnly ? "Just the guitar - add vocals in the next take"
                     : mode == RecordingMode::OneMic ? "Voice and guitar together on one mic"
-                                                    : "Laptop mic, no setup - for catching ideas";
+                                                    : "No interface needed - one track, demo quality";
     g.drawText (title, inner.removeFromTop (26), juce::Justification::centred);
     g.setColour (Theme::textDim);
     g.setFont (Theme::font (14.5f));
-    g.drawFittedText (sub, inner.toNearestInt(), juce::Justification::centredTop, 3, 1.0f);
+    g.drawFittedText (available ? juce::String (sub) : juce::String ("Connect your audio interface to use this"), inner.toNearestInt(), juce::Justification::centredTop, 3, 1.0f);
+    if (! available) g.endTransparencyLayer();
 }
 
 // ======================================================================= headphone delay test
@@ -196,6 +198,12 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
     {
         auto* c = cards.add (new ModeCard (m));
         c->onClick = [this, m] { selectMode (m); };
+        c->onBlocked = []
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Connect your audio interface first",
+                "This needs your Focusrite (or another audio interface / USB mic): each mic and instrument gets its own track.\n\n"
+                "Plug it in with the USB cable and press 'Find my interface' below. Until then you can record with 'Laptop / internal mic' - one track, demo quality.");
+        };
         addAndMakeVisible (c);
     }
 
@@ -443,6 +451,7 @@ void SetupPage::showInterfaceState()
         c->setVisible (showRouting);
     if (! showRouting) for (juce::Component* c : { (juce::Component*) &addButton, (juce::Component*) &swapButton, (juce::Component*) &detectButton })
         c->setVisible (false);
+    for (auto* c : cards) c->setAvailable (pro || c->mode == RecordingMode::QuickSketch);
     noInterfaceText.setVisible (! pro);
     findInterface.setVisible (! pro);
     laptopAnyway.setVisible (! pro && ! laptopMode);

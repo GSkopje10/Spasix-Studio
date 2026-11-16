@@ -525,6 +525,7 @@ private:
 SoundPage::SoundPage (AudioEngine& e) : engine (e)
 {
     timeline.setEditable (true);
+    timeline.setLaneHeightRange (40.0f, 80.0f);   // compact here: the tracks and effects below need the room
     playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     playButton.onClick = [this] { engine.startPlayback(); };
     stopButton.onClick = [this] { engine.stop(); };
@@ -650,7 +651,7 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     trackView.setViewedComponent (&trackHolder, false);
     trackView.setScrollBarsShown (true, false);
     moduleView.setViewedComponent (&moduleHolder, false);
-    moduleView.setScrollBarsShown (false, true);
+    moduleView.setScrollBarsShown (true, false);   // effects wrap into rows - never sideways
     addEffect.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     addEffect.onClick = [this] { addEffectMenu(); };
     saveVersion.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.55f));
@@ -1027,10 +1028,18 @@ void SoundPage::rebuildModules()
 
 void SoundPage::layoutModules()
 {
-    int x = 0;
-    const int h = juce::jmax (120, moduleView.getHeight() - 14);
-    for (auto* c : moduleCards) { const int w = c->preferredWidth(); c->setBounds (x, 0, w, h); x += w + 8; }
-    moduleHolder.setSize (juce::jmax (x, moduleView.getWidth()), h);
+    // every effect visible: they flow left to right and wrap onto the next row (knobs shrink a little when needed)
+    const int viewW = juce::jmax (300, moduleView.getWidth() - moduleView.getScrollBarThickness() - 2);
+    const int rowH = 150;
+    int x = 0, y = 0;
+    for (auto* c : moduleCards)
+    {
+        const int w = juce::jmin (viewW, juce::jmax (220, c->preferredWidth() * 80 / 86));
+        if (x > 0 && x + w > viewW) { x = 0; y += rowH + 8; }
+        c->setBounds (x, y, w, rowH);
+        x += w + 8;
+    }
+    moduleHolder.setSize (viewW, juce::jmax (moduleView.getHeight(), y + rowH));
 }
 
 void SoundPage::addEffectMenu()
@@ -1799,7 +1808,7 @@ void SoundPage::aiBackingVocals()
 void SoundPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, tracksPanel.toFloat(), songMode ? "Your song" : "Your tracks", Theme::violet);
-    Theme::drawPanel (g, summaryPanel.toFloat(), "What's on your song", Theme::green);
+    if (! summaryPanel.isEmpty()) Theme::drawPanel (g, summaryPanel.toFloat(), "What's on your song", Theme::green);
     Theme::drawPanel (g, rackPanel.toFloat(), "Effects", Theme::cyan);
     Theme::drawPanel (g, browserPanel.toFloat(), "Presets & effects", Theme::gold);
     if (busy)
@@ -1844,38 +1853,24 @@ void SoundPage::resized()
 
     browserPanel = r.removeFromRight (juce::jlimit (260, 340, r.getWidth() / 4)).withTrimmedLeft (8);
     // lanes big enough to see each track's waveform: ~70 px per lane
+    // the page fits the screen: a compact arrange, every track as a row, the effects with room for their knobs
     const int lanes = juce::jmax (1, (int) trackList().size());
-    timeline.setBounds (r.removeFromTop (juce::jlimit (150, juce::jmax (150, r.getHeight() * 30 / 100), 68 + lanes * 58)));
+    const int total = r.getHeight();
+    timeline.setBounds (r.removeFromTop (juce::jlimit (120, juce::jmax (120, total * 24 / 100), 34 + 24 + lanes * 46 + 8)));
     r.removeFromTop (8);
-    rackPanel = r.removeFromBottom (juce::jmax (250, r.getHeight() * 47 / 100)).withTrimmedTop (4);
+    const int tracksWant = 50 + lanes * 66;
+    rackPanel = r.removeFromBottom (juce::jmax (juce::jmin (360, r.getHeight() - 110), r.getHeight() - tracksWant)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
-    summaryPanel = tracksPanel.removeFromRight (juce::jlimit (280, 440, tracksPanel.getWidth() * 42 / 100));
-    summaryPanel.removeFromLeft (8);
-    {
-        auto sp = summaryPanel.reduced (14, 10).withTrimmedTop (28);
-        bool both = false;
-        const int sel = engine.getSelectedTake();
-        if (! songMode && sel >= 0 && sel < engine.getTakes().size())
-        {
-            bool v = false, g = false;
-            for (auto src : engine.getTakes()[sel].sources)
-            {
-                v |= src == (int) SourceType::Vocal;
-                g |= src == (int) SourceType::AcousticGuitarDI || src == (int) SourceType::AcousticGuitarMic || src == (int) SourceType::ElectricGuitarDI;
-            }
-            both = v && g;
-        }
-        bleedToggle.setVisible (both);
-        if (both) bleedToggle.setBounds (sp.removeFromBottom (24));
-        summary.setBounds (sp);
-    }
+    summaryPanel = {};
+    summary.setVisible (false);       // the tracks show their presets themselves
+    bleedToggle.setVisible (false);   // the guitar comes out of the vocal mic by itself after each take
 
     {
         auto p = tracksPanel.reduced (12, 10).withTrimmedTop (30);
         trackView.setBounds (p);
         // every track visible at once - no scrolling: full cards when there's room, slim one-line rows when not
         const int fit = cards.isEmpty() ? 100 : (p.getHeight() - 6 * (cards.size() - 1)) / cards.size();
-        const int cardH = fit >= 96 ? juce::jmin (104, fit) : juce::jlimit (40, 64, fit);
+        const int cardH = fit >= 96 ? juce::jmin (104, fit) : juce::jlimit (46, 64, fit);
         trackHolder.setSize (p.getWidth() - (cards.size() * (cardH + 6) > p.getHeight() ? trackView.getScrollBarThickness() : 0),
                              juce::jmax (p.getHeight(), cards.size() * (cardH + 6)));
         for (int i = 0; i < cards.size(); ++i) cards[i]->setBounds (0, i * (cardH + 6), trackHolder.getWidth(), cardH);
