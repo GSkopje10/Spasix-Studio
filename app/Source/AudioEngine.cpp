@@ -2,6 +2,7 @@
 #include "VideoTools.h"
 #include "SettingsIO.h"
 #include "spasix/Repair.h"
+#include "spasix/BleedRemoval.h"
 
 #if ! JUCE_WINDOWS
  #include <unistd.h>
@@ -1781,6 +1782,55 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
         if (total.gapsFixed > 0) parts.add (juce::String (total.gapsFixed) + " dropouts filled");
         if (total.noiseReducedDb > 0.5f) parts.add ("background noise -" + juce::String (total.noiseReducedDb, 1) + " dB");
         lines.add (l + (parts.isEmpty() ? juce::String ("already clean - nothing to fix") : parts.joinIntoString (", ")));
+    }
+
+    // ---- the guitar out of the vocal mic: the guitar's own track is the reference (only when both were recorded)
+    {
+        using S = spasix::SourceType;
+        auto isVoice = [] (int s) { return s == (int) S::Vocal || s == (int) S::BackingVocal; };
+        auto isGuitar = [] (int s) { return s == (int) S::AcousticGuitarDI || s == (int) S::AcousticGuitarMic || s == (int) S::ElectricGuitarDI || s == (int) S::ElectricGuitarMic; };
+        int guitar = -1;
+        for (int i = 0; i < t.trackFiles.size() && i < t.sources.size(); ++i) if (isGuitar (t.sources[i])) { guitar = i; break; }
+        auto readMono = [this] (const juce::File& f, double& fs, int& ch, juce::AudioBuffer<float>& b)
+        {
+            std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (f) };
+            if (rd == nullptr) return std::vector<float>();
+            fs = rd->sampleRate; ch = (int) rd->numChannels;
+            b.setSize (ch, (int) rd->lengthInSamples);
+            rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+            std::vector<float> x ((size_t) b.getNumSamples(), 0.0f);
+            for (int c = 0; c < ch; ++c) for (int i = 0; i < b.getNumSamples(); ++i) x[(size_t) i] += b.getSample (c, i) / (float) ch;
+            return x;
+        };
+        if (guitar >= 0)
+        {
+            double gfs = 0; int gch = 0; juce::AudioBuffer<float> gb;
+            const auto g = readMono (t.trackFiles[guitar], gfs, gch, gb);
+            gb.setSize (0, 0);
+            for (int i = 0; i < t.trackFiles.size() && i < t.sources.size() && ! g.empty(); ++i)
+            {
+                if (! isVoice (t.sources[i])) continue;
+                const auto f = t.trackFiles[i];
+                if (progress && ! progress (0.95f, "Taking the guitar out of the " + f.getFileNameWithoutExtension() + " mic...")) return "Stopped - your originals are kept.";
+                double fs = 0; int ch = 0; juce::AudioBuffer<float> b;
+                auto v = readMono (f, fs, ch, b);
+                if (v.empty() || fs != gfs) continue;
+                std::vector<float> before;
+                if (ch > 1) before = v;   // a stereo vocal file: the same change goes onto both sides
+                const auto r = spasix::removeGuitarBleed (v, g, fs);
+                if (! r.applied || r.betweenPhrasesDb > -1.0f) continue;   // the vocal mic hardly heard the guitar: leave it
+                if (ch == 1) b.copyFrom (0, 0, v.data(), b.getNumSamples());
+                else
+                    for (int c = 0; c < ch; ++c)
+                        for (int s = 0; s < b.getNumSamples(); ++s)
+                            b.setSample (c, s, b.getSample (c, s) + v[(size_t) s] - before[(size_t) s]);
+                juce::WavAudioFormat wav;
+                auto w = makeWriter (wav, f, fs, ch, 24);
+                if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples())) return "Couldn't write " + f.getFileName();
+                lines.add (f.getFileNameWithoutExtension() + ": guitar taken out of the vocal mic (" + juce::String (r.betweenPhrasesDb, 1)
+                           + " dB where you don't sing, your voice unchanged)");
+            }
+        }
     }
     return lines.joinIntoString ("\n") + "\nYour untouched originals are kept - 'Restore original' puts them back.";
 }

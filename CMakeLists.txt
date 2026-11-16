@@ -20,6 +20,7 @@ add_library (spasix_core STATIC
     core/src/SongPolish.cpp
     core/src/Music.cpp
     core/src/Repair.cpp
+    core/src/BleedRemoval.cpp
     core/src/ToneMatch.cpp
     core/src/Instruments.cpp
     core/src/Detect.cpp

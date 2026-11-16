@@ -253,8 +253,9 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     monitorFxToggle.setToggleState (engine.isMonitorFx(), juce::dontSendNotification);
     monitorFxToggle.onClick = [this] { engine.setMonitorFx (monitorFxToggle.getToggleState()); };
     autoPresetToggle.setToggleState (Theme::settings() == nullptr || Theme::settings()->getBoolValue ("autoPreset", true), juce::dontSendNotification);
-    autoPresetToggle.setTooltip ("After you stop recording, the AI listens to each track and adds the preset that suits it (natural reverb). "
-                                 "The recording itself stays dry - compare with BEFORE / AFTER, change it on the Mix tab.");
+    autoPresetToggle.setTooltip ("After you stop recording, the AI Producer works on the take by itself: it fills the little cuts the computer left, "
+                                 "takes the guitar out of the vocal mic, puts your favourite preset on (fitted to this recording), sets the levels "
+                                 "and masters it. Your dry originals are always kept - compare with BEFORE / AFTER, change anything on the Mix tab.");
     autoPresetToggle.onClick = [this] { if (auto* p = Theme::settings()) p->setValue ("autoPreset", autoPresetToggle.getToggleState()); };
     captureToggle.setToggleState (engine.isCaptureComputer(), juce::dontSendNotification);
     captureToggle.setTooltip ("Sing karaoke over YouTube: whatever the computer plays (YouTube in your browser, Spotify...) is recorded "

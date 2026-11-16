@@ -3,6 +3,7 @@
 
 #include "spasix/Analysis.h"
 #include "spasix/BleedCanceller.h"
+#include "spasix/BleedRemoval.h"
 #include "spasix/ChannelStrip.h"
 #include "spasix/Loudness.h"
 #include "spasix/Mastering.h"
@@ -312,6 +313,7 @@ int main()
             // the computer dropping 8 ms buffers: holes of exact zeros in the middle of a tone
             std::vector<float> y ((size_t) fs * 2);
             for (size_t i = 0; i < y.size(); ++i) y[i] = 0.3f * (float) std::sin (2.0 * 3.14159265 * 220.0 * (double) i / fs);
+            const auto truth = y;
             for (int h = 0; h < 10; ++h) for (int k = 0; k < 384; ++k) y[(size_t) (fs * 0.1 * (h + 1)) + (size_t) k] = 0.0f;
             const auto holes = repairTrack (y, fs, 0.5f);
             float minAbsRms = 1.0f;
@@ -323,6 +325,16 @@ int main()
             std::printf ("    digital holes: %d of 10 filled, quietest filled hole rms %.2f (tone 0.21)\n", holes.holesFixed, minAbsRms);
             CHECK (holes.holesFixed == 10);
             CHECK (minAbsRms > 0.1f);
+            // the note is continued at its own pitch: the rebuilt piece is close to what was lost (not a smear)
+            double err = 0, ref = 0;
+            for (int h = 0; h < 10; ++h) for (int k = 0; k < 384; ++k)
+            { const size_t j = (size_t) (fs * 0.1 * (h + 1)) + (size_t) k; err += (double) (y[j] - truth[j]) * (y[j] - truth[j]); ref += (double) truth[j] * truth[j]; }
+            std::printf ("    rebuilt holes are %.1f dB away from the lost audio\n", 10.0 * std::log10 (err / ref + 1e-20));
+            CHECK (10.0 * std::log10 (err / ref + 1e-20) < -20.0);
+            // the tiny 6-sample gaps some drivers leave (heard as ticks) are caught too
+            auto z = truth;
+            for (int h = 0; h < 5; ++h) for (int k = 0; k < 6; ++k) z[(size_t) (fs * 0.3 * (h + 1)) + (size_t) k] = 0.0f;
+            CHECK (repairTrack (z, fs, 0.5f).holesFixed == 5);
         }
         CHECK (rep.gapsFixed + rep.holesFixed >= 1);   // a run of zeros is now caught as a digital hole
         CHECK (after < before - 6.0);
@@ -999,6 +1011,43 @@ int main()
         CHECK (ranked.size() == presetsFor (SourceType::Vocal).size());
         for (size_t i = 1; i < ranked.size(); ++i) CHECK (ranked[i - 1].score >= ranked[i].score);
         if (! ranked.empty()) std::printf ("    best: %s (%d) - %s\n", ranked[0].name.c_str(), ranked[0].score, ranked[0].why.c_str());
+    });
+
+    test ("guitar is taken out of the vocal mic, the voice stays", []
+    {
+        const int n = (int) (fs * 24);
+        std::vector<float> gtr ((size_t) n, 0.0f), mic ((size_t) n, 0.0f);
+        std::mt19937 rng (3); std::normal_distribution<float> nd (0.0f, 1.0f);
+        // a strummed guitar: a decaying chord every 0.5 s, all the way through
+        for (int s = 0; s < n; s += (int) (fs * 0.5))
+            for (int i = 0; i < (int) (fs * 0.5) && s + i < n; ++i)
+            {
+                const double t = i / fs, env = std::exp (-t * 5.0);
+                double v = 0; for (double f : { 110.0, 165.0, 220.0, 277.0, 330.0 }) v += std::sin (2.0 * 3.14159265 * f * (s + i) / fs);
+                gtr[(size_t) (s + i)] = (float) (0.15 * env * v);
+            }
+        // the vocal mic hears the guitar quieter and duller (a small delay, a low-pass) - and the voice from 8 s to 16 s
+        float lp = 0.0f;
+        for (int i = 0; i < n; ++i) { const float in = i >= 48 ? gtr[(size_t) (i - 48)] : 0.0f; lp += 0.3f * (in - lp); mic[(size_t) i] = 0.4f * lp; }
+        const auto voice = singNotes ({ 57, 60, 64, 62, 60, 59, 57, 60, 64, 62 }, 0.7, 0.1, 0.3f);
+        const int v0 = (int) (fs * 8);
+        for (size_t i = 0; i < voice.size() && v0 + (int) i < n; ++i) mic[(size_t) v0 + i] += voice[i];
+        auto energy = [&] (const std::vector<float>& x, double a, double b) { double e = 0; for (int i = (int) (a * fs); i < (int) (b * fs); ++i) e += (double) x[(size_t) i] * x[(size_t) i]; return 10.0 * std::log10 (e + 1e-20); };
+        const double gBefore = energy (mic, 1.0, 6.0), gAfter0 = energy (mic, 19.0, 23.0);
+        const auto before = mic;
+        const auto rep = removeGuitarBleed (mic, gtr, fs);
+        const double gDown = gBefore - energy (mic, 1.0, 6.0), gDown2 = gAfter0 - energy (mic, 19.0, 23.0);
+        // the voice: compare the sung part with the voice alone
+        double ev = 0, ed = 0;
+        for (size_t i = (size_t) (fs * 0.3); i + (size_t) (fs * 0.3) < voice.size(); ++i) { const double d = mic[(size_t) v0 + i] - voice[i]; ev += (double) voice[i] * voice[i]; ed += d * d; }
+        double eb = 0; for (size_t i = (size_t) (fs * 0.3); i + (size_t) (fs * 0.3) < voice.size(); ++i) { const double d = before[(size_t) v0 + i] - voice[i]; eb += d * d; }
+        std::printf ("    applied %d: guitar-only parts -%.1f / -%.1f dB (report %.1f dB); guitar left under the voice %.1f dB -> %.1f dB\n",
+                     (int) rep.applied, gDown, gDown2, rep.betweenPhrasesDb, 10.0 * std::log10 (eb / ev), 10.0 * std::log10 (ed / ev));
+        CHECK (rep.applied);
+        CHECK (gDown > 10.0 && gDown2 > 10.0);
+        CHECK (ed < eb);                 // under the voice there is less guitar than before
+        std::printf ("    sung parts changed %.2f dB\n", rep.voiceChangeDb);
+        CHECK (rep.voiceChangeDb > -3.0f);   // includes the guitar that was under the voice (-8.8 dB here)
     });
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);

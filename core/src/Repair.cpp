@@ -76,11 +76,32 @@ namespace
     /** Runs of EXACT zeros inside the music: the audio driver dropped a buffer while recording (Bluetooth,
         a busy computer, a too-small buffer). Fill each hole by crossfading the audio just before it into the
         audio just after it - an 8 ms hole disappears completely. */
+    /** The strongest repeating period (in samples) of the `win` samples that end at `end` (step -1: that start at end, read backwards). */
+    int periodAt (const std::vector<float>& x, int end, int step, int lo, int hi, int win)
+    {
+        auto at = [&] (int k) { return x[(size_t) (end + step * k)]; };   // k = 1..: going away from the hole
+        double best = -2.0; int bp = lo;
+        for (int p = lo; p <= hi; ++p)
+        {
+            double ab = 0, aa = 0, bb = 0;
+            for (int k = 1; k <= win; ++k) { const double a = at (k), b = at (k + p); ab += a * b; aa += a * a; bb += b * b; }
+            const double c = ab / std::sqrt (aa * bb + 1e-20);
+            if (c > best) { best = c; bp = p; }
+        }
+        return bp;
+    }
+
+    /** Runs of exact digital silence inside audio: the computer dropped a buffer while recording.
+        The missing piece is rebuilt from the note itself: the waveform before the hole is continued forwards at its own
+        pitch period, the waveform after it backwards, and the two are cross-faded - so the voice or the string keeps
+        ringing through the hole instead of stuttering. */
     int fixDigitalHoles (std::vector<float>& x, double fs)
     {
         const int n = (int) x.size();
-        const int minRun = 16, maxRun = (int) (fs * 0.1);
+        const int minRun = 4, maxRun = (int) (fs * 0.1);   // 24-bit audio never has 4 exact zeros in a row inside sound
+        const int lo = std::max (8, (int) (fs / 1000.0)), hiMax = (int) (fs * 0.031), win = (int) (fs * 0.0107);
         int fixed = 0;
+        std::vector<float> fwd, bwd;
         for (int i = 1; i < n; )
         {
             if (x[(size_t) i] != 0.0f || x[(size_t) i - 1] == 0.0f) { ++i; continue; }
@@ -94,10 +115,19 @@ namespace
                 for (int k = 0; k < L; ++k) { before += std::abs (x[(size_t) (i - L + k)]); after += std::abs (x[(size_t) (e + k)]); }
                 if (before / L > 1e-4 && after / L > 1e-4)
                 {
+                    // how far we can look on each side for the period
+                    const int hi1 = std::min (hiMax, i - 1 - win), hi2 = std::min (hiMax, n - e - 1 - win);
+                    const int p1 = hi1 > lo ? periodAt (x, i, -1, lo, hi1, win) : L;
+                    const int p2 = hi2 > lo ? periodAt (x, e - 1, 1, lo, hi2, win) : L;
+                    fwd.assign ((size_t) L, 0.0f); bwd.assign ((size_t) L, 0.0f);
+                    for (int k = 0; k < L; ++k)   // continue forwards (repeating what is already continued)
+                        fwd[(size_t) k] = k - p1 >= 0 ? fwd[(size_t) (k - p1)] : x[(size_t) (i + k - p1)];
+                    for (int k = L - 1; k >= 0; --k)
+                        bwd[(size_t) k] = k + p2 < L ? bwd[(size_t) (k + p2)] : x[(size_t) (i + k + p2)];
                     for (int k = 0; k < L; ++k)
                     {
-                        const float t = (float) (k + 1) / (float) (L + 1);
-                        x[(size_t) (i + k)] = (1.0f - t) * x[(size_t) (i - L + k)] + t * x[(size_t) (e + k)];
+                        const float w = 0.5f - 0.5f * (float) std::cos (3.14159265358979 * (k + 0.5) / L);
+                        x[(size_t) (i + k)] = (1.0f - w) * fwd[(size_t) k] + w * bwd[(size_t) k];
                     }
                     ++fixed;
                 }

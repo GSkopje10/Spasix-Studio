@@ -512,7 +512,14 @@ void MainComponent::timerCallback()
         if (mode == Mode::Record)
         {
             if (record.takeHandsFreeDone()) runProducer (true, false);   // hands-free: no questions, saved where you chose before                  // hands-free: the AI Producer finishes the song
-            else if (props().getBoolValue ("autoPreset", true)) sound.autoPickTake();   // also sets the levels
+            else if (props().getBoolValue ("autoPreset", true))
+            {
+                // a new song take: the AI Producer does everything - fills the computer's cuts, takes the guitar out of the
+                // vocal mic, your favourite preset fitted to this recording, levels, master (nothing exported, nothing asked).
+                // While you build a song track by track (layering), it only picks presets so your other tracks stay as they are.
+                if (engine.isLayerMode()) sound.autoPickTake();
+                else runProducer (false, false);
+            }
             else sound.autoLevel (true);                                         // every take starts at the standard level
         }
     }

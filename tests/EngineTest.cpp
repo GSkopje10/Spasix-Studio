@@ -274,6 +274,14 @@ int main()
             std::printf ("    old place %.2f, new place %.2f, other track %.2f\n", oldPlace, newPlace, other.getMagnitude (0, (int) (fs * 0.55), (int) (fs * 0.4)));
             CHECK (oldPlace < 0.01f && newPlace > 0.45f && other.getMagnitude (0, (int) (fs * 0.55), (int) (fs * 0.4)) > 0.45f);
         }
+        std::printf ("[12] clean-up of a vocal + guitar take (cuts, guitar out of the vocal mic) keeps every file\n");
+        {
+            const auto msg = e.repairTake (0, 0.5f, [] (float, const juce::String&) { return true; });
+            std::printf ("    %s\n", msg.replace ("\n", "\n    ").toRawUTF8());
+            CHECK (msg.contains ("originals are kept"));
+            for (auto& f : e.getTakes()[0].trackFiles) CHECK (f.existsAsFile() && f.getSize() > 1000);
+            CHECK (e.hasOriginalsBackup (0));
+        }
         e.getSongFolder().deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);
