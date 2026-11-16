@@ -640,6 +640,12 @@ namespace
             const std::pair<SoundStyle, juce::Colour> styles[] = { { SoundStyle::Pop, Theme::magenta }, { SoundStyle::Ballad, Theme::violet },
                                                                    { SoundStyle::Rock, Theme::red }, { SoundStyle::Acoustic, Theme::gold },
                                                                    { SoundStyle::LoFi, Theme::cyan } };
+            {
+                // your own sound first - already chosen, so Next just keeps it
+                auto* c = cards.add (new ChoiceCard ("My VIP sound", "Your favourite presets, made from your recordings", Theme::Icon::Headphones, Theme::gold));
+                c->onClick = [this] { applyVip(); };
+                addAndMakeVisible (c);
+            }
             for (auto& s : styles)
             {
                 auto* c = cards.add (new ChoiceCard (toString (s.first), describe (s.first), Theme::Icon::Headphones, s.second));
@@ -652,14 +658,37 @@ namespace
         }
 
         juce::String title() const override    { return "Choose your sound"; }
-        juce::String subtitle() const override { return "Optional. Your recordings are always clean - this only picks a starting sound you can change on the Sound tab."; }
-        void entered() override                { if (state.styleChosen) apply (state.style); }   // nothing is applied until you pick one
+        juce::String subtitle() const override { return "Already set to YOUR sound - just press Next to keep it, or pick a style. Your recordings stay clean either way; change it any time on the Mix tab."; }
+        void entered() override                { if (state.styleChosen) apply (state.style); else applyVip(); }
+
+        void applyVip()
+        {
+            for (int i = 0; i < cards.size(); ++i) cards[i]->setSelected (i == 0);
+            const auto& s = engine.getSession();
+            juce::String txt;
+            for (int t = 0; t < (int) s.tracks.size() && t < AudioEngine::maxTracks; ++t)
+            {
+                const auto src = s.tracks[(size_t) t].source;
+                juce::String want = Theme::favouritePreset ((int) src);
+                if (want.isEmpty()) want = spasix::isGuitar (src) ? "VIP Guitar - Warm Ballad" : src == SourceType::Vocal ? "VIP Vocal - Warm Ballad" : juce::String();
+                const Preset* p = nullptr;
+                for (auto& q : presetLibrary()) if (juce::String (q.name) == want) p = &q;
+                if (p == nullptr) p = presetForStyle (src, SoundStyle::Acoustic);
+                if (p == nullptr) continue;
+                auto settings = toRack (p->settings);
+                settings.chainName = p->name;
+                settings.inputGainDb = engine.getTrackSettings (t).inputGainDb;
+                engine.setTrackSettings (t, settings);
+                txt << juce::String (s.tracks[(size_t) t].name) << "  ->  " << juce::String (p->name) << "\n    " << juce::String (p->description) << "\n";
+            }
+            summary.setText (txt, false);
+        }
 
         void apply (SoundStyle style)
         {
             state.style = style;
             state.styleChosen = true;
-            for (int i = 0; i < cards.size(); ++i) cards[i]->setSelected (i == (int) style);
+            for (int i = 0; i < cards.size(); ++i) cards[i]->setSelected (i == (int) style + 1);
             const auto& s = engine.getSession();
             juce::String txt;
             for (int t = 0; t < (int) s.tracks.size() && t < AudioEngine::maxTracks; ++t)

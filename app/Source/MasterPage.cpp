@@ -354,6 +354,14 @@ void MasterPage::timerCallback()
 {
     updateExportButton();
     {
+        // nothing recorded or loaded: nothing to master or export
+        const bool have = engine.getSelectedTake() >= 0;
+        aiButton.setEnabled (have && ! busy);
+        templateBox.setEnabled (true);
+        if (! have && ! busy && result.getText().startsWith ("MASTERING ="))
+            result.setText ("Nothing to master yet.\n\nRecord a take (Record tab), or open one from the Pool, or import a song - then come back here.", juce::dontSendNotification);
+    }
+    {
         const int sel = engine.getSelectedTake();
         if (sel != namedTake && sel >= 0 && sel < engine.getTakes().size())
         {
@@ -622,15 +630,6 @@ void MasterPage::resized()
     }
     alsoDry.setBounds (l.removeFromTop (28));
     l.removeFromTop (4);
-    saveLabel.setBounds (l.removeFromTop (16));
-    {
-        auto f = l.removeFromTop (30);
-        saveWhere.setBounds (f.removeFromLeft (juce::jmin (380, f.getWidth() - 170)));
-        f.removeFromLeft (8);
-        changeFolder.setBounds (f.removeFromLeft (150));
-    }
-    saveInfo.setBounds (l.removeFromTop (20));
-    l.removeFromTop (6);
     auto btns = l.removeFromTop (44);
     exportButton.setBounds (btns.removeFromLeft (juce::jmin (420, btns.getWidth() - 210)));
     btns.removeFromLeft (10);
@@ -654,6 +653,16 @@ void MasterPage::resized()
         mixerBox = rr.removeFromTop (h + 34).expanded (14, 0);
         mixer.setBounds (rr.getX(), mixerBox.getY() + 32, rr.getWidth(), h);
         rr.removeFromTop (12);
+    }
+    {
+        // where the files go - here, with room to read it
+        saveLabel.setBounds (rr.removeFromTop (16));
+        auto f = rr.removeFromTop (30);
+        saveWhere.setBounds (f.removeFromLeft (juce::jmin (380, f.getWidth() - 170)));
+        f.removeFromLeft (8);
+        changeFolder.setBounds (f.removeFromLeft (150));
+        saveInfo.setBounds (rr.removeFromTop (22));
+        rr.removeFromTop (10);
     }
     result.setBounds (rr);
     overlay.setBounds (getLocalBounds());

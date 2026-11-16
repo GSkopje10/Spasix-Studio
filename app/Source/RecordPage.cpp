@@ -169,6 +169,16 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
         }
         tapButton.setButtonText (taps.size() < 3 ? "Tap... (" + juce::String ((int) taps.size()) + ")" : juce::String (juce::roundToInt (bpm.slider.getValue())) + " bpm - tap again");
     };
+    resetTempo.setTooltip ("Back to 90 bpm, 4/4 (double-click any knob to reset it, too).");
+    resetTempo.onClick = [this]
+    {
+        taps.clear();
+        tapButton.setButtonText ("Tap tempo");
+        bpm.slider.setValue (90.0, juce::dontSendNotification);
+        signatureBox.setSelectedId (4, juce::sendNotificationSync);
+        pushTempo();
+    };
+    addAndMakeVisible (resetTempo);
     signatureBox.addItem ("4/4 time", 4);
     signatureBox.addItem ("3/4 time (waltz)", 3);
     signatureBox.addItem ("6/8 time", 6);
@@ -244,7 +254,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     monitorFxToggle.onClick = [this] { engine.setMonitorFx (monitorFxToggle.getToggleState()); };
     autoPresetToggle.setToggleState (Theme::settings() == nullptr || Theme::settings()->getBoolValue ("autoPreset", true), juce::dontSendNotification);
     autoPresetToggle.setTooltip ("After you stop recording, the AI listens to each track and adds the preset that suits it (natural reverb). "
-                                 "The recording itself stays dry - compare with BEFORE / AFTER, change it on the Sound tab.");
+                                 "The recording itself stays dry - compare with BEFORE / AFTER, change it on the Mix tab.");
     autoPresetToggle.onClick = [this] { if (auto* p = Theme::settings()) p->setValue ("autoPreset", autoPresetToggle.getToggleState()); };
     captureToggle.setToggleState (engine.isCaptureComputer(), juce::dontSendNotification);
     captureToggle.setTooltip ("Sing karaoke over YouTube: whatever the computer plays (YouTube in your browser, Spotify...) is recorded "
@@ -738,7 +748,8 @@ void RecordPage::resized()
             clickLabel.setBounds (ct.removeFromTop (16));
             auto r1 = ct.removeFromTop (30);
             const int w = (r1.getWidth() - 16) / 3;
-            tapButton.setBounds (r1.removeFromLeft (w)); r1.removeFromLeft (8);
+            tapButton.setBounds (r1.removeFromLeft (w - 70)); r1.removeFromLeft (4);
+            resetTempo.setBounds (r1.removeFromLeft (66)); r1.removeFromLeft (8);
             signatureBox.setBounds (r1.removeFromLeft (w)); r1.removeFromLeft (8);
             countInBars.setBounds (r1);
             ct.removeFromTop (6);

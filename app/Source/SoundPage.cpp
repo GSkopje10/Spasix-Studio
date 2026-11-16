@@ -32,6 +32,7 @@ namespace
             case ModuleType::Doubler:    return Theme::magenta.withAlpha (0.7f);
             case ModuleType::Exciter:    return Theme::gold.withAlpha (0.7f);
             case ModuleType::DynamicEQ:  return Theme::cyan.withAlpha (0.8f);
+            case ModuleType::PitchCorrect: return Theme::magenta.withAlpha (0.85f);
             case ModuleType::Bitcrusher:
             case ModuleType::Filter:     return Theme::textDim;
         }
@@ -457,6 +458,11 @@ public:
             case ModuleType::Filter:
                 d.push_back ({ "Frequency", 20, 20000, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.freqHz; }, [] (ModuleSettings& s, double v) { s.freqHz = (float) v; }, 1000 });
                 d.push_back ({ "Resonance", 0.3, 4, 0.01, "", [] (const ModuleSettings& s) { return (double) s.resonance; }, [] (ModuleSettings& s, double v) { s.resonance = (float) v; } });
+                break;
+            case ModuleType::PitchCorrect:
+                d.push_back ({ "Amount", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.tuneAmount * 100.0; }, [] (ModuleSettings& s, double v) { s.tuneAmount = (float) v / 100.0f; } });
+                d.push_back ({ "Natural (slow)", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.tuneSpeed * 100.0; }, [] (ModuleSettings& s, double v) { s.tuneSpeed = (float) v / 100.0f; } });
+                d.push_back ({ "Key (-1 any)", -1, 11, 1, "", [] (const ModuleSettings& s) { return (double) s.tuneKey; }, [] (ModuleSettings& s, double v) { s.tuneKey = (int) v; } });
                 break;
             case ModuleType::DynamicEQ:
                 d.push_back ({ "Frequency", 80, 12000, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.freqHz; }, [] (ModuleSettings& s, double v) { s.freqHz = (float) v; }, 1000 });
@@ -1041,7 +1047,11 @@ void SoundPage::timerCallback()
     if (busy) { spin += 0.15f; repaint (status.getBounds().expanded (40, 4)); }
     playButton.setButtonText (engine.getState() == AudioEngine::State::Playing ? "Playing..." : "Play");
     const bool have = hasMaterial();
-    for (auto* b : { &playButton, &original, &improved, &mastered, &bvButton, &aiButton, &levelButton }) b->setEnabled (have && ! busy);
+    for (auto* b : { &playButton, &original, &improved, &mastered, &bvButton, &aiButton, &levelButton, &produceButton, &cleanButton, &checkButton, &saveVersion })
+        b->setEnabled (have && ! busy);   // nothing recorded yet: nothing to mix, clean, check or produce
+    produceButton.setTooltip (have ? "One click and the AI does the studio work: trims the silence, cleans clicks and hiss, puts your VIP presets on every track "
+                                     "(fitted to this recording), sets the levels, masters the song and exports it with a dry copy. Everything stays undoable."
+                                   : "Record a take first (Record tab) - or open one from the Pool.");
     checkButton.setEnabled (have && ! busy);
     if (++summaryTick % 4 == 0)
     {
@@ -1342,7 +1352,20 @@ void SoundPage::requestSuggestions()
     juce::Component::SafePointer<SoundPage> safe (this);
     juce::Thread::launch ([safe, file, source, cands, key]
     {
-        const auto top = suggestTop (file, source, cands);
+        auto top = suggestTop (file, source, cands);
+        // your favourite always leads the three (e.g. VIP Vocal - Warm Ballad for your voice)
+        const auto fav = Theme::favouritePreset ((int) source);
+        if (fav.isNotEmpty())
+        {
+            bool exists = false;
+            for (auto& e : cands) exists |= e.name == fav;
+            if (exists)
+            {
+                top.erase (std::remove_if (top.begin(), top.end(), [&] (const auto& p) { return p.first == fav; }), top.end());
+                top.insert (top.begin(), { fav, -1 });
+                if (top.size() > 3) top.resize (3);
+            }
+        }
         juce::MessageManager::callAsync ([safe, top, key]
         {
             if (safe == nullptr) return;
@@ -1362,7 +1385,8 @@ void SoundPage::showSuggestions (const std::vector<std::pair<juce::String, int>>
         b.setVisible (i < top.size());
         if (i >= top.size()) continue;
         const auto name = top[i].first;
-        b.setButtonText ((i == 0 ? juce::String ("Best: ") : juce::String()) + name + (top[i].second > 0 ? "  " + juce::String (top[i].second) + "%" : juce::String()));
+        b.setButtonText ((top[i].second < 0 ? juce::String ("Your favourite: ") : i == 0 ? juce::String ("Best: ") : juce::String()) + name
+                         + (top[i].second > 0 ? "  " + juce::String (top[i].second) + "%" : juce::String()));
         b.onClick = [this, name]
         {
             for (auto& e : entries) if (e.name == name) { applyEntry (selected, e); return; }
@@ -1606,6 +1630,10 @@ void SoundPage::autoPickTake()
         {
             juce::String why;
             auto pick = pickBest (fileOf (take, j.ref), false, j.source, j.cands, why);
+            {
+                const auto fav = Theme::favouritePreset ((int) j.source);
+                for (auto& e : j.cands) if (fav.isNotEmpty() && e.name == fav) pick = e;   // your favourite wins
+            }
             if (pick.name.isEmpty()) continue;
             fitToTrack (pick.settings, fileOf (take, j.ref), j.source);   // the preset meets THIS recording
             // a starting point, not a cathedral: keep the reverb natural - turn it up on the track if you want more
@@ -1741,8 +1769,7 @@ void SoundPage::resized()
         checkButton.setVisible (! songMode);
         if (songMode) { importButton.setBounds (h.removeFromRight (220).reduced (0, 3)); h.removeFromRight (8); }
         else { checkButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
-        bvButton.setBounds (h.removeFromRight (170).reduced (0, 3));
-        h.removeFromRight (8);
+        bvButton.setVisible (false);   // the AI backing vocals / band are retired until our own production engine is ready
         levelButton.setVisible (! songMode);
         if (! songMode) { levelButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
         if (undoLevels.isVisible()) { undoLevels.setBounds (h.removeFromRight (150).reduced (0, 3)); h.removeFromRight (8); }

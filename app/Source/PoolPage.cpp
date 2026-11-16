@@ -449,13 +449,16 @@ void PoolPage::refreshFiles()
     }
     if (showExports)
     {
-        auto exports = engine.getSongFolder().getChildFile ("Exports").findChildFiles (juce::File::findFiles, false);
+        auto exports = engine.getSongFolder().getChildFile ("Exports").findChildFiles (juce::File::findFiles, true);   // Mastered / Dry / ... folders
+        exports.removeIf ([] (const juce::File& f) { return f.getFileName().startsWithChar ('.') || f.hasFileExtension ("json"); });
         std::sort (exports.begin(), exports.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
         for (auto& f : exports)
         {
             const auto n = f.getFileName();
-            files.push_back ({ f, n.contains ("(dry") ? juce::String ("Dry export") : n.contains ("(master)") || n.contains ("Master") ? juce::String ("Master")
-                                  : juce::String ("Export") });
+            const auto folder = f.getParentDirectory().getFileName();
+            files.push_back ({ f, folder == "Dry" || folder == "Dry tracks" || n.contains ("(dry") ? juce::String ("Dry export")
+                                  : folder == "Mastered" || n.contains ("(master)") ? juce::String ("Master")
+                                  : folder == "Exports" ? juce::String ("Export") : folder });
         }
     }
     fileSel = -1;

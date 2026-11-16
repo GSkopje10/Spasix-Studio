@@ -15,7 +15,7 @@ namespace ExportPlace
     inline Mode mode()
     {
         auto* p = Theme::settings();
-        return p == nullptr ? PoolOnly : (Mode) juce::jlimit (0, 2, p->getIntValue ("exportMode", 0));
+        return p == nullptr ? Ask : (Mode) juce::jlimit (0, 2, p->getIntValue ("exportMode2", (int) Ask));   // default: ask every time
     }
     inline juce::File folder()
     {
@@ -23,7 +23,7 @@ namespace ExportPlace
         const auto path = p != nullptr ? p->getValue ("exportFolder") : juce::String();
         return juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
     }
-    inline void setMode (Mode m)               { if (auto* p = Theme::settings()) { p->setValue ("exportMode", (int) m); p->saveIfNeeded(); } }
+    inline void setMode (Mode m)               { if (auto* p = Theme::settings()) { p->setValue ("exportMode2", (int) m); p->saveIfNeeded(); } }
     inline void setFolder (const juce::File& f) { if (auto* p = Theme::settings()) { p->setValue ("exportFolder", f.getFullPathName()); p->saveIfNeeded(); } }
 
     inline juce::String describe()
@@ -56,7 +56,7 @@ namespace ExportPlace
         const auto m = mode();
         if (m == PoolOnly) { then ({}, true); return; }
         if (m == Folder && folder().isDirectory()) { then (folder(), true); return; }
-        pickFolder (holder, "Where do you want to save your export?", [then, m] (juce::File f)
+        pickFolder (holder, "Where do you want to save it? (masters go in a 'Mastered' folder, dry files in 'Dry')", [then, m] (juce::File f)
         {
             if (! f.isDirectory()) { then ({}, false); return; }
             if (m == Folder || m == Ask) setFolder (f);   // remembered: next time the picker opens there
@@ -73,11 +73,15 @@ namespace ExportPlace
         for (auto& f : files)
         {
             if (! f.existsAsFile()) continue;
-            const auto target = dest.getChildFile (f.getFileName());
+            // keep the kind folder (Mastered / Dry / ...) so the files stay sorted where you save them too
+            const auto kind = f.getParentDirectory().getFileName();
+            const auto folder = kind == "Exports" ? dest : dest.getChildFile (kind);
+            folder.createDirectory();
+            const auto target = folder.getChildFile (f.getFileName());
             if (target == f) { ++ok; continue; }
             if (f.copyFileTo (target)) ++ok; else failed << f.getFileName() << " ";
         }
-        juce::String s = "Saved to " + dest.getFullPathName() + "  (a copy stays in the Pool)";
+        juce::String s = "Saved to " + dest.getFullPathName() + "  (masters in 'Mastered', dry files in 'Dry' - a copy stays in the Pool)";
         if (failed.isNotEmpty()) s << "\nCould not copy: " << failed << "- is the folder read-only or the file open?";
         return ok > 0 || failed.isNotEmpty() ? s : juce::String();
     }

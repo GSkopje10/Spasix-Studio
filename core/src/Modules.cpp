@@ -21,6 +21,7 @@ const char* toString (ModuleType t)
         case ModuleType::Bitcrusher: return "Bitcrusher";
         case ModuleType::Filter:     return "Filter";
         case ModuleType::DynamicEQ:  return "Dynamic EQ";
+        case ModuleType::PitchCorrect: return "Pitch correction";
     }
     return "";
 }
@@ -85,6 +86,10 @@ void FxModule::configure()
             for (auto& b : filt2) b.setCoeffs (c);
             break;
         }
+        case ModuleType::PitchCorrect:
+            if (! tunerReady) { tuner.prepare (fs); tunerReady = true; }
+            tuner.setParams (s.tuneKey, s.tuneScale, s.tuneSpeed, s.tuneAmount);
+            break;
         case ModuleType::DynamicEQ:
             dynEq.prepare (fs);
             dynEq.configure (s.freqHz, s.resonance, s.deEss.thresholdDb, s.deEss.maxReductionDb);
@@ -123,6 +128,10 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
 
         case ModuleType::DynamicEQ:
             dynEq.processStereo (l, r, n);
+            break;
+
+        case ModuleType::PitchCorrect:
+            tuner.processStereo (l, r, n);
             break;
 
         case ModuleType::Reverb:

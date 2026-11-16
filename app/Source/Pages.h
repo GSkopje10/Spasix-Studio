@@ -178,7 +178,7 @@ private:
     bool handsFreeHeard = false, handsFreeDone = false;
     double handsFreeQuietSince = 0;
     // click & tempo
-    juce::TextButton tapButton { "Tap tempo" };
+    juce::TextButton tapButton { "Tap tempo" }, resetTempo { "Reset" };
     juce::ComboBox signatureBox, countInBars, clickSound;
     juce::Slider clickVolume;
     juce::Label clickLabel { {}, "CLICK & TEMPO" };

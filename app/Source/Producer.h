@@ -22,7 +22,7 @@ public:
     bool isBusy() const { return busy; }
 
     /** exportToo: also write the files (hands-free always does). done gets the report (message thread). */
-    void run (bool exportToo, std::function<void (const juce::String&)> done = {})
+    void run (bool exportToo, juce::File saveTo = {}, std::function<void (const juce::String&)> done = {})
     {
         const int ti = engine.getSelectedTake();
         if (busy || ti < 0 || ti >= engine.getTakes().size()) return;
@@ -31,9 +31,9 @@ public:
         overlay.start ("AI Producer is making your song", true);
         auto* self = this;
         const int number = engine.getTakes()[ti].number;
-        juce::Thread::launch ([self, exportToo, done, number]
+        juce::Thread::launch ([self, exportToo, done, number, saveTo]
         {
-            const auto report = self->work (number, exportToo);
+            const auto report = self->work (number, exportToo, saveTo);
             juce::MessageManager::callAsync ([self, report, done]
             {
                 self->busy = false;
@@ -89,6 +89,11 @@ private:
             case S::OneMicCombined:   name = "Signature Unplugged Deep"; break;
             default: break;
         }
+        {
+            const auto fav = Theme::favouritePreset ((int) source);   // your favourite sound always wins
+            if (fav.isNotEmpty())
+                for (const auto& p : spasix::presetLibrary()) if (juce::String (p.name) == fav) return &p;
+        }
         if (name != nullptr)
             for (const auto& p : spasix::presetLibrary()) if (p.name == name) return &p;
         return spasix::presetForStyle (source, slow ? spasix::SoundStyle::Ballad : fast ? spasix::SoundStyle::Pop : spasix::SoundStyle::Acoustic);
@@ -126,7 +131,7 @@ private:
         return n > 0 && sum > 0 ? (float) (10.0 * std::log10 (sum / n)) : -100.0f;
     }
 
-    juce::String work (int number, bool exportToo)
+    juce::String work (int number, bool exportToo, juce::File saveTo)
     {
         juce::StringArray done;
         auto progress = [this] (float p, const juce::String& what) { overlay.setProgress (p, what); return overlay.keepGoing(); };
@@ -246,7 +251,7 @@ private:
                 const auto dry = engine.exportTake (ti, d, [&] (float p, const juce::String& w) { return progress (0.92f + 0.06f * p, w); });
                 for (auto& f : dry.files) res.files.add (f);
             }
-            const auto dest = ExportPlace::mode() == ExportPlace::Folder ? ExportPlace::folder() : juce::File();
+            const auto dest = saveTo.isDirectory() ? saveTo : ExportPlace::mode() == ExportPlace::Folder ? ExportPlace::folder() : juce::File();
             const auto copied = ExportPlace::copyTo (res.files, dest);
             juce::String files;
             for (auto& f : res.files) files << "   " << f.getFileName() << "\n";

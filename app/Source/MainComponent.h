@@ -144,7 +144,9 @@ private:
     void installUpdate();
     BusyOverlay updateOverlay, producerOverlay;
     Producer producer { engine, producerOverlay };
-    void runProducer (bool exportToo);
+    void runProducer (bool exportToo, bool askWhere = true);
+    std::unique_ptr<juce::FileChooser> produceChooser;
+    void startProducer (juce::File dest, bool exportToo = true);
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;

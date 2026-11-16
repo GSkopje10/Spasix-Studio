@@ -812,7 +812,7 @@ juce::String SetupPage::tipsFor (RecordingMode m) const
                    "3.  '+ Add track' for more lines - an input, or 'SpasiX instrument' (piano, bass, drums played in SpasiX).\n"
                    "4.  Record. Then on the Record tab, '+ Add a part to this take' records the next instrument while you hear the others - "
                    "bass, keys, drums, sax, harmonies, up to " + juce::String (AudioEngine::maxTracks) + " tracks per song.\n"
-                   "5.  Sound tab: every track gets its own presets. AI PRODUCER mixes, masters and exports the whole band.";
+                   "5.  Mix tab: every track gets its own presets. AI PRODUCER mixes, masters and exports the whole band.";
         case RecordingMode::GuitarOnly:
             return "GUITAR ONLY\n"
                    "1.  Electric or acoustic with a pickup -> Input 1 with a jack cable, press INST.\n"

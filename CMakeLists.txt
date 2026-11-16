@@ -23,6 +23,7 @@ add_library (spasix_core STATIC
     core/src/ToneMatch.cpp
     core/src/Instruments.cpp
     core/src/Detect.cpp
+    core/src/PitchCorrect.cpp
     core/src/Arranger.cpp
     core/src/PresetImport.cpp
     core/src/Presets.cpp

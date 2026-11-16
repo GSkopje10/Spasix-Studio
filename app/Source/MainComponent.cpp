@@ -124,7 +124,25 @@ MainComponent::MainComponent()
     sound.onAutoPicked = [this] (const juce::String& msg) { autoNote = msg; updateNextStep(); };
     homeButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
     homeButton.setTooltip ("Back to the start: record, or import a song / video");
-    homeButton.onClick = [this] { engine.stop(); setMode (Mode::Home); };
+    homeButton.onClick = [this]
+    {
+        // never lose a take or unsaved work by accident
+        const auto st = engine.getState();
+        if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn)
+        {
+            Theme::confirm ("You're recording", "Stop the recording and go to Home? The take is kept.", "Stop and go Home",
+                            [this] { engine.stop(); setMode (Mode::Home); });
+            return;
+        }
+        if (engine.hasUnsavedChanges() || engine.isMixDirty())
+        {
+            Theme::confirm ("Go to Home?", "Your song has changes that aren't saved yet. Save them first?", "Save and go Home",
+                            [this] { saveProject(); engine.stop(); setMode (Mode::Home); });
+            return;
+        }
+        engine.stop();
+        setMode (Mode::Home);
+    };
     addAndMakeVisible (homeButton);
     saveButton.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.6f));
     saveButton.setTooltip ("Save the song: presets, effects, volumes, mastering (Ctrl+S). SpasiX asks before closing if you didn't.");
@@ -279,13 +297,29 @@ void MainComponent::requestQuit (std::function<void()> quit)
     }), true);
 }
 
-void MainComponent::runProducer (bool exportToo)
+void MainComponent::runProducer (bool exportToo, bool askWhere)
 {
     if (producer.isBusy() || engine.getSelectedTake() < 0) return;
+    if (exportToo && askWhere && ExportPlace::mode() != ExportPlace::PoolOnly)
+    {
+        // where should the finished song go? (asked before the work starts, not halfway)
+        juce::Component::SafePointer<MainComponent> safe (this);
+        ExportPlace::chooseDestination (produceChooser, [safe] (juce::File dest, bool go)
+        {
+            if (safe == nullptr || ! go) return;
+            safe->startProducer (dest);
+        });
+        return;
+    }
+    startProducer (exportToo ? (ExportPlace::mode() == ExportPlace::Folder ? ExportPlace::folder() : juce::File()) : juce::File(), exportToo);
+}
+
+void MainComponent::startProducer (juce::File dest, bool exportToo)
+{
     producerOverlay.setBounds (getLocalBounds());
     producerOverlay.toFront (false);
     juce::Component::SafePointer<MainComponent> safe (this);
-    producer.run (exportToo, [safe] (const juce::String&)
+    producer.run (exportToo, dest, [safe] (const juce::String&)
     {
         if (safe == nullptr) return;
         safe->engine.setFxBypass (false);
@@ -382,8 +416,8 @@ void MainComponent::setMode (Mode m)
     if (m == Mode::Home) { for (auto* p : pages) p->setVisible (false); home.toFront (false); }
     const bool rec = m == Mode::Record;
     sound.setSongMode (m == Mode::Import);
-    if (rec)       { modePages = { &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Setup", "Record", "Sound", "Master & Export", "Pool" }); }
-    else if (m == Mode::Import) { modePages = { &sound, &master, &pool }; tabs.setNames ({ "Sound", "Master & Export", "Pool" }); }
+    if (rec)       { modePages = { &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Setup", "Record", "Mix", "Master & Export", "Pool" }); }
+    else if (m == Mode::Import) { modePages = { &sound, &master, &pool }; tabs.setNames ({ "Mix", "Master & Export", "Pool" }); }
     else modePages.clear();
     for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &fxButton, &overview,
                                                              &transportInfo, &meterL, &meterR, &homeButton, &saveButton, &volume, &volumeLabel })
@@ -477,7 +511,7 @@ void MainComponent::timerCallback()
         autoNote.clear();
         if (mode == Mode::Record)
         {
-            if (record.takeHandsFreeDone()) runProducer (true);                  // hands-free: the AI Producer finishes the song
+            if (record.takeHandsFreeDone()) runProducer (true, false);   // hands-free: no questions, saved where you chose before                  // hands-free: the AI Producer finishes the song
             else if (props().getBoolValue ("autoPreset", true)) sound.autoPickTake();   // also sets the levels
             else sound.autoLevel (true);                                         // every take starts at the standard level
         }
@@ -510,7 +544,7 @@ void MainComponent::updateNextStep()
         else
         {
             text = "1. AI master (sets it up - press Play to hear it).  2. Name your song and Export the final song. Files land in the Exports folder.";
-            button = "Back to Sound";
+            button = "Back to Mix";
             nextAction = [this] { goTo (&sound); };
         }
     }
@@ -530,7 +564,7 @@ void MainComponent::updateNextStep()
         }
         else if (page == &record)
         {
-            text = haveTake ? (autoNote.isNotEmpty() ? autoNote : juce::String ("Got a take you like? Make it sound great on the Sound tab."))
+            text = haveTake ? (autoNote.isNotEmpty() ? autoNote : juce::String ("Got a take you like? Make it sound great on the Mix tab."))
                             : "Press the big REC button (or R) and perform.";
             button = haveTake ? "Next: Sound" : "";
             if (haveTake) nextAction = [this] { goTo (&sound); };
@@ -544,7 +578,7 @@ void MainComponent::updateNextStep()
         else
         {
             text = "1. AI master (sets it up - press Play to hear it).  2. Name your song and Export the final song.";
-            button = "Back to Sound";
+            button = "Back to Mix";
             nextAction = [this] { goTo (&sound); };
         }
     }

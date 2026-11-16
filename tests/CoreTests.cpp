@@ -15,6 +15,7 @@
 #include "spasix/ToneMatch.h"
 #include "spasix/Instruments.h"
 #include "spasix/Detect.h"
+#include "spasix/PitchCorrect.h"
 #include "spasix/Dynamics.h"
 #include <cstring>
 
@@ -220,6 +221,48 @@ int main()
         CHECK (voice.source == SourceType::Vocal);
         std::vector<float> silence ((size_t) fs * 3, 0.0f);
         CHECK (! guessInstrument (silence.data(), (int) silence.size(), fs).active);
+    });
+
+    test ("gentle pitch correction pulls a flat held note in, leaves a slide alone", []
+    {
+        auto sing = [&] (std::function<double (double)> midiAt, double secs)
+        {
+            std::vector<float> x ((size_t) (fs * secs));
+            double ph = 0;
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                const double t = (double) i / fs, f = 440.0 * std::pow (2.0, (midiAt (t) - 69.0) / 12.0);
+                ph += 2 * 3.14159265 * f / fs;
+                x[i] = (float) (0.25 * (std::sin (ph) + 0.5 * std::sin (2 * ph) + 0.3 * std::sin (3 * ph)));
+            }
+            return x;
+        };
+        auto measure = [&] (const std::vector<float>& x, double from, double to)
+        {
+            const auto p = trackPitch (x.data(), (int) x.size(), fs, 80.0f, 900.0f);
+            std::vector<float> m;
+            for (auto& f : p) if (f.timeSec > from && f.timeSec < to && f.hz > 0) m.push_back (69.0f + 12.0f * std::log2 (f.hz / 440.0f));
+            std::sort (m.begin(), m.end());
+            return m.empty() ? 0.0f : m[m.size() / 2];
+        };
+        auto run = [&] (std::vector<float> x, float amount)
+        {
+            PitchCorrector pc; pc.prepare (fs); pc.setParams (-1, 0, 0.5f, amount);
+            auto r = x;
+            for (size_t i = 0; i < x.size(); i += 512) { const int m = (int) std::min<size_t> (512, x.size() - i); pc.processStereo (x.data() + i, r.data() + i, m); }
+            return x;
+        };
+        // a G#4 held 35 cents flat
+        const auto flat = sing ([] (double) { return 68.0 - 0.35; }, 3.0);
+        const float before = measure (flat, 1.0, 2.8), after = measure (run (flat, 0.9), 1.0, 2.8);
+        std::printf ("    held note: %+.0f cents -> %+.0f cents\n", (before - 68.0f) * 100.0f, (after - 68.0f) * 100.0f);
+        CHECK (std::abs (after - 68.0f) * 100.0f < 15.0f);
+        // a quick run downwards (soul run) keeps its shape
+        const auto slide = sing ([] (double t) { return 72.0 - 7.0 * std::min (1.0, t / 0.8); }, 1.2);
+        const auto out = run (slide, 0.9);
+        const float a1 = measure (slide, 0.2, 0.6), a2 = measure (out, 0.2, 0.6);
+        std::printf ("    run: middle of the run %.2f -> %.2f\n", a1, a2);
+        CHECK (std::abs (a1 - a2) < 0.25f);
     });
 
     test ("repair removes hiss, a click and a dropout but keeps the music", []

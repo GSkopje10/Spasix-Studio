@@ -462,6 +462,36 @@ namespace
         v.push_back (vipVocal ("VIP Vocal - Intimate", "Close and honest, almost dry - for quiet verses and spoken parts.",
                                2.5f, 2.0f, 2.0f, -30.0f, 0.10f, 0.45f, 20.0f, 0.12f));
 
+        // VIP Modern: your favourite Warm Ballad sound (deep plate, depth on the high notes) with today's studio touches -
+        // gentle pitch correction that steps aside for runs and slides, and an echo that blooms behind the long notes.
+        {
+            const Preset* base = nullptr;
+            for (auto& p : v) if (p.name == "VIP Vocal - Warm Ballad") base = &p;
+            auto modern = [&] (const char* name, const char* desc, float tuneAmount, float tuneSpeed, float echoMix, float echoMs, float echoFb,
+                               float plate, float size, float pre)
+            {
+                Preset p = *base;
+                p.name = name; p.description = desc; p.settings.chainName = name;
+                ModuleSettings tune; tune.type = ModuleType::PitchCorrect; tune.label = "Gentle tuning";
+                tune.tuneAmount = tuneAmount; tune.tuneSpeed = tuneSpeed;
+                p.settings.inserts.insert (p.settings.inserts.begin() + 1, tune);   // after the clean-up EQ, before the leveler
+                ModuleSettings echo; echo.type = ModuleType::Delay; echo.label = "Echo (behind the long notes)";
+                echo.delayMs = echoMs; echo.feedback = echoFb; echo.lowCutHz = 350.0f; echo.highCutHz = 4500.0f; echo.pingPong = true; echo.mix = echoMix;
+                p.settings.inserts.push_back (echo);
+                p.settings.reverbSend = plate; p.settings.reverb.roomSize = size; p.settings.reverb.preDelayMs = pre;
+                return p;
+            };
+            if (base != nullptr)
+            {
+                v.push_back (modern ("VIP Modern - Warm Ballad + Echo", "Your favourite Warm Ballad sound, polished like a modern record: gentle tuning on held notes (runs untouched), a soft echo behind the high notes, deep plate.",
+                                     0.45f, 0.7f, 0.12f, 420.0f, 0.32f, 0.34f, 0.86f, 70.0f));
+                v.push_back (modern ("VIP Modern - Soul Shine", "Modern soul: a little more tuning and a wider ping-pong echo that answers your lines, bright and deep.",
+                                     0.6f, 0.5f, 0.16f, 375.0f, 0.38f, 0.3f, 0.8f, 60.0f));
+                v.push_back (modern ("VIP Modern - Big Room Ballad", "Your voice in a big hall for the emotional peaks: slow natural tuning, long dark echo, deep reverb.",
+                                     0.4f, 0.8f, 0.1f, 560.0f, 0.42f, 0.4f, 0.92f, 85.0f));
+            }
+        }
+
         // VIP Tenor - Soul Power: a soul tenor with runs and improvisations, strong to B4, sometimes fighting for the
         // low notes. A parallel "low-note lift" (heavy compression mixed in under the dry voice) brings the quiet low
         // phrases forward without flattening the loud ones; chest shelf for weight; the high-note honk is only cut when
@@ -522,6 +552,7 @@ namespace
         {
             const bool guitar = p.source == S::AcousticGuitarDI || p.source == S::AcousticGuitarMic;
             const bool personal = ! p.family.empty() || p.name.rfind ("Signature", 0) == 0 || p.name.rfind ("Natural", 0) == 0;
+            if (p.name.rfind ("VIP Modern", 0) == 0) continue;   // their echo is the point of them
             if (! guitar && ! (personal && (p.source == S::Vocal || p.source == S::OneMicCombined))) continue;
             auto& st = p.settings;
             st.delaySend = 0.0f;

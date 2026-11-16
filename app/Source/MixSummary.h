@@ -33,6 +33,7 @@ namespace MixSummary
             case ModuleType::Chorus:     return "chorus";
             case ModuleType::Filter:     return "filter";
             case ModuleType::DynamicEQ:  return "dynamic EQ";
+            case ModuleType::PitchCorrect: return "gentle tuning";
             case ModuleType::Bitcrusher: return "lo-fi";
         }
         return {};
@@ -70,7 +71,7 @@ namespace MixSummary
             if (st.group == "vocals") ++bv;
             else if (st.group == "song" || st.group == "import" || st.group == "karaoke") lines.add (st.name + ":  " + chain (st.rack, st.rackName) + (st.mute ? "   [muted]" : ""));
         }
-        lines.add ("AI backing vocals:  " + (bv > 0 ? juce::String (bv) + " parts" : juce::String ("none")));
+        if (bv > 0) lines.add ("AI backing vocals:  " + juce::String (bv) + " parts");   // older takes only
         const auto m = e.getMasterSettings();
         lines.add ("Mastering:  " + juce::String (spasix::toString (m.target)) + (e.isMasterPreview() ? "  - ON, you're hearing it" : "  - added when you export (press AFTER + MASTER to hear it)"));
         lines.add ("You hear:  " + hearing (e));

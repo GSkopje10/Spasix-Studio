@@ -54,6 +54,14 @@ namespace Theme
     /** Which Scarlett input the vocal mic is in (0 = input 1, 1 = input 2), as the user set it. */
     inline int vocalInput() { return settings() != nullptr ? settings()->getIntValue ("vocalInput", 0) : 0; }
     void setSettings (juce::PropertiesFile* p);
+    /** Your favourite preset for a kind of track (always first in the AI's top 3, and the AI Producer's choice).
+        Your voice: "VIP Vocal - Warm Ballad" until you pick another. */
+    inline juce::String favouritePreset (int sourceType)
+    {
+        const juce::String def = sourceType == 0 ? "VIP Vocal - Warm Ballad" : juce::String();
+        return settings() != nullptr ? settings()->getValue ("favPreset" + juce::String (sourceType), def) : def;
+    }
+    inline void setFavouritePreset (int sourceType, const juce::String& name) { if (settings() != nullptr) settings()->setValue ("favPreset" + juce::String (sourceType), name); }
 
     /** Yes / Cancel confirmation box; onYes runs only when confirmed. */
     void confirm (const juce::String& title, const juce::String& message, const juce::String& yesText, std::function<void()> onYes);

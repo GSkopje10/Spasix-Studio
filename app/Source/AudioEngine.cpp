@@ -1073,7 +1073,7 @@ void AudioEngine::finishComputerCapture (int takeIndex)
     }
     const auto err = addStems (takeIndex, { sa }, "karaoke");
     captureNote = err.isNotEmpty() ? "Couldn't save the computer's sound: " + err
-                : juce::String ("The YouTube / computer sound was recorded as its own track under your vocal - set its volume on the Sound tab.");
+                : juce::String ("The YouTube / computer sound was recorded as its own track under your vocal - set its volume on the Mix tab.");
 }
 
 void AudioEngine::deleteTrack (int takeIndex, int track)
@@ -1864,7 +1864,10 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
         base = songName + " - Take " + juce::String (t.number);
         for (auto& st : t.stems) if (t.trackFiles.isEmpty() && (st.group == "song" || st.group == "import")) { base = st.name; break; }
     }
-    auto exports = getSongFolder().getChildFile ("Exports");
+    // every kind of export in its own folder, so masters and dry files never mix
+    const char* sub = o.what == W::Master ? "Mastered" : o.what == W::Mix ? "Mixes (no mastering)"
+                    : o.what == W::Dry ? "Dry" : o.what == W::TracksDry ? "Dry tracks" : "Tracks with effects";
+    auto exports = getSongFolder().getChildFile ("Exports").getChildFile (sub);
     exports.createDirectory();
 
     // writes one stereo buffer in every chosen format; false = couldn't
@@ -1994,7 +1997,7 @@ AudioEngine::ExportResult AudioEngine::writeMaster (std::vector<float>& l, std::
     res.master = masterOffline (l, r, fs, getMasterSettings());
     if (progress) progress (0.9f);
 
-    auto exports = getSongFolder().getChildFile ("Exports");
+    auto exports = getSongFolder().getChildFile ("Exports").getChildFile ("Mastered");
     exports.createDirectory();
     res.wav  = exports.getChildFile (juce::File::createLegalFileName (baseName) + ".wav");
     res.flac = exports.getChildFile (juce::File::createLegalFileName (baseName) + ".flac");

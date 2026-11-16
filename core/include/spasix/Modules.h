@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Dynamics.h"
+#include "PitchCorrect.h"
 #include "Effects.h"
 
 #include <array>
@@ -12,7 +13,7 @@ namespace spasix
 {
 
 /** Insert effects that can be chained freely (like a Cubase insert rack). */
-enum class ModuleType { EQ, Compressor, DeEsser, Reverb, Delay, Chorus, Saturation, Exciter, Doubler, Bitcrusher, Filter, DynamicEQ };
+enum class ModuleType { EQ, Compressor, DeEsser, Reverb, Delay, Chorus, Saturation, Exciter, Doubler, Bitcrusher, Filter, DynamicEQ, PitchCorrect };
 
 const char* toString (ModuleType t);
 
@@ -48,6 +49,9 @@ struct ModuleSettings
     float bits = 8.0f;                // Bitcrusher
     int   downsample = 2;
 
+    int   tuneKey = -1, tuneScale = 0;   // PitchCorrect: -1 any note, else 0 = C..11 = B; 0 major, 1 minor
+    float tuneSpeed = 0.6f, tuneAmount = 0.6f;   // 0 instant .. 1 slow & natural; how far notes move
+
     std::string label;                // e.g. "StudioEQ" when imported
 };
 
@@ -71,6 +75,8 @@ private:
     Compressor comp;
     DeEsser deEssL, deEssR;
     DynamicEq dynEq;
+    PitchCorrector tuner;
+    bool tunerReady = false;
     Reverb reverb;
     StereoDelay delay;
     Saturator satL, satR;
