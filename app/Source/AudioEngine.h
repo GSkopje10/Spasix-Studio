@@ -282,6 +282,11 @@ public:
     /** Turns on every MIDI keyboard plugged in (call again after plugging one in). Returns their names. */
     juce::StringArray enableMidiInputs();
 
+    /** Live timing while recording to the click: average distance of your last notes / strums from the beat grid
+        (8th notes), in ms (negative = ahead / rushing, positive = behind / dragging). hits = notes heard so far. */
+    float getTimingOffsetMs() const           { return timingAvgMs.load(); }
+    int   getTimingHits() const               { return timingHits.load(); }
+
     bool startRecording();
     /** Layering: the next REC adds its tracks to the selected take (you hear that take while you play) instead of
         starting a new take - bass over the guitar, harmonies over the lead, drums over all of it. */
@@ -492,6 +497,12 @@ private:
     std::atomic<int> countInBars { 1 }, clickSound { 1 };
     std::atomic<float> clickGain { 1.0f };
     std::atomic<bool> punchFromPlayhead { false };
+    // live timing: one onset detector per input
+    std::array<float, maxTracks> onsetFast {}, onsetSlow {};
+    std::array<long long, maxTracks> lastOnset {};
+    std::atomic<float> timingAvgMs { 0.0f };
+    std::atomic<int> timingHits { 0 };
+    void detectTiming (int numTracks, int numSamples, long long pos);
     juce::Random clickNoise;
     std::atomic<float> measuredLatencyMs { -1.0f }, testResultMs { -1.0f };
     std::atomic<double> lastCallbackMs { 0.0 };

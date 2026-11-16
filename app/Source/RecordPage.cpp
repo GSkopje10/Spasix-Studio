@@ -283,6 +283,9 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     timeLabel.setJustificationType (juce::Justification::centred);
     timeLabel.setColour (juce::Label::textColourId, Theme::text);
     stateLabel.setFont (Theme::font (14.0f, true));
+    timingLabel.setFont (Theme::font (15.0f, true));
+    timingLabel.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (timingLabel);
     stateLabel.setJustificationType (juce::Justification::centred);
 
     loadBacking.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
@@ -624,6 +627,23 @@ void RecordPage::timerCallback()
     }
     stateLabel.setText (s, juce::dontSendNotification);
     stateLabel.setColour (juce::Label::textColourId, c);
+    // live timing against the click
+    {
+        juce::String tt;
+        juce::Colour tc = Theme::textDim;
+        const bool clickRec = st == AudioEngine::State::Recording && engine.isClickOn() && engine.getSession().bpm > 0;
+        if (clickRec && engine.getTimingHits() >= 3)
+        {
+            const float ms = engine.getTimingOffsetMs();
+            const int r = juce::roundToInt (ms);
+            if (std::abs (ms) <= 20.0f)      { tt = "TIMING: right on the beat (" + juce::String (r > 0 ? "+" : "") + juce::String (r) + " ms)"; tc = Theme::green; }
+            else if (std::abs (ms) <= 45.0f) { tt = ms < 0 ? "TIMING: a little ahead - relax (" + juce::String (r) + " ms)" : "TIMING: a little behind - push (+" + juce::String (r) + " ms)"; tc = Theme::amber; }
+            else                             { tt = ms < 0 ? "TIMING: rushing - lean back (" + juce::String (r) + " ms)" : "TIMING: dragging - move forward (+" + juce::String (r) + " ms)"; tc = Theme::red; }
+        }
+        else if (clickRec) tt = "TIMING: listening...";
+        timingLabel.setText (tt, juce::dontSendNotification);
+        timingLabel.setColour (juce::Label::textColourId, tc);
+    }
 }
 
 // imported finished songs live on the Song tab; Record lists recordings (and imported multitracks)
@@ -741,6 +761,7 @@ void RecordPage::resized()
         auto right = transport.reduced (10, 10);
         timeLabel.setBounds (right.removeFromTop (60));
         stateLabel.setBounds (right.removeFromTop (24));
+        timingLabel.setBounds (right.removeFromTop (22));
         right.removeFromTop (10);
         {
             // click & tempo, under the clock

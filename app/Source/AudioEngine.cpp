@@ -866,6 +866,11 @@ bool AudioEngine::startRecording()
     }
     position = recordStart;
     recordedSamples = 0;
+    timingHits = 0;
+    timingAvgMs = 0.0f;
+    for (auto& v : onsetFast) v = 0.0f;
+    for (auto& v : onsetSlow) v = 0.0f;
+    for (auto& v : lastOnset) v = -1000000;
     clickPhaseSample = 0;
     bleed.reset();
     balancer.reset();
@@ -2605,6 +2610,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                     writers[(size_t) t]->write (chans, numSamples - skip);
                 }
         recordedSamples += numSamples - skip;
+        if (clickOn && session.bpm > 0) detectTiming (numTracks, numSamples, pos);
         if (clickOn) writeClick (mixL, mixR, numSamples, pos);
         addBacking (mixL, mixR, numSamples, pos);
         position += numSamples;
@@ -2885,6 +2891,46 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     if (outL != nullptr) juce::FloatVectorOperations::copy (outL, mixL, numSamples);
     if (outR != nullptr) juce::FloatVectorOperations::copy (outR, mixR, numSamples);
     else if (outL != nullptr) juce::FloatVectorOperations::add (outL, mixR, numSamples);
+}
+
+// ============================================================== live timing
+
+void AudioEngine::detectTiming (int numTracks, int numSamples, long long pos)
+{
+    // a note / strum = the short-term level jumping well above the recent level
+    const double beatLen = 60.0 / session.bpm * sampleRate;
+    const double grid = beatLen * 0.5;   // 8th notes
+    const float aFast = 1.0f - std::exp (-1.0f / (float) (sampleRate * 0.004));
+    const float aSlow = 1.0f - std::exp (-1.0f / (float) (sampleRate * 0.12));
+    const long long refractory = (long long) (sampleRate * 0.12);
+    for (int t = 0; t < numTracks; ++t)
+    {
+        if (session.tracks[(size_t) t].inputChannel == instrumentInput) continue;
+        const float* x = inputBuf.getReadPointer (t);
+        float f = onsetFast[(size_t) t], s = onsetSlow[(size_t) t];
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float a = std::abs (x[i]);
+            f += aFast * (a - f);
+            s += aSlow * (a - s);
+            const long long at = pos + i;
+            if (f > 0.02f && f > 3.0f * s + 0.003f && at - lastOnset[(size_t) t] > refractory)
+            {
+                lastOnset[(size_t) t] = at;
+                // when it really happened on the timeline: the input reaches us recordSkip samples late
+                const double when = (double) (at - recordSkip) - (double) recordStart;
+                if (when < 0) continue;
+                const double nearest = std::round (when / grid) * grid;
+                const float ms = (float) ((when - nearest) / sampleRate * 1000.0);
+                if (std::abs (ms) > grid / sampleRate * 1000.0 * 0.45) continue;   // between the grid lines: not a beat note
+                const int n = timingHits.load();
+                const float k = n < 4 ? 1.0f / (float) (n + 1) : 0.25f;   // follows the last few notes
+                timingAvgMs = timingAvgMs.load() + k * (ms - timingAvgMs.load());
+                timingHits = n + 1;
+            }
+        }
+        onsetFast[(size_t) t] = f; onsetSlow[(size_t) t] = s;
+    }
 }
 
 // ============================================================== instruments

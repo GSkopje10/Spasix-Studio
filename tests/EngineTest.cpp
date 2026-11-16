@@ -229,6 +229,39 @@ int main()
                 CHECK (res[0].second.active && ! res[1].second.active && ! res[2].second.active);
             }
         }
+        std::printf ("[10] live timing: plucks 30 ms late, then 40 ms early, at 120 bpm with the click\n");
+        for (double lateMs : { 30.0, -40.0 })
+        {
+            auto ts = e.getSession();
+            spasix::TrackSetup g; g.name = "Guitar"; g.inputChannel = 0; g.source = spasix::SourceType::AcousticGuitarDI;
+            ts.tracks = { g }; ts.bpm = 120.0; ts.beatsPerBar = 4;
+            e.setSession (ts, true);
+            e.setLayerMode (false);
+            e.setCountIn (false);
+            e.setClick (true);
+            CHECK (e.startRecording());
+            const double beat = 0.5;
+            std::vector<float> in (block), L (block), R (block);
+            for (long long n = 0; n < (long long) (fs * 6.0); n += block)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const double t = (double) (n + i) / fs - lateMs * 0.001;
+                    const double into = std::fmod (t + 10.0 * beat, beat);
+                    in[(size_t) i] = into < 0.15 ? (float) (0.5 * std::exp (-into * 30.0) * std::sin (2 * 3.14159 * 196.0 * into)) : 0.0f;
+                }
+                const float* ip[1] = { in.data() };
+                float* op[2] = { L.data(), R.data() };
+                e.testProcess (ip, 1, op, 2, block);
+            }
+            const float ms = e.getTimingOffsetMs();
+            std::printf ("    played %+.0f ms -> SpasiX shows %+.1f ms after %d notes\n", lateMs, ms, e.getTimingHits());
+            CHECK (e.getTimingHits() >= 8);
+            CHECK (std::abs (ms - (float) lateMs) < 8.0f);
+            e.stop();
+            pumpMessages();
+            e.setClick (false);
+        }
         e.getSongFolder().deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);
