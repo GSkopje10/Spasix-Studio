@@ -428,7 +428,11 @@ private:
     void visibilityChanged() override { if (isVisible()) syncKnobs(); }
 
     AudioEngine& engine;
-    juce::ComboBox target;
+    juce::ComboBox target, templateBox;
+    Knob ceiling { "Ceiling", -3, -0.1, -1, " dB", 0.1 }, loudness { "Loudness", -20, -7, -14, " LUFS", 0.5 };
+    void applyTemplate (int id);
+    void fillTemplates();
+    juce::File templateFolder() const;
     Knob glue { "Glue", 0, 100, 50, " %", 1 }, warmth { "Tape Warmth", 0, 100, 20, " %", 1 }, bright { "Brightness", -100, 100, 0, "", 1 },
          lowEnd { "Low End", -100, 100, 0, "", 1 }, width { "Width", 0, 200, 110, " %", 1 };
     juce::ToggleButton preview { "Hear the mastering (switch off = the mix without mastering - compare!)" };

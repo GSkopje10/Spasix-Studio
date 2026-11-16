@@ -1,6 +1,7 @@
 #include "VideoTools.h"
 #include "Pages.h"
 #include "ExportPlace.h"
+#include "SettingsIO.h"
 #include "MixSummary.h"
 #include "spasix/SongPolish.h"
 
@@ -68,10 +69,24 @@ void LoudnessView::paint (juce::Graphics& g)
 
 MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
 {
-    for (auto t : { MasterTarget::Spotify, MasterTarget::AppleMusic, MasterTarget::YouTube, MasterTarget::SocialMedia, MasterTarget::Loud })
-        target.addItem (toString (t), (int) t + 1);
+    for (auto t : { MasterTarget::Spotify, MasterTarget::AppleMusic, MasterTarget::YouTube, MasterTarget::SocialMedia, MasterTarget::Loud, MasterTarget::Custom })
+        target.addItem (t == MasterTarget::Custom ? juce::String ("Your own loudness (set the Loudness knob)") : juce::String (toString (t)), (int) t + 1);
     target.setSelectedId ((int) MasterTarget::Spotify + 1, juce::dontSendNotification);
     target.onChange = [this] { push(); };
+
+    // ---- mastering templates: a finished sound in one click (then fine-tune the knobs)
+    templateBox.setTextWhenNothingSelected ("Mastering template...");
+    templateBox.setTooltip ("Ready-made masters. Pick one, press Play, then fine-tune any knob. 'Save as my template' keeps your own.");
+    fillTemplates();
+    templateBox.onChange = [this] { applyTemplate (templateBox.getSelectedId()); };
+    addAndMakeVisible (templateBox);
+    ceiling.slider.setTooltip ("The highest the song may peak. -1 dB is safe for Spotify / YouTube (their encoders add a little). -0.3 for CD.");
+    loudness.slider.setTooltip ("Your own loudness target, used when the destination is 'Your own loudness'. -14 streaming, -9 loud pop.");
+    for (auto* k : { &ceiling, &loudness })
+    {
+        k->onChange = [this] (double) { push(); };
+        addAndMakeVisible (k);
+    }
 
     for (auto* k : { &glue, &warmth, &bright, &lowEnd, &width })
     {
@@ -192,7 +207,88 @@ void MasterPage::syncKnobs()
     bright.setValueSilently (s.brightness * 100.0);
     lowEnd.setValueSilently (s.lowEnd * 100.0);
     width.setValueSilently (s.width * 100.0);
-    meter.setTarget (targetLufs (s.target));
+    ceiling.setValueSilently (s.ceilingDb);
+    loudness.setValueSilently (s.customLufs);
+    meter.setTarget (s.target == MasterTarget::Custom ? s.customLufs : targetLufs (s.target));
+}
+
+namespace
+{
+    struct MasterTemplate { const char* name; MasterTarget target; float lufs, ceiling, glue, warmth, bright, low, width; };
+    // built-in masters; "VIP" ones are tuned to this singer's acoustic songs (pickup guitar a little boomy, voice dark)
+    const MasterTemplate builtInTemplates[] = {
+        { "VIP Acoustic - your sound (streaming)",  MasterTarget::Spotify,     -14.0f, -1.0f, 0.35f, 0.25f,  0.15f, -0.10f, 1.05f },
+        { "VIP Warm Ballad",                         MasterTarget::Spotify,     -14.0f, -1.0f, 0.30f, 0.35f, -0.05f,  0.05f, 1.15f },
+        { "VIP Live / Unplugged (natural)",          MasterTarget::Spotify,     -15.0f, -1.0f, 0.20f, 0.20f,  0.05f, -0.05f, 1.00f },
+        { "Pop Radio (bright, wide)",                MasterTarget::AppleMusic,  -12.0f, -1.0f, 0.60f, 0.20f,  0.25f,  0.15f, 1.25f },
+        { "Loud & Punchy (-9 LUFS)",                 MasterTarget::Custom,       -9.0f, -0.8f, 0.70f, 0.30f,  0.15f,  0.20f, 1.15f },
+        { "Clean & Open (gentle, dynamic)",          MasterTarget::Spotify,     -16.0f, -1.0f, 0.15f, 0.10f,  0.10f,  0.00f, 1.05f },
+        { "Social media / phone speakers",           MasterTarget::SocialMedia, -14.0f, -1.0f, 0.55f, 0.25f,  0.20f, -0.20f, 1.00f },
+        { "Dark & Vintage (tape)",                   MasterTarget::Spotify,     -14.0f, -1.0f, 0.45f, 0.60f, -0.30f,  0.10f, 1.10f },
+    };
+    constexpr int builtInCount = (int) (sizeof (builtInTemplates) / sizeof (builtInTemplates[0]));
+}
+
+juce::File MasterPage::templateFolder() const
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("SpasiX Studio").getChildFile ("Master Templates");
+}
+
+void MasterPage::fillTemplates()
+{
+    templateBox.clear (juce::dontSendNotification);
+    templateBox.addSectionHeading ("SpasiX templates");
+    for (int i = 0; i < builtInCount; ++i) templateBox.addItem (builtInTemplates[i].name, 1 + i);
+    const auto mine = templateFolder().findChildFiles (juce::File::findFiles, false, "*.json");
+    if (! mine.isEmpty())
+    {
+        templateBox.addSectionHeading ("Your templates");
+        for (int i = 0; i < mine.size(); ++i) templateBox.addItem (mine[i].getFileNameWithoutExtension(), 100 + i);
+    }
+    templateBox.addSeparator();
+    templateBox.addItem ("Save the current master as my template...", 999);
+}
+
+void MasterPage::applyTemplate (int id)
+{
+    if (id <= 0) return;
+    if (id == 999)
+    {
+        auto* w = new juce::AlertWindow ("Save as my template", "Name your master (e.g. 'My acoustic EP').", juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor ("name", "", "Name:");
+        w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w] (int r)
+        {
+            const auto name = juce::File::createLegalFileName (w->getTextEditorContents ("name").trim());
+            if (r == 1 && name.isNotEmpty())
+            {
+                templateFolder().createDirectory();
+                templateFolder().getChildFile (name + ".json").replaceWithText (juce::JSON::toString (SettingsIO::toVar (engine.getMasterSettings())));
+                result.setText ("Saved your template \"" + name + "\" - it's in the template list now.", juce::dontSendNotification);
+            }
+            fillTemplates();
+        }), true);
+        return;
+    }
+    MasterSettings s = engine.getMasterSettings();
+    if (id >= 100)
+    {
+        const auto mine = templateFolder().findChildFiles (juce::File::findFiles, false, "*.json");
+        if (id - 100 >= mine.size()) return;
+        s = SettingsIO::masterFromVar (juce::JSON::parse (mine[id - 100]));
+    }
+    else
+    {
+        const auto& t = builtInTemplates[juce::jlimit (0, builtInCount - 1, id - 1)];
+        s.target = t.target; s.customLufs = t.lufs; s.ceilingDb = t.ceiling; s.glue = t.glue; s.warmth = t.warmth;
+        s.brightness = t.bright; s.lowEnd = t.low; s.width = t.width;
+    }
+    engine.setMasterSettings (s);
+    syncKnobs();
+    if (! engine.isMasterPreview()) preview.setToggleState (true, juce::sendNotification);   // hear it straight away
+    result.setText ("TEMPLATE: " + templateBox.getText() + "\n\nPress Play to hear it mastered. Fine-tune any knob - "
+                    "then Export. Switch 'Hear the mastering' off and on to compare.", juce::dontSendNotification);
 }
 
 void MasterPage::aiMaster()
@@ -243,6 +339,13 @@ void MasterPage::push()
     s.brightness = (float) bright.slider.getValue() / 100.0f;
     s.lowEnd = (float) lowEnd.slider.getValue() / 100.0f;
     s.width = (float) width.slider.getValue() / 100.0f;
+    s.ceilingDb = (float) ceiling.slider.getValue();
+    s.customLufs = (float) loudness.slider.getValue();
+    if (loudness.isMouseOverOrDragging (true) && s.target != MasterTarget::Custom)
+    {
+        s.target = MasterTarget::Custom;   // turning the loudness knob means: my own loudness
+        target.setSelectedId ((int) MasterTarget::Custom + 1, juce::dontSendNotification);
+    }
     engine.setMasterSettings (s);
     meter.setTarget (targetLufs (s.target));
 }
@@ -489,13 +592,18 @@ void MasterPage::resized()
 
     auto l = left.reduced (20, 14);
     l.removeFromTop (34);
-    target.setBounds (l.removeFromTop (36).removeFromLeft (360));
+    {
+        auto row = l.removeFromTop (36);
+        target.setBounds (row.removeFromLeft (juce::jmin (330, row.getWidth() / 2 - 6)));
+        row.removeFromLeft (12);
+        templateBox.setBounds (row.removeFromLeft (juce::jmin (330, row.getWidth())));
+    }
     l.removeFromTop (10);
     aiButton.setBounds (l.removeFromTop (40).removeFromLeft (320));
     l.removeFromTop (10);
     auto knobs = l.removeFromTop (130);
-    const int kw = knobs.getWidth() / 5;
-    for (auto* k : { &glue, &warmth, &bright, &lowEnd, &width }) k->setBounds (knobs.removeFromLeft (kw));
+    const int kw = knobs.getWidth() / 7;
+    for (auto* k : { &glue, &warmth, &bright, &lowEnd, &width, &ceiling, &loudness }) k->setBounds (knobs.removeFromLeft (kw));
     l.removeFromTop (10);
     preview.setBounds (l.removeFromTop (30));
     l.removeFromTop (10);
