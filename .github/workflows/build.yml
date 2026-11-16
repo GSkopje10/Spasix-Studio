@@ -7,6 +7,8 @@ on:
 
 jobs:
   windows:
+    # the Windows build is the expensive one: only for releases (and pull requests), never for work-in-progress pushes
+    if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[release]')
     name: Windows app
     runs-on: windows-latest
     permissions:
@@ -76,6 +78,7 @@ jobs:
             Changes: ${{ github.event.head_commit.message }}
 
   core-tests:
+    if: github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[release]')
     name: Core engine tests (Linux)
     runs-on: ubuntu-latest
     steps:
