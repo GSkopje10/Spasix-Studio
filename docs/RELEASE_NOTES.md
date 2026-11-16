@@ -1,8 +1,8 @@
-# SpasiX Studio - the complete studio
+# SpasiX Studio - installer, your VIP sound, modern presets
 
-- VIP presets built from your own dry recordings (vocal + guitar), fitted to every take
-- Record anything: bass, drums, keys, sax, backing vocals, electric guitar - up to 16 tracks
-- "+ Add a part to this take" with punch-in; "Detect my instruments" on every input
-- SpasiX instruments: piano, electric piano, organ, pad, strings, basses, drum kit (MIDI / computer keys / mouse)
-- Click: tap tempo, time signature, count-in, click sounds
-- AI Producer and hands-free recording; mastering templates
+- Installer wizard (Setup.exe): Start menu, desktop icon, uninstall; updates install themselves
+- Your favourite VIP Vocal - Warm Ballad first everywhere; VIP Modern presets with gentle tuning + echo
+- Gentle pitch correction effect (leaves runs and slides alone)
+- Live timing meter while recording to the click
+- Move / duplicate parts of a track, your own track colours, 32 tracks, Full studio / band setup
+- Export asks where to save; Mastered / Dry folders; the Sound tab is now Mix; safer buttons
