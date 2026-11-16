@@ -20,6 +20,7 @@ const char* toString (ModuleType t)
         case ModuleType::Doubler:    return "Doubler";
         case ModuleType::Bitcrusher: return "Bitcrusher";
         case ModuleType::Filter:     return "Filter";
+        case ModuleType::DynamicEQ:  return "Dynamic EQ";
     }
     return "";
 }
@@ -84,6 +85,10 @@ void FxModule::configure()
             for (auto& b : filt2) b.setCoeffs (c);
             break;
         }
+        case ModuleType::DynamicEQ:
+            dynEq.prepare (fs);
+            dynEq.configure (s.freqHz, s.resonance, s.deEss.thresholdDb, s.deEss.maxReductionDb);
+            break;
         case ModuleType::Chorus:
         case ModuleType::Doubler:
         case ModuleType::Bitcrusher:
@@ -114,6 +119,10 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
 
         case ModuleType::DeEsser:
             for (int i = 0; i < n; ++i) { l[i] = deEssL.processSample (l[i]); r[i] = deEssR.processSample (r[i]); }
+            break;
+
+        case ModuleType::DynamicEQ:
+            dynEq.processStereo (l, r, n);
             break;
 
         case ModuleType::Reverb:

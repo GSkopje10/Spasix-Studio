@@ -12,7 +12,7 @@ namespace spasix
 {
 
 /** Insert effects that can be chained freely (like a Cubase insert rack). */
-enum class ModuleType { EQ, Compressor, DeEsser, Reverb, Delay, Chorus, Saturation, Exciter, Doubler, Bitcrusher, Filter };
+enum class ModuleType { EQ, Compressor, DeEsser, Reverb, Delay, Chorus, Saturation, Exciter, Doubler, Bitcrusher, Filter, DynamicEQ };
 
 const char* toString (ModuleType t);
 
@@ -43,7 +43,7 @@ struct ModuleSettings
     bool  pingPong = true;
     float rateHz = 0.6f, depthMs = 3.0f, baseDelayMs = 18.0f;   // Chorus / Doubler
     float drive = 0.3f;               // Saturation / Exciter amount 0..1
-    float freqHz = 3500.0f, resonance = 0.7f;                  // Exciter / Filter
+    float freqHz = 3500.0f, resonance = 0.7f;                  // Exciter / Filter / DynamicEQ (centre, Q)
     int   filterKind = 0;             // 0 low-pass, 1 high-pass, 2 band-pass
     float bits = 8.0f;                // Bitcrusher
     int   downsample = 2;
@@ -70,6 +70,7 @@ private:
     std::array<std::array<Biquad, 2>, 4> eq;   // [band][channel]
     Compressor comp;
     DeEsser deEssL, deEssR;
+    DynamicEq dynEq;
     Reverb reverb;
     StereoDelay delay;
     Saturator satL, satR;

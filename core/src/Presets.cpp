@@ -69,6 +69,16 @@ namespace
         return m;
     }
 
+    ModuleSettings dynModule (float hz, float q, float thr, float maxCut, const char* label)
+    {
+        ModuleSettings m;
+        m.type = ModuleType::DynamicEQ;
+        m.freqHz = hz; m.resonance = q;
+        m.deEss.thresholdDb = thr; m.deEss.maxReductionDb = maxCut;
+        m.label = label;
+        return m;
+    }
+
     Preset make (const char* name, const char* desc, SourceType src, const Builder& b) { return { name, desc, src, b.s, {} }; }
     Preset mine (const char* name, const char* desc, SourceType src, const Builder& b) { return { name, desc, src, b.s, "Your sound" }; }
 
@@ -367,6 +377,68 @@ namespace
         // ---------------- Anything else ----------------
         v.push_back (make ("Clean Track", "Neutral starting point for any instrument.", S::Generic,
                            Builder().hpf (40).comp (-18, 2.0f, 15, 150, 1)));
+
+        // ================= VIP: built from this singer's own dry recordings (5 takes, 24 minutes, Split Rig) =================
+        // Voice: G3-A4, mostly D4-F#4. Low-mids carry the voice (250-800 Hz); narrow mic / room peaks near 315, 680,
+        // 760 and 850 Hz; the presence range (2.5-6 kHz) sits ~20 dB down (a dark mic). On the high notes the chest
+        // (150-400 Hz) drops ~10 dB and the 1-2.5 kHz "honk" comes up ~10 dB - the thin sound on top notes.
+        // So: fixed notches for the mic peaks, a DYNAMIC cut at 1.3 kHz that only works on the high notes, body kept
+        // under them, presence and air opened gently, esses watched, a warm dark plate behind.
+        auto vipVocal = [&] (const char* name, const char* desc, float chest, float presence, float air, float levelThr,
+                             float plateSend, float plateSize, float preDelay, float tape)
+        {
+            return mine (name, desc, S::Vocal,
+                Builder().hpf (75).chain (name)
+                    .insert (eqModule ({ { true, K::Peak, 315.0f, -2.5f, 2.5f },     // box
+                                         { true, K::Peak, 680.0f, -2.5f, 4.0f },     // mic / room peaks
+                                         { true, K::Peak, 765.0f, -3.5f, 4.0f },
+                                         { true, K::Peak, 850.0f, -2.5f, 4.0f } }, "Mic clean-up EQ"))
+                    .insert (compModule (levelThr, 3.0f, 10.0f, 140.0f, 5.0f, "Leveler"))
+                    .insert (dynModule (1300.0f, 1.3f, -30.0f, 5.0f, "High-note honk (dynamic)"))
+                    .insert (dynModule (2050.0f, 2.5f, -36.0f, 3.0f, "Edge (dynamic)"))
+                    .insert (eqModule ({ { true, K::LowShelf,  180.0f,  chest,    0.7f },     // depth under the high notes
+                                         { true, K::Peak,      3600.0f, presence, 1.0f },     // words
+                                         { true, K::Peak,      5200.0f, presence * 0.8f, 1.4f },
+                                         { true, K::HighShelf, 10000.0f, air,     0.7f } }, "Tone EQ"))
+                    .insert (deEssModule (6300.0f, -44.0f, 10.0f))
+                    .insert (compModule (-10.0f, 6.0f, 1.5f, 60.0f, 0.0f, "Peak catcher"))
+                    .insert (colourModule (ModuleType::Saturation, tape, 0.45f, 0.0f, "Tape warmth"))
+                    .reverb (plateSend, plateSize, 0.62f, preDelay));
+        };
+        v.push_back (vipVocal ("VIP Vocal - Natural Depth", "Made from YOUR dry recordings: your real tone, the mic's boxy peaks gone, depth kept under your high notes, clear words and a warm dark plate. Start here.",
+                               2.0f, 2.5f, 2.5f, -29.0f, 0.24f, 0.75f, 55.0f, 0.18f));
+        v.push_back (vipVocal ("VIP Vocal - Warm Ballad", "Your voice for slow songs: more chest and warmth, softer top, a bigger deep plate behind you.",
+                               3.0f, 1.5f, 1.5f, -31.0f, 0.32f, 0.85f, 70.0f, 0.28f));
+        v.push_back (vipVocal ("VIP Vocal - Clear Pop", "Your voice upfront like a record: steadier level, more presence and air, a shorter brighter room.",
+                               1.5f, 3.5f, 3.5f, -34.0f, 0.18f, 0.6f, 35.0f, 0.15f));
+        v.push_back (vipVocal ("VIP Vocal - Intimate", "Close and honest, almost dry - for quiet verses and spoken parts.",
+                               2.5f, 2.0f, 2.0f, -30.0f, 0.10f, 0.45f, 20.0f, 0.12f));
+
+        // Guitar on the pickup: almost all its energy sits at 80-250 Hz, with a body boom at 100-112 Hz (+10-15 dB),
+        // a peak near 380 Hz and "quack" at 750-850 Hz; above 2.5 kHz it is 25-45 dB down - why it sounds deep one
+        // moment and like a pickup the next. So: tame the boom only when it rings (dynamic), notch the peaks,
+        // open the strings' sparkle, no echo / chorus / grit: a real acoustic.
+        auto vipGuitar = [&] (const char* name, const char* desc, float boomCut, float sparkle, float air, float room)
+        {
+            return mine (name, desc, S::AcousticGuitarDI,
+                Builder().hpf (75).chain (name)
+                    .insert (eqModule ({ { true, K::Peak, 110.0f, -5.0f, 3.0f },      // body boom (the big one)
+                                         { true, K::Peak, 380.0f, -6.0f, 4.0f },      // pickup peak
+                                         { true, K::Peak, 800.0f, -4.0f, 2.5f },      // quack
+                                         { true, K::LowShelf, 160.0f, -2.5f, 0.7f } }, "Pickup clean-up EQ"))
+                    .insert (dynModule (108.0f, 2.0f, -40.0f, boomCut, "Body boom (dynamic)"))
+                    .insert (compModule (-32.0f, 2.5f, 15.0f, 150.0f, 4.0f, "Strum leveler"))
+                    .insert (eqModule ({ { true, K::Peak,      2600.0f, sparkle,        0.8f },
+                                         { true, K::Peak,      5000.0f, sparkle * 0.9f, 1.0f },
+                                         { true, K::HighShelf, 9000.0f, air,            0.7f } }, "Acoustic sparkle EQ"))
+                    .reverb (room, 0.5f, 0.5f, 15.0f).fader (-2.0f));
+        };
+        v.push_back (vipGuitar ("VIP Guitar - Real Acoustic", "Made from YOUR guitar's pickup: the boom and quack gone, the strings' sparkle back - sounds like a real acoustic. Start here.",
+                                5.0f, 5.0f, 5.0f, 0.14f));
+        v.push_back (vipGuitar ("VIP Guitar - Warm Ballad", "Your guitar for slow songs: rounder and warmer, gentle top, sits softly under the voice.",
+                                4.0f, 3.5f, 3.5f, 0.18f));
+        v.push_back (vipGuitar ("VIP Guitar - Bright Strum", "Your guitar for upbeat songs: tighter low end, brighter strums that cut through.",
+                                6.0f, 6.0f, 6.0f, 0.12f));
 
         // Natural pass. Echo, chorus / doubler and exciter on an acoustic guitar make it sound electric
         // and smear the strums ("weird effects at random moments"); saturation adds pickup grit.

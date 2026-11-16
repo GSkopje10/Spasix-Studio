@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include "Biquad.h"
 
 #include <cmath>
@@ -184,6 +186,50 @@ private:
     DeEsserParams p;
     double fs = 48000.0;
     Biquad detector, shelf;
+    float env = 0, attack = 0, release = 0, reductionDb = 0;
+    int counter = 0;
+};
+
+/** Dynamic EQ band: a bell that only dips when its frequency range gets loud - e.g. the nasal "honk"
+    that comes up on high notes, while the low notes keep their body. Stereo-linked. */
+class DynamicEq
+{
+public:
+    void prepare (double sampleRate) { fs = sampleRate; configure (freq, q, thr, maxCut); reset(); }
+    void reset()                     { env = 0; reductionDb = 0; for (auto& b : bell) b.reset(); detector.reset(); counter = 0; updateBell(); }
+    void configure (float freqHz, float qIn, float thresholdDb, float maxCutDb)
+    {
+        freq = std::clamp (freqHz, 40.0f, 18000.0f); q = std::clamp (qIn, 0.3f, 8.0f); thr = thresholdDb; maxCut = std::max (0.0f, maxCutDb);
+        detector.setCoeffs (BiquadCoeffs::bandPass (fs, freq, q));
+        attack = timeCoeff (fs, 5.0);
+        release = timeCoeff (fs, 120.0);
+        updateBell();
+    }
+    void processStereo (float* l, float* r, int n) noexcept
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float sdet = std::abs (detector.process (0.5f * (l[i] + r[i])));
+            const float c = sdet > env ? attack : release;
+            env = c * env + (1.0f - c) * sdet;
+            if (++counter >= 16)
+            {
+                counter = 0;
+                const float target = std::clamp ((gainToDb (env) - thr) * 0.8f, 0.0f, maxCut);
+                if (std::abs (target - reductionDb) > 0.05f) { reductionDb = target; updateBell(); }
+            }
+            l[i] = bell[0].process (l[i]);
+            r[i] = bell[1].process (r[i]);
+        }
+    }
+    float getReductionDb() const noexcept { return reductionDb; }
+
+private:
+    void updateBell() { const auto c = BiquadCoeffs::peak (fs, freq, q, -reductionDb); bell[0].setCoeffs (c); bell[1].setCoeffs (c); }
+    double fs = 48000.0;
+    float freq = 1300.0f, q = 1.4f, thr = -30.0f, maxCut = 4.0f;
+    Biquad detector;
+    std::array<Biquad, 2> bell;
     float env = 0, attack = 0, release = 0, reductionDb = 0;
     int counter = 0;
 };

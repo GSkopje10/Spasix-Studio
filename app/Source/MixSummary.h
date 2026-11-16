@@ -32,6 +32,7 @@ namespace MixSummary
             case ModuleType::Doubler:    return "doubler";
             case ModuleType::Chorus:     return "chorus";
             case ModuleType::Filter:     return "filter";
+            case ModuleType::DynamicEQ:  return "dynamic EQ";
             case ModuleType::Bitcrusher: return "lo-fi";
         }
         return {};

@@ -5,6 +5,7 @@
 #include "spasix/Analysis.h"
 #include "spasix/Music.h"
 #include "spasix/SongPolish.h"
+#include "spasix/ToneMatch.h"
 
 using namespace spasix;
 
@@ -30,6 +31,7 @@ namespace
             case ModuleType::Chorus:
             case ModuleType::Doubler:    return Theme::magenta.withAlpha (0.7f);
             case ModuleType::Exciter:    return Theme::gold.withAlpha (0.7f);
+            case ModuleType::DynamicEQ:  return Theme::cyan.withAlpha (0.8f);
             case ModuleType::Bitcrusher:
             case ModuleType::Filter:     return Theme::textDim;
         }
@@ -455,6 +457,12 @@ public:
             case ModuleType::Filter:
                 d.push_back ({ "Frequency", 20, 20000, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.freqHz; }, [] (ModuleSettings& s, double v) { s.freqHz = (float) v; }, 1000 });
                 d.push_back ({ "Resonance", 0.3, 4, 0.01, "", [] (const ModuleSettings& s) { return (double) s.resonance; }, [] (ModuleSettings& s, double v) { s.resonance = (float) v; } });
+                break;
+            case ModuleType::DynamicEQ:
+                d.push_back ({ "Frequency", 80, 12000, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.freqHz; }, [] (ModuleSettings& s, double v) { s.freqHz = (float) v; }, 1000 });
+                d.push_back ({ "Width (Q)", 0.5, 6, 0.01, "", [] (const ModuleSettings& s) { return (double) s.resonance; }, [] (ModuleSettings& s, double v) { s.resonance = (float) v; } });
+                d.push_back ({ "Threshold", -60, 0, 0.5, " dB", [] (const ModuleSettings& s) { return (double) s.deEss.thresholdDb; }, [] (ModuleSettings& s, double v) { s.deEss.thresholdDb = (float) v; } });
+                d.push_back ({ "Max cut", 0, 12, 0.1, " dB", [] (const ModuleSettings& s) { return (double) s.deEss.maxReductionDb; }, [] (ModuleSettings& s, double v) { s.deEss.maxReductionDb = (float) v; } });
                 break;
             case ModuleType::Bitcrusher:
                 d.push_back ({ "Bits", 2, 16, 1, "", [] (const ModuleSettings& s) { return (double) s.bits; }, [] (ModuleSettings& s, double v) { s.bits = (float) v; } });
@@ -1183,9 +1191,26 @@ namespace
         never a lo-fi or rock preset you didn't ask for. */
     std::vector<PresetLibrary::Entry> personalFirst (const std::vector<PresetLibrary::Entry>& cands)
     {
+        // the VIP presets were built from your own dry recordings: when there are any for this kind of track, only those
+        std::vector<PresetLibrary::Entry> vip;
+        for (auto& e : cands) if (! e.isEffect && e.name.startsWith ("VIP ")) vip.push_back (e);
+        if (! vip.empty()) return vip;
         std::vector<PresetLibrary::Entry> mine;
         for (auto& e : cands) if (! e.isEffect && (e.group == "Your signature" || e.group == "Your sound")) mine.push_back (e);
         return mine.size() >= 2 ? mine : cands;
+    }
+
+    /** Fits a picked preset to the recording it goes on (same finished tone on a dark or a bright take). Background thread. */
+    juce::String fitToTrack (spasix::ChannelSettings& settings, const juce::File& file, SourceType source)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (file) };
+        if (rd == nullptr || rd->lengthInSamples < (juce::int64) (rd->sampleRate * 4.0)) return {};
+        const int n = (int) juce::jmin ((juce::int64) rd->lengthInSamples, (juce::int64) (rd->sampleRate * 600.0));
+        juce::AudioBuffer<float> b (1, n);
+        rd->read (&b, 0, n, 0, true, false);
+        std::vector<float> x (b.getReadPointer (0), b.getReadPointer (0) + n);
+        return juce::String (spasix::fitToneToRecording (settings, x, rd->sampleRate, source));
     }
 
     /** Three presets to try for a track, best first; the score is shown only when the AI measured one. */
@@ -1577,6 +1602,7 @@ void SoundPage::autoPickTake()
             juce::String why;
             auto pick = pickBest (fileOf (take, j.ref), false, j.source, j.cands, why);
             if (pick.name.isEmpty()) continue;
+            fitToTrack (pick.settings, fileOf (take, j.ref), j.source);   // the preset meets THIS recording
             // a starting point, not a cathedral: keep the reverb natural - turn it up on the track if you want more
             for (auto& m : pick.settings.inserts) if (m.type == ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
             pick.settings.reverbSend = juce::jmin (pick.settings.reverbSend, 0.32f);

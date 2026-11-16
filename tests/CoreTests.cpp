@@ -12,6 +12,8 @@
 #include "spasix/SongPolish.h"
 #include "spasix/Biquad.h"
 #include "spasix/Repair.h"
+#include "spasix/ToneMatch.h"
+#include "spasix/Dynamics.h"
 #include <cstring>
 
 #include <cmath>
@@ -84,6 +86,76 @@ static void test (const char* name, const std::function<void()>& fn)
 
 int main()
 {
+    test ("dynamic EQ dips only when its band gets loud", []
+    {
+        DynamicEq d;
+        d.prepare (fs);
+        d.configure (1300.0f, 1.3f, -30.0f, 6.0f);
+        auto run = [&] (float amp)
+        {
+            std::vector<float> l ((size_t) fs), r;
+            for (size_t i = 0; i < l.size(); ++i) l[i] = amp * (float) std::sin (2.0 * 3.14159265 * 1300.0 * (double) i / fs);
+            r = l;
+            d.reset();
+            d.processStereo (l.data(), r.data(), (int) l.size());
+            double ei = 0, eo = 0;
+            for (size_t i = l.size() / 2; i < l.size(); ++i) { const double x = amp * std::sin (2.0 * 3.14159265 * 1300.0 * (double) i / fs); ei += x * x; eo += (double) l[i] * l[i]; }
+            return 10.0 * std::log10 (eo / ei);
+        };
+        const double quiet = run (0.005f), loud = run (0.5f);
+        std::printf ("    quiet note %.1f dB, loud note %.1f dB\n", quiet, loud);
+        CHECK (std::abs (quiet) < 0.5);
+        CHECK (loud < -4.0 && loud > -6.5);
+    });
+
+    test ("tone fit lands a dark and a bright take on the same finished sound", []
+    {
+        // a "voice": harmonics of 220 Hz, one take dull (top rolled off), one bright
+        auto take = [&] (double tilt)
+        {
+            std::vector<float> x ((size_t) (fs * 12.0));
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                const double t = (double) i / fs;
+                const double env = std::fmod (t, 2.0) < 1.6 ? 1.0 : 0.0;
+                double v = 0;
+                for (int h = 1; h < 40; ++h) v += std::pow ((double) h, tilt) * std::sin (2.0 * 3.14159265 * 220.0 * h * t + h);
+                x[i] = (float) (0.02 * env * v);
+            }
+            return x;
+        };
+        double spread = 0;
+        float pres[2] = { 0, 0 }, raw[2] = { 0, 0 };
+        int k = 0;
+        for (double tilt : { -1.8, -0.9 })
+        {
+            auto x = take (tilt);
+            ChannelSettings s;
+            for (auto& p : presetLibrary()) if (p.name == "VIP Vocal - Natural Depth") s = p.settings;
+            CHECK (! s.inserts.empty());
+            const auto before = measureTone (x.data(), (int) x.size(), fs);
+            const auto note = fitToneToRecording (s, x, fs, SourceType::Vocal);
+            // render and measure
+            ChannelStrip st; st.prepare (fs, 512); s.reverbSend = 0; st.setSettings (s);
+            std::vector<float> L (512), R (512), out (x.size());
+            for (size_t i = 0; i < x.size(); i += 512)
+            {
+                const int m = (int) std::min<size_t> (512, x.size() - i);
+                std::fill (L.begin(), L.end(), 0.0f); std::fill (R.begin(), R.end(), 0.0f);
+                st.process (x.data() + i, L.data(), R.data(), m);
+                for (int j = 0; j < m; ++j) out[i + (size_t) j] = 0.5f * (L[(size_t) j] + R[(size_t) j]);
+            }
+            const auto after = measureTone (out.data(), (int) out.size(), fs);
+            std::printf ("    tilt %.1f: presence %.1f -> %.1f dB (%s)\n", tilt, before.presence, after.presence, note.c_str());
+            raw[k] = before.presence;
+            pres[k++] = after.presence;
+            spread = std::abs (pres[0] - pres[1]);
+            CHECK (after.valid);
+        }
+        // voices never get more than +3 dB of top, so a very dull take can't fully catch up - but the gap halves
+        CHECK (spread < 0.6 * std::abs (raw[0] - raw[1]));
+    });
+
     test ("repair removes hiss, a click and a dropout but keeps the music", []
     {
         // a phrase: tone bursts with pauses, steady hiss underneath
