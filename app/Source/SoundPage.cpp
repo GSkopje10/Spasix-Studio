@@ -33,6 +33,12 @@ namespace
             case ModuleType::Exciter:    return Theme::gold.withAlpha (0.7f);
             case ModuleType::DynamicEQ:  return Theme::cyan.withAlpha (0.8f);
             case ModuleType::PitchCorrect: return Theme::magenta.withAlpha (0.85f);
+            case ModuleType::Phaser:
+            case ModuleType::Flanger:    return Theme::violet.withAlpha (0.75f);
+            case ModuleType::Widener:    return Theme::cyan;
+            case ModuleType::Drive:      return Theme::red;
+            case ModuleType::Gate:
+            case ModuleType::Limiter:    return Theme::gold.withAlpha (0.75f);
             case ModuleType::Bitcrusher:
             case ModuleType::Filter:     return Theme::textDim;
         }
@@ -459,6 +465,32 @@ public:
                 d.push_back ({ "Frequency", 20, 20000, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.freqHz; }, [] (ModuleSettings& s, double v) { s.freqHz = (float) v; }, 1000 });
                 d.push_back ({ "Resonance", 0.3, 4, 0.01, "", [] (const ModuleSettings& s) { return (double) s.resonance; }, [] (ModuleSettings& s, double v) { s.resonance = (float) v; } });
                 break;
+            case ModuleType::Phaser:
+                d.push_back ({ "Rate", 0.02, 5, 0.01, " Hz", [] (const ModuleSettings& s) { return (double) s.rateHz; }, [] (ModuleSettings& s, double v) { s.rateHz = (float) v; } });
+                d.push_back ({ "Resonance", 0, 85, 1, " %", [] (const ModuleSettings& s) { return (double) s.feedback * 100.0; }, [] (ModuleSettings& s, double v) { s.feedback = (float) v / 100.0f; } });
+                d.push_back ({ "Mix", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Flanger:
+                d.push_back ({ "Rate", 0.02, 5, 0.01, " Hz", [] (const ModuleSettings& s) { return (double) s.rateHz; }, [] (ModuleSettings& s, double v) { s.rateHz = (float) v; } });
+                d.push_back ({ "Depth", 0.2, 5, 0.1, " ms", [] (const ModuleSettings& s) { return (double) s.depthMs; }, [] (ModuleSettings& s, double v) { s.depthMs = (float) v; } });
+                d.push_back ({ "Feedback", 0, 90, 1, " %", [] (const ModuleSettings& s) { return (double) s.feedback * 100.0; }, [] (ModuleSettings& s, double v) { s.feedback = (float) v / 100.0f; } });
+                d.push_back ({ "Mix", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Widener:
+                d.push_back ({ "Width", 0, 250, 1, " %", [] (const ModuleSettings& s) { return (double) s.width * 100.0; }, [] (ModuleSettings& s, double v) { s.width = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Drive:
+                d.push_back ({ "Drive", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.drive * 100.0; }, [] (ModuleSettings& s, double v) { s.drive = (float) v / 100.0f; } });
+                d.push_back ({ "Tone", 1500, 16000, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.freqHz; }, [] (ModuleSettings& s, double v) { s.freqHz = (float) v; }, 5000 });
+                d.push_back ({ "Mix", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
+                break;
+            case ModuleType::Gate:
+                d.push_back ({ "Threshold", -80, -10, 0.5, " dB", [] (const ModuleSettings& s) { return (double) s.gate.thresholdDb; }, [] (ModuleSettings& s, double v) { s.gate.thresholdDb = (float) v; } });
+                d.push_back ({ "Range", 0, 60, 0.5, " dB", [] (const ModuleSettings& s) { return (double) s.gate.rangeDb; }, [] (ModuleSettings& s, double v) { s.gate.rangeDb = (float) v; } });
+                break;
+            case ModuleType::Limiter:
+                d.push_back ({ "Ceiling", -12, 0, 0.1, " dB", [] (const ModuleSettings& s) { return (double) s.ceilingDb; }, [] (ModuleSettings& s, double v) { s.ceilingDb = (float) v; } });
+                break;
             case ModuleType::PitchCorrect:
                 d.push_back ({ "Amount", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.tuneAmount * 100.0; }, [] (ModuleSettings& s, double v) { s.tuneAmount = (float) v / 100.0f; } });
                 d.push_back ({ "Natural (slow)", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.tuneSpeed * 100.0; }, [] (ModuleSettings& s, double v) { s.tuneSpeed = (float) v / 100.0f; } });
@@ -578,6 +610,30 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
         b.setTooltip ("One click: try this preset on the track (saved as a version - Undo with another preset or the Pool).");
         addChildComponent (b);
     }
+    touchLabel.setFont (Theme::font (12.0f, true));
+    touchLabel.setColour (juce::Label::textColourId, Theme::gold);
+    addAndMakeVisible (touchLabel);
+    for (auto* name : { "Gentle Tuning", "Hard Tune (robotic)", "Ping-Pong Echo", "Big Throw Echo", "Cathedral Shine", "Stereo Widener", "Vocal Grit", "Parallel Punch" })
+    {
+        auto* t = touches.add (new juce::ToggleButton (name));
+        for (auto& e : PresetLibrary::effects()) if (e.name == name) t->setTooltip (e.description + "  (Tick: on top of the current sound. Untick: gone again.)");
+        const juce::String n (name);
+        t->onClick = [this, t, n] { setTouch (n, t->getToggleState()); };
+        addAndMakeVisible (t);
+    }
+    suggestTouches.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.35f));
+    suggestTouches.setTooltip ("The modern touches that suit your voice: gentle tuning and a ping-pong echo behind the long notes, on top of your sound.");
+    suggestTouches.onClick = [this]
+    {
+        const bool voice = sourceOf (selected) == SourceType::Vocal || sourceOf (selected) == SourceType::BackingVocal;
+        for (auto* t : touches)
+        {
+            const auto n = t->getButtonText();
+            const bool want = voice ? (n == "Gentle Tuning" || n == "Ping-Pong Echo") : (n == "Stereo Widener");
+            if (t->getToggleState() != want) { t->setToggleState (want, juce::dontSendNotification); setTouch (n, want); }
+        }
+    };
+    addAndMakeVisible (suggestTouches);
     saveProfile.setTooltip ("Saves the whole sound (every track's preset, effects and level) under a name - use it on any song.");
     saveProfile.onClick = [this] { saveProfileAs(); };
     useProfile.setTooltip ("Use one of your saved sounds on this song.");
@@ -846,6 +902,7 @@ void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
         s.faderDb = cur.faderDb; s.pan = cur.pan; s.mute = cur.mute;
         s.chainName = e.name.toStdString();
         engine.setTrackSettings (r.track, s);
+        if (r == selected) syncTouches();
         if (listen == Listen::Original) setListen (Listen::Improved);
         for (auto* c : cards) c->repaint();
         if (r == selected) rebuildModules();
@@ -871,6 +928,8 @@ void SoundPage::select (TrackRef r)
     for (auto* c : cards) c->repaint();
     rebuildBrowser();
     rebuildModules();
+    syncTouches();
+    resized();
     requestSuggestions();
 }
 
@@ -1834,6 +1893,19 @@ void SoundPage::resized()
         rackTitle.setBounds (top);
         p.removeFromTop (4);
         {
+            // modern touches: a row of ticks
+            auto tr = p.removeFromTop (28);
+            touchLabel.setBounds (tr.removeFromLeft (120));
+            suggestTouches.setBounds (tr.removeFromRight (190).reduced (0, 2));
+            tr.removeFromRight (6);
+            const int tw = tr.getWidth() / juce::jmax (1, touches.size());
+            for (auto* t : touches) t->setBounds (tr.removeFromLeft (tw));
+            const bool on = selected.valid() && selected.track >= 0 && ! songMode;
+            for (auto* t : touches) t->setEnabled (on);
+            suggestTouches.setEnabled (on);
+            p.removeFromTop (4);
+        }
+        {
             auto sr = p.removeFromTop (30);
             suggestLabel.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 4)));
             for (auto& b : suggestButtons) if (b.isVisible()) { b.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 3 + 40)).reduced (2, 2)); sr.removeFromLeft (4); }
@@ -1872,4 +1944,36 @@ void SoundPage::refreshAfterProducer()
     rebuildModules();
     resized();
     repaint();
+}
+
+void SoundPage::setTouch (const juce::String& effectName, bool on)
+{
+    if (! selected.valid() || selected.track < 0) return;
+    auto rack = rackOf (selected);
+    const auto label = "+ " + effectName;
+    rack.erase (std::remove_if (rack.begin(), rack.end(), [&] (const ModuleSettings& m) { return juce::String (m.label) == label; }), rack.end());
+    if (on)
+        for (auto& e : PresetLibrary::effects())
+            if (e.name == effectName && ! e.settings.inserts.empty())
+            {
+                auto m = e.settings.inserts.front();
+                m.label = label.toStdString();
+                // tuning goes early in the chain (on the clean voice); everything else at the end
+                if (m.type == ModuleType::PitchCorrect) rack.insert (rack.begin() + juce::jmin ((int) rack.size(), 1), m);
+                else rack.push_back (m);
+            }
+    setRack (selected, rack, rackNameOf (selected).isEmpty() ? juce::String ("Custom") : rackNameOf (selected));
+    rebuildModules();
+    setStatus ((on ? "Added " : "Removed ") + effectName + (on ? " on top of " : " from ") + nameOf (selected) + ".  Press BEFORE / AFTER to compare.", Theme::green);
+}
+
+void SoundPage::syncTouches()
+{
+    const auto rack = selected.valid() && selected.track >= 0 ? rackOf (selected) : std::vector<ModuleSettings> {};
+    for (auto* t : touches)
+    {
+        bool on = false;
+        for (auto& m : rack) on |= juce::String (m.label) == "+ " + t->getButtonText();
+        t->setToggleState (on, juce::dontSendNotification);
+    }
 }

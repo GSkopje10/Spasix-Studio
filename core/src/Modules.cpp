@@ -22,6 +22,12 @@ const char* toString (ModuleType t)
         case ModuleType::Filter:     return "Filter";
         case ModuleType::DynamicEQ:  return "Dynamic EQ";
         case ModuleType::PitchCorrect: return "Pitch correction";
+        case ModuleType::Phaser:     return "Phaser";
+        case ModuleType::Flanger:    return "Flanger";
+        case ModuleType::Widener:    return "Stereo widener";
+        case ModuleType::Drive:      return "Drive";
+        case ModuleType::Gate:       return "Gate";
+        case ModuleType::Limiter:    return "Limiter";
     }
     return "";
 }
@@ -38,6 +44,10 @@ void FxModule::prepare (double sampleRate, int maxBlock)
     modBufL.assign ((size_t) (0.1 * fs) + 4, 0.0f);
     modBufR.assign ((size_t) (0.1 * fs) + 4, 0.0f);
     modPos = 0; lfoPhase = 0; holdCount = 0;
+    gateL.prepare (fs); gateR.prepare (fs);
+    limiter.prepare (fs, 2, 3.0f);
+    for (auto& st : phaserState) st = { 0.0f, 0.0f };
+    flangerFbL = flangerFbR = 0;
     configure();
 }
 
@@ -94,6 +104,12 @@ void FxModule::configure()
             dynEq.prepare (fs);
             dynEq.configure (s.freqHz, s.resonance, s.deEss.thresholdDb, s.deEss.maxReductionDb);
             break;
+        case ModuleType::Gate:     gateL.setParams (s.gate); gateR.setParams (s.gate); break;
+        case ModuleType::Limiter:  limiter.setCeilingDb (s.ceilingDb); limiter.setReleaseMs (80.0f); break;
+        case ModuleType::Drive:    for (auto& b : driveTone) b.setCoeffs (BiquadCoeffs::lowPass (fs, std::clamp (s.freqHz, 1500.0f, 16000.0f), 0.707)); break;
+        case ModuleType::Phaser:
+        case ModuleType::Flanger:
+        case ModuleType::Widener:
         case ModuleType::Chorus:
         case ModuleType::Doubler:
         case ModuleType::Bitcrusher:
@@ -133,6 +149,105 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
         case ModuleType::PitchCorrect:
             tuner.processStereo (l, r, n);
             break;
+
+        case ModuleType::Phaser:
+        {
+            // six all-pass stages swept by a slow LFO, with feedback: the classic swirling phaser
+            const double inc = 2.0 * kPi * (double) std::clamp (s.rateHz, 0.02f, 5.0f) / fs;
+            const float fb = std::clamp (s.feedback, 0.0f, 0.85f);
+            for (int i = 0; i < n; ++i)
+            {
+                lfoPhase += inc; if (lfoPhase > 2.0 * kPi) lfoPhase -= 2.0 * kPi;
+                const double sweep = 250.0 * std::pow (8.0, 0.5 + 0.5 * std::sin (lfoPhase));   // 250 Hz - 2 kHz
+                const float a = (float) ((std::tan (kPi * sweep / fs) - 1.0) / (std::tan (kPi * sweep / fs) + 1.0));
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    float x = (ch == 0 ? l[i] : r[i]) + fb * (ch == 0 ? flangerFbL : flangerFbR);
+                    for (auto& st : phaserState)
+                    {
+                        const float y = a * x + st[(size_t) ch];
+                        st[(size_t) ch] = x - a * y;
+                        x = y;
+                    }
+                    (ch == 0 ? flangerFbL : flangerFbR) = x;
+                    (ch == 0 ? l[i] : r[i]) = 0.5f * ((ch == 0 ? l[i] : r[i]) + x);
+                }
+            }
+            break;
+        }
+
+        case ModuleType::Flanger:
+        {
+            // a very short swept delay with feedback: the jet-plane whoosh
+            const int len = (int) modBufL.size();
+            const double inc = 2.0 * kPi * (double) std::clamp (s.rateHz, 0.02f, 5.0f) / fs;
+            const float base = (float) (std::clamp (s.baseDelayMs, 0.5f, 8.0f) * 0.001 * fs);
+            const float depth = (float) (std::clamp (s.depthMs, 0.2f, 5.0f) * 0.001 * fs);
+            const float fb = std::clamp (s.feedback, 0.0f, 0.9f);
+            auto tap = [&] (const std::vector<float>& buf, float d)
+            {
+                float rp = (float) modPos - d;
+                while (rp < 0) rp += (float) len;
+                const int i0 = (int) rp % len, i1 = (i0 + 1) % len;
+                const float fr = rp - std::floor (rp);
+                return buf[(size_t) i0] * (1.0f - fr) + buf[(size_t) i1] * fr;
+            };
+            for (int i = 0; i < n; ++i)
+            {
+                lfoPhase += inc; if (lfoPhase > 2.0 * kPi) lfoPhase -= 2.0 * kPi;
+                const float d1 = base + depth * (float) (0.5 + 0.5 * std::sin (lfoPhase));
+                const float d2 = base + depth * (float) (0.5 + 0.5 * std::sin (lfoPhase + 0.6));
+                const float wl = tap (modBufL, d1), wr = tap (modBufR, d2);
+                modBufL[(size_t) modPos] = l[i] + fb * wl;
+                modBufR[(size_t) modPos] = r[i] + fb * wr;
+                if (++modPos >= len) modPos = 0;
+                l[i] = 0.7f * (l[i] + wl);
+                r[i] = 0.7f * (r[i] + wr);
+            }
+            break;
+        }
+
+        case ModuleType::Widener:
+        {
+            // mid / side: more side = wider; a tiny Haas offset gives width even to a mono voice
+            const int len = (int) modBufL.size();
+            const float w = std::clamp (s.width, 0.0f, 2.5f);
+            const int haas = (int) (0.011 * fs);
+            for (int i = 0; i < n; ++i)
+            {
+                modBufL[(size_t) modPos] = 0.5f * (l[i] + r[i]);
+                const float delayed = modBufL[(size_t) ((modPos - haas + len) % len)];
+                if (++modPos >= len) modPos = 0;
+                const float mid = 0.5f * (l[i] + r[i]);
+                float side = 0.5f * (l[i] - r[i]) * w + 0.18f * (w - 1.0f) * (mid - delayed);
+                l[i] = mid + side;
+                r[i] = mid - side;
+            }
+            break;
+        }
+
+        case ModuleType::Drive:
+        {
+            // warm to gritty distortion, with a tone control so it never gets fizzy
+            const float pre = 1.0f + 19.0f * std::clamp (s.drive, 0.0f, 1.0f);
+            const float post = 1.0f / std::tanh (pre * 0.5f + 0.5f);
+            for (int i = 0; i < n; ++i)
+            {
+                l[i] = driveTone[0].process (std::tanh (l[i] * pre) * post * 0.7f);
+                r[i] = driveTone[1].process (std::tanh (r[i] * pre) * post * 0.7f);
+            }
+            break;
+        }
+
+        case ModuleType::Gate:
+            for (int i = 0; i < n; ++i) { l[i] = gateL.processSample (l[i]); r[i] = gateR.processSample (r[i]); }
+            break;
+
+        case ModuleType::Limiter:
+        {
+            limiter.process (l, r, n);
+            break;
+        }
 
         case ModuleType::Reverb:
         {

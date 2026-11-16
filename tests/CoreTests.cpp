@@ -265,6 +265,27 @@ int main()
         CHECK (std::abs (a1 - a2) < 0.25f);
     });
 
+    test ("modern effects stay clean (phaser, flanger, widener, drive, gate, limiter, tuning)", []
+    {
+        for (auto type : { ModuleType::Phaser, ModuleType::Flanger, ModuleType::Widener, ModuleType::Drive, ModuleType::Gate, ModuleType::Limiter, ModuleType::PitchCorrect })
+        {
+            ModuleSettings m; m.type = type; m.rateHz = 0.4f; m.depthMs = 2.0f; m.baseDelayMs = 2.0f; m.feedback = 0.5f; m.drive = 0.5f; m.freqHz = 7000.0f;
+            m.width = 1.8f; m.ceilingDb = -1.0f; m.mix = 0.8f;
+            FxChain chain;
+            chain.set ({ m }, fs, 512);
+            std::vector<float> l ((size_t) fs * 2), r;
+            for (size_t i = 0; i < l.size(); ++i) l[i] = 0.5f * (float) std::sin (2 * 3.14159265 * 220.0 * (double) i / fs) * (i % 24000 < 18000 ? 1.0f : 0.0f);
+            r = l;
+            for (size_t i = 0; i < l.size(); i += 512) chain.process (l.data() + i, r.data() + i, (int) std::min<size_t> (512, l.size() - i), 90.0);
+            float pk = 0; bool finite = true;
+            for (size_t i = 0; i < l.size(); ++i) { pk = std::max ({ pk, std::abs (l[i]), std::abs (r[i]) }); finite &= std::isfinite (l[i]) && std::isfinite (r[i]); }
+            std::printf ("    %-18s peak %.2f\n", toString (type), pk);
+            CHECK (finite);
+            CHECK (pk > 0.05f && pk < 1.6f);
+            if (type == ModuleType::Limiter) CHECK (pk < 0.93f);
+        }
+    });
+
     test ("repair removes hiss, a click and a dropout but keeps the music", []
     {
         // a phrase: tone bursts with pauses, steady hiss underneath

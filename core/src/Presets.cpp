@@ -1,6 +1,7 @@
 #include "spasix/ChannelStrip.h"
 
 #include <cmath>
+#include <optional>
 
 
 namespace spasix
@@ -465,8 +466,9 @@ namespace
         // VIP Modern: your favourite Warm Ballad sound (deep plate, depth on the high notes) with today's studio touches -
         // gentle pitch correction that steps aside for runs and slides, and an echo that blooms behind the long notes.
         {
-            const Preset* base = nullptr;
-            for (auto& p : v) if (p.name == "VIP Vocal - Warm Ballad") base = &p;
+            // a COPY of the base: the list grows below, so a pointer into it could go stale
+            std::optional<Preset> base;
+            for (auto& p : v) if (p.name == "VIP Vocal - Warm Ballad") base = p;
             auto modern = [&] (const char* name, const char* desc, float tuneAmount, float tuneSpeed, float echoMix, float echoMs, float echoFb,
                                float plate, float size, float pre)
             {
@@ -481,7 +483,7 @@ namespace
                 p.settings.reverbSend = plate; p.settings.reverb.roomSize = size; p.settings.reverb.preDelayMs = pre;
                 return p;
             };
-            if (base != nullptr)
+            if (base)
             {
                 v.push_back (modern ("VIP Modern - Warm Ballad + Echo", "Your favourite Warm Ballad sound, polished like a modern record: gentle tuning on held notes (runs untouched), a soft echo behind the high notes, deep plate.",
                                      0.45f, 0.7f, 0.12f, 420.0f, 0.32f, 0.34f, 0.86f, 70.0f));

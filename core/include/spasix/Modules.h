@@ -13,7 +13,8 @@ namespace spasix
 {
 
 /** Insert effects that can be chained freely (like a Cubase insert rack). */
-enum class ModuleType { EQ, Compressor, DeEsser, Reverb, Delay, Chorus, Saturation, Exciter, Doubler, Bitcrusher, Filter, DynamicEQ, PitchCorrect };
+enum class ModuleType { EQ, Compressor, DeEsser, Reverb, Delay, Chorus, Saturation, Exciter, Doubler, Bitcrusher, Filter, DynamicEQ, PitchCorrect,
+                        Phaser, Flanger, Widener, Drive, Gate, Limiter };
 
 const char* toString (ModuleType t);
 
@@ -51,6 +52,9 @@ struct ModuleSettings
 
     int   tuneKey = -1, tuneScale = 0;   // PitchCorrect: -1 any note, else 0 = C..11 = B; 0 major, 1 minor
     float tuneSpeed = 0.6f, tuneAmount = 0.6f;   // 0 instant .. 1 slow & natural; how far notes move
+    GateParams gate;                  // Gate
+    float ceilingDb = -1.0f;          // Limiter
+    float width = 1.5f;               // Widener: 1 = unchanged, 2 = very wide
 
     std::string label;                // e.g. "StudioEQ" when imported
 };
@@ -77,6 +81,11 @@ private:
     DynamicEq dynEq;
     PitchCorrector tuner;
     bool tunerReady = false;
+    std::array<std::array<float, 2>, 6> phaserState {};   // all-pass stages [stage][channel]
+    float flangerFbL = 0, flangerFbR = 0;
+    NoiseGate gateL, gateR;
+    Limiter limiter;
+    std::array<Biquad, 2> driveTone;
     Reverb reverb;
     StereoDelay delay;
     Saturator satL, satR;

@@ -39,6 +39,7 @@ namespace SettingsIO
         set (o, "rate", m.rateHz); set (o, "depth", m.depthMs); set (o, "base", m.baseDelayMs);
         set (o, "drive", m.drive); set (o, "freq", m.freqHz); set (o, "reso", m.resonance); set (o, "fKind", m.filterKind);
         set (o, "bits", m.bits); set (o, "down", m.downsample); set (o, "label", juce::String (m.label));
+        set (o, "gThr", m.gate.thresholdDb); set (o, "gRange", m.gate.rangeDb); set (o, "ceil", m.ceilingDb); set (o, "width", m.width);
         set (o, "tKey", m.tuneKey); set (o, "tScale", m.tuneScale); set (o, "tSpeed", m.tuneSpeed); set (o, "tAmount", m.tuneAmount);
         return o;
     }
@@ -63,6 +64,7 @@ namespace SettingsIO
         m.lowCutHz = f (o, "lowCut", 200); m.highCutHz = f (o, "highCut", 6000); m.pingPong = b (o, "ping", true);
         m.rateHz = f (o, "rate", 0.6f); m.depthMs = f (o, "depth", 3); m.baseDelayMs = f (o, "base", 18);
         m.drive = f (o, "drive", 0.3f); m.freqHz = f (o, "freq", 3500); m.resonance = f (o, "reso", 0.7f); m.filterKind = i (o, "fKind", 0);
+        m.gate.thresholdDb = f (o, "gThr", -50); m.gate.rangeDb = f (o, "gRange", 18); m.ceilingDb = f (o, "ceil", -1); m.width = f (o, "width", 1.5f);
         m.tuneKey = i (o, "tKey", -1); m.tuneScale = i (o, "tScale", 0); m.tuneSpeed = f (o, "tSpeed", 0.6f); m.tuneAmount = f (o, "tAmount", 0.6f);
         m.bits = f (o, "bits", 8); m.downsample = i (o, "down", 2); m.label = o["label"].toString().toStdString();
         return m;

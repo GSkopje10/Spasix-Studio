@@ -34,6 +34,12 @@ namespace MixSummary
             case ModuleType::Filter:     return "filter";
             case ModuleType::DynamicEQ:  return "dynamic EQ";
             case ModuleType::PitchCorrect: return "gentle tuning";
+            case ModuleType::Phaser:     return "phaser";
+            case ModuleType::Flanger:    return "flanger";
+            case ModuleType::Widener:    return "widener";
+            case ModuleType::Drive:      return "drive";
+            case ModuleType::Gate:       return "gate";
+            case ModuleType::Limiter:    return "limiter";
             case ModuleType::Bitcrusher: return "lo-fi";
         }
         return {};

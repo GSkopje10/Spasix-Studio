@@ -115,6 +115,12 @@ private:
     void showSuggestions (const std::vector<std::pair<juce::String, int>>& s);
     juce::Label suggestLabel;
     std::array<juce::TextButton, 3> suggestButtons;
+    // modern touches: tick to add an effect on top of the track's sound, untick to take it away again
+    juce::Label touchLabel { {}, "MODERN TOUCHES:" };
+    juce::OwnedArray<juce::ToggleButton> touches;
+    juce::TextButton suggestTouches { "Suggested for my voice" };
+    void syncTouches();
+    void setTouch (const juce::String& effectName, bool on);
     juce::String suggestKey;
     std::map<juce::String, std::vector<std::pair<juce::String, int>>> suggestCache;
 
