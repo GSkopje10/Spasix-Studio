@@ -462,6 +462,33 @@ namespace
         v.push_back (vipVocal ("VIP Vocal - Intimate", "Close and honest, almost dry - for quiet verses and spoken parts.",
                                2.5f, 2.0f, 2.0f, -30.0f, 0.10f, 0.45f, 20.0f, 0.12f));
 
+        // VIP Tenor - Soul Power: a soul tenor with runs and improvisations, strong to B4, sometimes fighting for the
+        // low notes. A parallel "low-note lift" (heavy compression mixed in under the dry voice) brings the quiet low
+        // phrases forward without flattening the loud ones; chest shelf for weight; the high-note honk is only cut when
+        // it comes; a fast leveler keeps runs even; a later-starting plate keeps fast notes clear.
+        {
+            auto lift = compModule (-42.0f, 6.0f, 3.0f, 140.0f, 9.0f, "Low-note lift (parallel)");
+            lift.mix = 0.38f;
+            v.push_back (mine ("VIP Tenor - Soul Power", "Made for your soul tenor: lifts the low notes, lets the high notes ring with power, keeps runs and improvisations clear. Warm plate behind you.", S::Vocal,
+                Builder().hpf (70).chain ("VIP Tenor - Soul Power")
+                    .insert (eqModule ({ { true, K::Peak, 315.0f, -2.0f, 2.5f },
+                                         { true, K::Peak, 680.0f, -2.5f, 4.0f },
+                                         { true, K::Peak, 765.0f, -3.5f, 4.0f },
+                                         { true, K::Peak, 850.0f, -2.5f, 4.0f } }, "Mic clean-up EQ"))
+                    .insert (lift)
+                    .insert (compModule (-30.0f, 3.0f, 6.0f, 110.0f, 4.0f, "Leveler (fast, for runs)"))
+                    .insert (dynModule (1300.0f, 1.3f, -30.0f, 5.0f, "High-note honk (dynamic)"))
+                    .insert (dynModule (2050.0f, 2.5f, -36.0f, 3.0f, "Edge (dynamic)"))
+                    .insert (eqModule ({ { true, K::LowShelf,  200.0f,  2.5f, 0.7f },     // chest / weight for the low notes
+                                         { true, K::Peak,      3400.0f, 3.0f, 1.0f },     // power and words
+                                         { true, K::Peak,      5200.0f, 2.0f, 1.4f },
+                                         { true, K::HighShelf, 10000.0f, 3.0f, 0.7f } }, "Tone EQ"))
+                    .insert (deEssModule (6300.0f, -44.0f, 10.0f))
+                    .insert (compModule (-10.0f, 6.0f, 1.5f, 60.0f, 0.0f, "Peak catcher"))
+                    .insert (colourModule (ModuleType::Saturation, 0.25f, 0.5f, 0.0f, "Tape warmth"))
+                    .reverb (0.24f, 0.78f, 0.62f, 75.0f)));
+        }
+
         // Guitar on the pickup: almost all its energy sits at 80-250 Hz, with a body boom at 100-112 Hz (+10-15 dB),
         // a peak near 380 Hz and "quack" at 750-850 Hz; above 2.5 kHz it is 25-45 dB down - why it sounds deep one
         // moment and like a pickup the next. So: tame the boom only when it rings (dynamic), notch the peaks,

@@ -211,7 +211,9 @@ std::string fitToneToRecording (ChannelSettings& s, const std::vector<float>& dr
         if (voice && deEsser != nullptr && eSib < -1.0f)   // too much "s": the de-esser works harder, never the voice duller
             deEsser->deEss.thresholdDb = std::max (deEssStart - 8.0f, deEsser->deEss.thresholdDb + std::max (-4.0f, eSib * 1.5f));
         if (std::abs (eLow) < 1.0f && std::abs (ePres) < 1.0f && std::abs (eAir) < 1.5f) break;
-        if (h.low != nullptr) nudge (*h.low, moved[0], eLow, 0.5f, upLimit[0], downLimit[0]);
+        // a preset built for depth (Soul Power) keeps its chest: the fit may add warmth but never take it away
+        const bool keepsDepth = s.chainName.find ("Soul Power") != std::string::npos;
+        if (h.low != nullptr) nudge (*h.low, moved[0], eLow, 0.5f, upLimit[0], keepsDepth ? 0.0f : downLimit[0]);
         if (! h.presence.empty())
         {
             const float before = moved[1];
