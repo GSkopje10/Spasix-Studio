@@ -122,7 +122,7 @@ namespace SettingsIO
         for (auto& t : s.tracks)
         {
             auto to = obj();
-            set (to, "name", juce::String (t.name)); set (to, "input", t.inputChannel); set (to, "source", (int) t.source); set (to, "ref", t.isBleedReference);
+            set (to, "name", juce::String (t.name)); set (to, "input", t.inputChannel); set (to, "source", (int) t.source); set (to, "ref", t.isBleedReference); set (to, "colour", (juce::int64) t.colour);
             tracks.add (to);
         }
         set (o, "tracks", tracks);
@@ -136,7 +136,8 @@ namespace SettingsIO
         s.backingTrack = o["backing"].toString().toStdString(); s.backingGainDb = f (o, "backingGain", -6);
         if (auto* arr = o["tracks"].getArray())
             for (auto& to : *arr)
-                s.tracks.push_back ({ to["name"].toString().toStdString(), i (to, "input", 0), (spasix::SourceType) i (to, "source", 0), b (to, "ref", false) });
+                s.tracks.push_back ({ to["name"].toString().toStdString(), i (to, "input", 0), (spasix::SourceType) i (to, "source", 0), b (to, "ref", false),
+                                      (unsigned int) (juce::int64) to.getProperty ("colour", 0) });
         if (s.tracks.empty()) s = spasix::SessionSetup::defaultsFor (s.mode);
         return s;
     }

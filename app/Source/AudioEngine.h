@@ -135,6 +135,17 @@ public:
     juce::String setInputDevice (const juce::String& name);
     static bool isHeadsetMicName (const juce::String& name);
     static juce::String describeInputDevice (const juce::String& name);
+    /** A real audio interface / USB mic is recording (not the laptop's own mic, a headset or Bluetooth). */
+    bool hasProInterface() const
+    {
+        if (juce::SystemStats::getEnvironmentVariable ("SPASIX_TEST_INTERFACE", {}) == "1") return true;   // UI tests without hardware
+        const auto n = getInputDeviceName();
+        if (n.isEmpty() || deviceManager.getCurrentAudioDevice() == nullptr) return false;
+        const auto d = describeInputDevice (n);
+        const auto l = n.toLowerCase();
+        const bool builtIn = l.contains ("high definition audio") || l.contains ("smart sound") || l.contains ("sound mapper") || l.contains ("primary sound");
+        return ! d.startsWith ("Laptop") && ! d.startsWith ("Headset") && ! builtIn;
+    }
 
     // ------------------------------------------------ session
     /** keepTrackSettings: the effects on the song's tracks stay as they are (used when the inputs change for layering). */
@@ -218,6 +229,8 @@ public:
     void saveTakeMeta (int takeIndex);
     /** Your own colour for a track of a take (0 = back to the instrument's colour). */
     void setTrackColour (int takeIndex, int track, juce::Colour c);
+    void renameTrack (int takeIndex, int track, const juce::String& name);
+    void setTrackSource (int takeIndex, int track, spasix::SourceType src);   // what the instrument is (the AI picks its preset by it)
     void markTake (int takeIndex, bool chainApplied, bool bandDone, bool exported);
 
     // ------------------------------------------------ import / persistence

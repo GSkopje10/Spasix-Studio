@@ -21,6 +21,18 @@ public:
         window = std::make_unique<MainWindow> (getApplicationName());
     }
     void shutdown() override                            { window = nullptr; }
+
+    /** A new theme on the open window: the old studio saves and closes its audio, the new one is built in its place. */
+    void rebuildWithTheme (int theme, int previous)
+    {
+        if (window == nullptr) return;
+        window->clearContentComponent();          // the old studio saves its song and settings and lets go of the audio device
+        Theme::applyTheme (theme);
+        window->setBackgroundColour (Theme::bg0);
+        auto* mc = new MainComponent();
+        window->setContentOwned (mc, false);      // keep the window's size and place
+        if (previous >= 0) mc->askKeepTheme (previous);
+    }
     void systemRequestedQuit() override
     {
         if (window != nullptr)
@@ -53,5 +65,14 @@ public:
 private:
     std::unique_ptr<MainWindow> window;
 };
+
+void rebuildStudioWindow (int theme, int previous)
+{
+    // after the current click has finished (the old studio is deleted)
+    juce::MessageManager::callAsync ([theme, previous]
+    {
+        if (auto* app = dynamic_cast<SpasiXApplication*> (juce::JUCEApplication::getInstance())) app->rebuildWithTheme (theme, previous);
+    });
+}
 
 START_JUCE_APPLICATION (SpasiXApplication)

@@ -108,6 +108,11 @@ private:
     Scarlett scarlett = Scarlett::NotFound;
     juce::StringArray seenInputs;
     juce::TextButton useScarlett { "Use my Scarlett" }, searchAgain { "Search again" }, getDriver { "Get the Focusrite driver" };
+    // no audio interface: say so, offer to look again or record with the laptop mic anyway
+    juce::Label noInterfaceText;
+    juce::TextButton findInterface { "Find my interface" }, laptopAnyway { "Record with the laptop mic anyway (one track)" };
+    bool proShown = true;
+    void showInterfaceState();
     int shownSignature = -1;
     juce::String lastDeviceKey;
 };
@@ -163,7 +168,7 @@ private:
     juce::Label songLabel { {}, "SONG" };
     juce::TextEditor songName;
     Knob bpm { "Tempo", 40, 220, 90, " bpm", 1 };
-    juce::ToggleButton clickToggle { "Click (metronome)" }, countInToggle { "Count-in before REC" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Hear reverb while recording (stays dry)" },
+    juce::ToggleButton clickToggle { "Click (metronome)" }, countInToggle { "Count-in before REC" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Hear reverb (the recording stays dry)" },
                        autoPresetToggle { "AI produces every take by itself" },
                        captureToggle { "Also record YouTube / the computer's sound (karaoke)" };
     RecordButton recButton;
@@ -173,7 +178,7 @@ private:
     juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Remove from this list" }, newRecording { "+ New recording" }, swapTake { "Swap vocal <-> guitar on this take" };
     juce::TextButton layerButton { "+ Add a part to this take" };
     // hands-free: REC once, play, walk away - SpasiX stops after the song and the AI Producer finishes it
-    juce::ToggleButton handsFreeToggle { "Hands-free: stop by itself when I stop playing, then the AI produces & exports" };
+    juce::ToggleButton handsFreeToggle { "Hands-free: stops by itself, AI finishes" };
     juce::TextButton produceButton { "AI PRODUCER - finish this take" };
     bool handsFreeHeard = false, handsFreeDone = false;
     double handsFreeQuietSince = 0;
@@ -187,7 +192,7 @@ private:
     std::optional<spasix::SessionSetup> sessionBeforeLayer;
     void startLayering();
     void stopLayering();
-    void beginLayer (spasix::SourceType kind, int input, const juce::String& name);
+    void beginLayer (spasix::SourceType kind, int input, const juce::String& name, juce::uint32 colour = 0);
     void recordInstrument (spasix::InstrumentPatch patch);
     InstrumentPanel instruments { engine };
     juce::TextButton instrumentsButton { "Play an instrument (keys, bass, drums)" };
@@ -202,6 +207,14 @@ public:
     void checkInputs();
     std::function<void (const juce::File& wholeSong)> onImported;   // after a successful import; the file when it was one finished song
     std::function<void()> onProduce;                                // the AI Producer on the selected take
+    std::function<void()> onGoToSetup;                              // "Find my interface"
+private:
+    void addTrack();                                                // the "+ Add track" lane
+    juce::Label noInterfaceNote;
+    juce::TextButton findInterfaceButton { "Find my interface" };
+    bool proInterface = true;
+    std::unique_ptr<juce::Timer> scanWatcher;
+public:
     /** True once after a hands-free take stopped by itself (the main window then runs the AI Producer). */
     bool takeHandsFreeDone()                                        { const bool d = handsFreeDone; handsFreeDone = false; return d; }
 private:

@@ -111,6 +111,8 @@ void Timeline::timerCallback()
         const bool canEdit = hasSelection() && engine.getSelectedTake() >= 0 && engine.getState() != AudioEngine::State::Recording;
         for (auto* b : { &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton }) b->setEnabled (canEdit);
         duplicateButton.setEnabled (canEdit && selTrack >= 0);
+        const bool hasAudio = engine.getLoadedTrack (0) != nullptr || engine.getLoadedStem (0) != nullptr;
+        for (auto* b : { &zoomOut, &zoomIn, &zoomFit }) b->setEnabled (hasAudio);
         undoButton.setEnabled (engine.canUndoEdit());
         redoButton.setEnabled (engine.canRedoEdit());
         juce::String t;
@@ -134,6 +136,31 @@ void Timeline::timerCallback()
         if (p < viewStart || p > viewStart + visibleLen()) viewStart = juce::jmax (0.0, p - visibleLen() * 0.1);
     }
     repaint();
+}
+
+float Timeline::rowHeight() const
+{
+    if (rows.empty()) return 0.0f;
+    const float avail = laneArea.getHeight() - (showsAddRow() ? addRowH : 0.0f);
+    return juce::jlimit (84.0f, 150.0f, avail / (float) rows.size());
+}
+
+juce::Rectangle<float> Timeline::rowBounds (int i) const
+{
+    const float h = rowHeight();
+    return { 0.0f, laneArea.getY() - scrollY + (float) i * h, (float) getWidth(), h };
+}
+
+int Timeline::rowAt (float y) const
+{
+    if (y < laneArea.getY() || y > laneArea.getBottom()) return -1;
+    const float h = rowHeight();
+    const float local = y - laneArea.getY() + scrollY;
+    const int i = h > 0 ? (int) (local / h) : 0;
+    if (! rows.empty() && i >= 0 && i < (int) rows.size()) return i;
+    const float addTop = (float) rows.size() * h;
+    if (showsAddRow() && local >= addTop && local < addTop + addRowH) return -2;
+    return -1;
 }
 
 double Timeline::timeForX (float x) const
@@ -196,6 +223,8 @@ std::vector<Timeline::Row> Timeline::buildRows() const
         {
             r.name = juce::String (s.tracks[(size_t) t].name);
             r.sub = spasix::toString (s.tracks[(size_t) t].source);
+            r.fromSession = true;
+            r.input = s.tracks[(size_t) t].inputChannel;
         }
         if (showTake)
         {
@@ -211,6 +240,7 @@ std::vector<Timeline::Row> Timeline::buildRows() const
             const auto src = showTake && sel >= 0 && t < engine.getTakes()[sel].sources.size() ? (spasix::SourceType) engine.getTakes()[sel].sources[t]
                            : t < (int) s.tracks.size() ? s.tracks[(size_t) t].source : spasix::SourceType::Generic;
             r.colour = roleColour (src);
+            if (! showTake && t < (int) s.tracks.size() && s.tracks[(size_t) t].colour != 0) r.colour = juce::Colour ((juce::uint32) s.tracks[(size_t) t].colour);
             if (showTake && sel >= 0 && t < engine.getTakes()[sel].colours.size() && engine.getTakes()[sel].colours[t] != 0)
                 r.colour = juce::Colour ((juce::uint32) engine.getTakes()[sel].colours[t]);   // your own colour
         }
@@ -226,7 +256,7 @@ std::vector<Timeline::Row> Timeline::buildRows() const
             Row r;
             r.name = "+ " + juce::String (s.tracks[(size_t) k].name);
             r.sub = recordingNow ? juce::String ("recording...") : juce::String ("new part - press REC");
-            r.colour = roleColour (s.tracks[(size_t) k].source);
+            r.colour = s.tracks[(size_t) k].colour != 0 ? juce::Colour ((juce::uint32) s.tracks[(size_t) k].colour) : roleColour (s.tracks[(size_t) k].source);
             r.live = k;
             out.push_back (r);
         }
@@ -368,46 +398,69 @@ void Timeline::paint (juce::Graphics& g)
         }
     }
 
-    // ---- lanes
-    const float rowH = rows.empty() ? 0.0f : juce::jlimit (14.0f, 120.0f, lanes.getHeight() / (float) rows.size());
+    // ---- lanes (all the same comfortable height; scroll with the mouse wheel when there are many)
+    {
+        const float h = rows.empty() ? 0.0f : juce::jlimit (84.0f, 150.0f, (lanes.getHeight() - (showsAddRow() ? addRowH : 0.0f)) / (float) rows.size());
+        const float content = h * (float) rows.size() + (showsAddRow() ? addRowH : 0.0f);
+        scrollY = juce::jlimit (0.0f, juce::jmax (0.0f, content - lanes.getHeight()), scrollY);
+    }
+    const float rowH = rowHeight();
+    {
+    juce::Graphics::ScopedSaveState clipState (g);
+    g.reduceClipRegion (lanes.toNearestInt());
     for (int i = 0; i < (int) rows.size(); ++i)
     {
         const auto& r = rows[(size_t) i];
-        auto row = juce::Rectangle<float> (lanes.getX(), lanes.getY() + (float) i * rowH, lanes.getWidth(), rowH).reduced (0, 2);
+        auto row = juce::Rectangle<float> (lanes.getX(), lanes.getY() - scrollY + (float) i * rowH, lanes.getWidth(), rowH).reduced (0, 3);
+        if (row.getBottom() < lanes.getY() || row.getY() > lanes.getBottom()) continue;
         auto header = row.removeFromLeft (headerW).reduced (4, 0);
+        const bool chosen = i == selectedRow;
 
-        g.setColour (Theme::panelHi);
-        g.fillRoundedRectangle (header, 6.0f);
+        g.setColour (chosen ? r.colour.withAlpha (0.22f).overlaidWith (Theme::panelHi.withAlpha (0.6f)) : Theme::panelHi);
+        g.fillRoundedRectangle (header, 7.0f);
+        if (chosen) { g.setColour (r.colour); g.drawRoundedRectangle (header.reduced (0.5f), 7.0f, 2.0f); }
         g.setColour (r.colour);
-        g.fillRoundedRectangle (header.removeFromLeft (4.0f), 2.0f);
-        auto text = header.reduced (8, 4);
+        g.fillRoundedRectangle (header.removeFromLeft (6.0f), 3.0f);
+        auto text = header.reduced (10, 8);
         auto buttons = text.removeFromRight (80);
         g.setColour (r.mute ? Theme::textDim : Theme::text);
-        g.setFont (Theme::font (13.5f, true));
-        g.drawText (r.name, text.removeFromTop (juce::jmin (20.0f, text.getHeight() * 0.55f)), juce::Justification::centredLeft);
-        if (text.getHeight() > 10)
+        g.setFont (Theme::font (16.0f, true));
+        g.drawText (r.name, text.removeFromTop (22.0f), juce::Justification::centredLeft, true);
+        g.setColour (r.fx == 1 ? Theme::gold : Theme::textDim);
+        g.setFont (Theme::font (12.0f, r.fx == 1));
+        g.drawText (r.fx == 1 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f ")) + r.sub : r.sub, text.removeFromTop (18.0f), juce::Justification::centredLeft, true);
+        if (r.fromSession && r.input >= 0)
         {
-            g.setColour (r.fx == 1 ? Theme::gold : Theme::textDim);
-            g.setFont (Theme::font (11.0f, r.fx == 1));
-            g.drawText (r.fx == 1 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f ")) + r.sub : r.sub, text, juce::Justification::topLeft, true);
+            const auto names = engine.getInputChannelNames();
+            g.setFont (Theme::font (11.5f));
+            g.drawText (r.input == AudioEngine::instrumentInput ? juce::String ("SpasiX instrument")
+                        : "Input " + juce::String (r.input + 1) + (r.input < names.size() ? ": " + names[r.input] : juce::String()),
+                        text.removeFromTop (16.0f), juce::Justification::centredLeft, true);
+        }
+        if (chosen && text.getHeight() >= 14)
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (11.0f));
+            g.drawText ("double-click: rename  |  right-click: more", text.removeFromBottom (14.0f), juce::Justification::centredLeft, true);
         }
 
-        // M / S toggles (not on a part that is still being added)
+        // M / S / X (not on a part that is still being added)
+        buttons = buttons.withSizeKeepingCentre (buttons.getWidth(), 22.0f).withY (row.getY() + 12.0f);
         if (r.live >= 0) buttons = {};
         auto mBox = buttons.removeFromLeft (24).withSizeKeepingCentre (22, 18);
         buttons.removeFromLeft (4);
         auto sBox = buttons.removeFromLeft (24).withSizeKeepingCentre (22, 18);
-        if (r.live < 0)
+        if (r.live < 0 && ! r.fromSession)
         {
-        g.setColour (r.mute ? Theme::amber : Theme::line);
-        g.fillRoundedRectangle (mBox, 4.0f);
-        g.setColour (r.solo ? Theme::green : Theme::line);
-        g.fillRoundedRectangle (sBox, 4.0f);
-        g.setColour (r.mute || r.solo ? Theme::bg0 : Theme::text);
-        g.setFont (Theme::font (11.0f, true));
-        g.drawText ("M", mBox, juce::Justification::centred);
-        g.setColour (r.solo ? Theme::bg0 : Theme::text);
-        g.drawText ("S", sBox, juce::Justification::centred);
+            g.setColour (r.mute ? Theme::amber : Theme::line);
+            g.fillRoundedRectangle (mBox, 4.0f);
+            g.setColour (r.solo ? Theme::green : Theme::line);
+            g.fillRoundedRectangle (sBox, 4.0f);
+            g.setColour (r.mute || r.solo ? Theme::bg0 : Theme::text);
+            g.setFont (Theme::font (11.0f, true));
+            g.drawText ("M", mBox, juce::Justification::centred);
+            g.setColour (r.solo ? Theme::bg0 : Theme::text);
+            g.drawText ("S", sBox, juce::Justification::centred);
         }
         if (! compact && r.live < 0 && (r.track < 0 || engine.getLoadedTrack (r.track) != nullptr))
         {
@@ -419,30 +472,62 @@ void Timeline::paint (juce::Graphics& g)
             g.drawText ("X", xBox, juce::Justification::centred);
         }
 
-        g.setColour (Theme::bg1);
+        g.setColour (chosen ? r.colour.withAlpha (0.08f).overlaidWith (Theme::bg1) : Theme::bg1);
         g.fillRect (row);
+        const bool recordingNow = st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn;
         const bool liveInput = r.live >= 0
-                            || (r.track >= 0 && ! engine.isLayerMode() && (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn
-                                                                           || engine.getLoadedTrack (r.track) == nullptr));
+                            || (r.track >= 0 && ! engine.isLayerMode() && (recordingNow || engine.getLoadedTrack (r.track) == nullptr));
         if (liveInput)
         {
-            // recording: scrolling input level
+            // what this input hears right now (it moves with any sound in the room, even before you record)
             engine.getInputHistory (r.live >= 0 ? r.live : r.track, hist);
-            const float mid = row.getCentreY(), half = row.getHeight() * 0.45f;
-            const float dx = row.getWidth() / (float) hist.size();
+            const float mid = row.getCentreY(), half = row.getHeight() * 0.42f;
+            const float dx = row.getWidth() / (float) juce::jmax ((size_t) 1, hist.size());
             juce::Path p;
             p.startNewSubPath (row.getX(), mid);
             for (size_t k = 0; k < hist.size(); ++k) p.lineTo (row.getX() + (float) k * dx, mid - std::sqrt (juce::jmin (1.0f, hist[k])) * half);
             for (size_t k = hist.size(); k-- > 0;) p.lineTo (row.getX() + (float) k * dx, mid + std::sqrt (juce::jmin (1.0f, hist[k])) * half);
             p.closeSubPath();
-            g.setColour ((st == AudioEngine::State::Recording ? Theme::red : r.colour).withAlpha (0.7f));
+            g.setColour ((st == AudioEngine::State::Recording ? Theme::red : r.colour).withAlpha (recordingNow ? 0.7f : 0.35f));
             g.fillPath (p);
+            if (! recordingNow)
+            {
+                g.setColour (Theme::textDim);
+                g.setFont (Theme::font (11.5f, true));
+                g.drawText ("LIVE INPUT - what this mic / instrument hears right now (nothing is recorded until you press REC)",
+                            row.reduced (10, 6), juce::Justification::topLeft, true);
+            }
         }
         else
         {
             const auto* b = r.track >= 0 ? engine.getLoadedTrack (r.track) : engine.getLoadedStem (r.stem);
             if (b != nullptr) drawPeaks (g, row, *b, r.mute ? Theme::textDim : r.colour, r.track >= 0 ? r.track : 100 + r.stem);
         }
+    }
+    if (showsAddRow())
+    {
+        auto add = juce::Rectangle<float> (lanes.getX(), lanes.getY() - scrollY + (float) rows.size() * rowH, lanes.getWidth(), addRowH).reduced (4, 5);
+        const bool busy = st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn;
+        g.setColour (Theme::violet.withAlpha (busy ? 0.06f : 0.12f));
+        g.fillRoundedRectangle (add, 8.0f);
+        g.setColour (Theme::violet.withAlpha (busy ? 0.3f : 0.7f));
+        g.drawRoundedRectangle (add, 8.0f, 1.5f);
+        g.setFont (Theme::font (15.0f, true));
+        g.drawText ("+  Add track", add.removeFromLeft (headerW).reduced (14, 0), juce::Justification::centredLeft);
+        g.setColour (Theme::textDim);
+        g.setFont (Theme::font (12.5f));
+        g.drawText ("vocals, backing vocals, guitars, bass, drums, keys, sax... each instrument on its own track - SpasiX finds your active inputs",
+                    add.reduced (6, 0), juce::Justification::centredLeft, true);
+    }
+    }
+    if (scrollY > 0 || rowHeight() * (float) rows.size() + (showsAddRow() ? addRowH : 0.0f) > lanes.getHeight() + 1.0f)
+    {
+        // a thin scroll bar: there are more tracks than fit
+        const float content = rowHeight() * (float) rows.size() + (showsAddRow() ? addRowH : 0.0f);
+        const float barHt = lanes.getHeight() * lanes.getHeight() / content;
+        const float barY = lanes.getY() + (lanes.getHeight() - barHt) * (scrollY / juce::jmax (1.0f, content - lanes.getHeight()));
+        g.setColour (Theme::textDim.withAlpha (0.5f));
+        g.fillRoundedRectangle (lanes.getRight() - 6.0f, barY, 4.0f, barHt, 2.0f);
     }
 
     if (rows.empty())
@@ -502,45 +587,28 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
         selecting = false;
         // which lane? (on the ruler = every track)
         selTrack = -1;
-        if (e.position.y >= laneArea.getY() && ! rows.empty())
         {
-            const float rowH = juce::jlimit (14.0f, 120.0f, laneArea.getHeight() / (float) rows.size());
-            const int i = (int) ((e.position.y - laneArea.getY()) / rowH);
-            if (i >= 0 && i < (int) rows.size()) selTrack = rows[(size_t) i].track;
+            const int i = rowAt (e.position.y);
+            if (i == -2) { if (onAddTrack && engine.getState() == AudioEngine::State::Stopped) onAddTrack(); return; }
+            if (i >= 0) { selTrack = rows[(size_t) i].track; selectedRow = i; }
+            if (i >= 0 && e.mods.isPopupMenu()) { showTrackMenu (i); return; }
         }
         if (! editable) seekFrom (e);
         return;
     }
 
-    // header clicks: mute / solo boxes
-    const float rowH = rows.empty() ? 0.0f : juce::jlimit (14.0f, 120.0f, laneArea.getHeight() / (float) rows.size());
-    const int i = (int) ((e.position.y - laneArea.getY()) / juce::jmax (1.0f, rowH));
-    if (i < 0 || i >= (int) rows.size()) return;
+    // header clicks: select the track, its menu, mute / solo / delete
+    const int i = rowAt (e.position.y);
+    if (i == -2) { if (onAddTrack && engine.getState() == AudioEngine::State::Stopped) onAddTrack(); return; }
+    if (i < 0) return;
+    selectedRow = i;
     const auto& r = rows[(size_t) i];
-    if (r.live >= 0) return;   // the part being added has nothing to mute / delete yet
-    if (e.mods.isPopupMenu() && r.track >= 0 && engine.getSelectedTake() >= 0)
-    {
-        // right-click a track name: pick its colour
-        juce::PopupMenu menu;
-        menu.addSectionHeader ("Colour of " + r.name);
-        const std::pair<const char*, juce::uint32> cols[] = { { "Violet", 0xff8b5cf6 }, { "Gold", 0xffd4a537 }, { "Rose", 0xffe0457b }, { "Red", 0xffe5484d },
-                                                             { "Orange", 0xfff08c2e }, { "Green", 0xff2fb67c }, { "Teal", 0xff21b5b0 }, { "Blue", 0xff3b82f6 },
-                                                             { "Pink", 0xfff472b6 }, { "Grey", 0xff9aa0ae } };
-        int id = 1;
-        for (auto& [name, argb] : cols) menu.addColouredItem (id++, name, juce::Colour (argb), true, false);
-        menu.addSeparator();
-        menu.addItem (100, "The instrument's colour");
-        const int take = engine.getSelectedTake(), track = r.track;
-        menu.showMenuAsync ({}, [this, take, track, cols] (int res)
-        {
-            if (res >= 1 && res <= 10) engine.setTrackColour (take, track, juce::Colour (cols[res - 1].second));
-            else if (res == 100) engine.setTrackColour (take, track, juce::Colour());
-            repaint();
-        });
-        return;
-    }
+    if (r.live >= 0) { repaint(); return; }   // the part being added has nothing to mute / delete yet
+    if (e.mods.isPopupMenu()) { showTrackMenu (i); return; }
+    const float rowTop = rowBounds (i).getY() + 3.0f;
+    if (e.position.y > rowTop + 40.0f || r.fromSession) { repaint(); return; }   // the buttons sit at the top of the header
     const float localX = e.position.x;
-    const float buttonsLeft = headerW - 4 - 8 - 80;
+    const float buttonsLeft = headerW - 4 - 10 - 80;
     const bool onMute = localX >= buttonsLeft && localX < buttonsLeft + 26;
     const bool onSolo = localX >= buttonsLeft + 28 && localX < buttonsLeft + 54;
     const bool onDelete = localX >= buttonsLeft + 56 && localX < buttonsLeft + 82;
@@ -628,12 +696,146 @@ void Timeline::mouseUp (const juce::MouseEvent& e)
 void Timeline::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     if (compact) return;
+    const float content = rowHeight() * (float) rows.size() + (showsAddRow() ? addRowH : 0.0f);
     if (e.mods.isCommandDown() || e.mods.isCtrlDown())
         zoomBy (w.deltaY > 0 ? 0.7 : 1.4, timeForX (e.position.x));
+    else if (! e.mods.isShiftDown() && content > laneArea.getHeight() + 1.0f && std::abs (w.deltaY) >= std::abs (w.deltaX))
+    {
+        // many tracks: the wheel scrolls up and down through them (Shift + wheel moves along the song)
+        scrollY = juce::jlimit (0.0f, content - laneArea.getHeight(), scrollY - w.deltaY * 240.0f);
+        repaint();
+    }
     else if (viewLen > 0)
     {
         const double d = (std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : -w.deltaY) * visibleLen() * 0.25;
         viewStart = juce::jlimit (0.0, juce::jmax (0.0, lengthSec() - visibleLen()), viewStart + d);
         repaint();
     }
+}
+
+// ================================================================ editing the tracks themselves
+
+void Timeline::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (compact || e.position.x >= headerW) return;
+    const int i = rowAt (e.position.y);
+    if (i >= 0 && rows[(size_t) i].live < 0) renameRow (i);
+}
+
+void Timeline::renameRow (int i)
+{
+    if (i < 0 || i >= (int) rows.size()) return;
+    const auto r = rows[(size_t) i];
+    auto* w = new juce::AlertWindow ("Rename track", "", juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor ("name", r.name, "Name:");
+    w->addButton ("Rename", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    const int take = engine.getSelectedTake();
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, r, take] (int res)
+    {
+        const auto name = w->getTextEditorContents ("name").trim();
+        if (res != 1 || name.isEmpty()) return;
+        if (r.fromSession)
+        {
+            auto s = engine.getSession();
+            if (r.track >= 0 && r.track < (int) s.tracks.size()) { s.tracks[(size_t) r.track].name = name.toStdString(); engine.setSession (s, true); }
+        }
+        else if (r.track >= 0) engine.renameTrack (take, r.track, name);
+        repaint();
+    }), true);
+}
+
+void Timeline::setRowColour (int i, juce::Colour c)
+{
+    if (i < 0 || i >= (int) rows.size()) return;
+    const auto& r = rows[(size_t) i];
+    if (r.fromSession)
+    {
+        auto s = engine.getSession();
+        if (r.track >= 0 && r.track < (int) s.tracks.size()) { s.tracks[(size_t) r.track].colour = c.isTransparent() ? 0u : (unsigned int) c.getARGB(); engine.setSession (s, true); }
+    }
+    else if (r.track >= 0) engine.setTrackColour (engine.getSelectedTake(), r.track, c);
+    repaint();
+}
+
+void Timeline::setRowKind (int i, spasix::SourceType kind)
+{
+    if (i < 0 || i >= (int) rows.size()) return;
+    const auto& r = rows[(size_t) i];
+    if (r.fromSession)
+    {
+        auto s = engine.getSession();
+        if (r.track >= 0 && r.track < (int) s.tracks.size()) { s.tracks[(size_t) r.track].source = kind; engine.setSession (s, true); }
+    }
+    else if (r.track >= 0) engine.setTrackSource (engine.getSelectedTake(), r.track, kind);
+    repaint();
+}
+
+void Timeline::showTrackMenu (int i)
+{
+    if (i < 0 || i >= (int) rows.size()) return;
+    const auto r = rows[(size_t) i];
+    if (r.live >= 0 || r.track < 0) return;
+    const bool busy = engine.getState() == AudioEngine::State::Recording || engine.getState() == AudioEngine::State::CountIn;
+    juce::PopupMenu menu, colours, kinds, inputs;
+    menu.addSectionHeader (r.name);
+    menu.addItem (1, "Rename...", ! busy);
+
+    static const std::pair<const char*, juce::uint32> cols[] = { { "Violet", 0xff8b5cf6 }, { "Gold", 0xffd4a537 }, { "Rose", 0xffe0457b }, { "Red", 0xffe5484d },
+                                                                { "Orange", 0xfff08c2e }, { "Green", 0xff2fb67c }, { "Teal", 0xff21b5b0 }, { "Blue", 0xff3b82f6 },
+                                                                { "Pink", 0xfff472b6 }, { "Grey", 0xff9aa0ae } };
+    for (int k = 0; k < 10; ++k) colours.addColouredItem (100 + k, cols[k].first, juce::Colour (cols[k].second), true, false);
+    colours.addSeparator();
+    colours.addItem (120, "The instrument's colour");
+    menu.addSubMenu ("Colour", colours);
+
+    std::vector<spasix::SourceType> kindList;
+    for (auto o : spasix::allSourceTypes)
+        if (o != spasix::SourceType::OneMicCombined && o != spasix::SourceType::PhoneOrLaptopMic)
+        {
+            kinds.addItem (200 + (int) kindList.size(), o == spasix::SourceType::Generic ? "Other instrument" : spasix::toString (o), ! busy, r.sub == spasix::toString (o));
+            kindList.push_back (o);
+        }
+    menu.addSubMenu ("Instrument (the AI picks its sound by this)", kinds, ! busy);
+
+    const auto names = engine.getInputChannelNames();
+    if (r.fromSession)
+    {
+        for (int k = 0; k < names.size(); ++k) inputs.addItem (300 + k, "Input " + juce::String (k + 1) + ":  " + names[k], ! busy, r.input == k);
+        inputs.addItem (299, "SpasiX instrument (keys, bass, drums played here)", ! busy, r.input == AudioEngine::instrumentInput);
+        menu.addSubMenu ("Records from", inputs, ! busy);
+    }
+    menu.addSeparator();
+    const bool canDelete = r.fromSession ? engine.getSession().tracks.size() > 1 : engine.getLoadedTrack (r.track) != nullptr;
+    menu.addItem (2, r.fromSession ? "Remove this track" : "Delete this track's recording...", canDelete && ! busy);
+
+    const int take = engine.getSelectedTake();
+    juce::Component::SafePointer<Timeline> safe (this);
+    menu.showMenuAsync ({}, [safe, i, r, take, kindList] (int res)
+    {
+        if (safe == nullptr || res == 0) return;
+        auto& self = *safe;
+        if (res == 1) self.renameRow (i);
+        else if (res >= 100 && res < 110) self.setRowColour (i, juce::Colour (cols[res - 100].second));
+        else if (res == 120) self.setRowColour (i, juce::Colour());
+        else if (res >= 200 && res < 200 + (int) kindList.size()) self.setRowKind (i, kindList[(size_t) (res - 200)]);
+        else if (res == 299 || res >= 300)
+        {
+            auto s = self.engine.getSession();
+            if (r.track < (int) s.tracks.size()) { s.tracks[(size_t) r.track].inputChannel = res == 299 ? AudioEngine::instrumentInput : res - 300; self.engine.setSession (s, true); }
+        }
+        else if (res == 2)
+        {
+            if (r.fromSession)
+            {
+                auto s = self.engine.getSession();
+                if (r.track < (int) s.tracks.size() && s.tracks.size() > 1) { s.tracks.erase (s.tracks.begin() + r.track); self.engine.setSession (s, true); }
+                self.selectedRow = -1;
+            }
+            else
+                Theme::confirm ("Delete " + r.name + "?", "This removes the recording / part from your computer. It can't be undone.", "Delete",
+                                [safe, take, r] { if (safe != nullptr) safe->engine.deleteTrack (take, r.track); });
+        }
+        self.repaint();
+    });
 }

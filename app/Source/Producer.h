@@ -5,6 +5,7 @@
 #include "ExportPlace.h"
 #include "spasix/SongPolish.h"
 #include "spasix/ToneMatch.h"
+#include "spasix/Detect.h"
 
 /** The AI Producer: one click (or none - hands-free) from a dry take to a finished, exported song.
     1. trims the silence before you start and after you finish (non-destructive),
@@ -180,14 +181,35 @@ private:
             if (ti < 0) return "Stopped - the take is gone.";
             take = engine.getTakes()[ti];
             const int tracks = juce::jmin ((int) AudioEngine::maxTracks, take.trackFiles.size());
+            // a full arrangement: the lead vocal gets the front and the centre, everything else makes room for it
+            bool hasLead = false;
+            for (int t = 0; t < tracks; ++t) hasLead |= t < take.sources.size() && take.sources[t] == (int) S::Vocal;
+            int guitarsSeen = 0, backingSeen = 0, keysSeen = 0;
             for (int t = 0; t < tracks; ++t)
             {
-                const auto source = t < take.sources.size() ? (S) take.sources[t] : S::Generic;
+                auto source = t < take.sources.size() ? (S) take.sources[t] : S::Generic;
                 const auto name = t < take.trackNames.size() ? take.trackNames[t] : juce::String ("Track ") + juce::String (t + 1);
                 if (! progress (0.32f + 0.38f * (float) t / (float) juce::jmax (1, tracks), "Finding the best sound for " + name + "...")) return "Stopped.";
                 double fs = 48000.0;
                 const auto x = readMono (take.trackFiles[t], fs);
                 if (x.empty()) continue;
+                juce::String heard;
+                if (source == S::Generic)
+                {
+                    // you didn't say what it is: SpasiX listens and decides
+                    const auto g = spasix::guessInstrument (x.data(), (int) x.size(), fs);
+                    if (g.active && g.confidence > 0.5f) { source = g.source; heard = " (heard as " + juce::String (spasix::toString (g.source)) + ")"; }
+                }
+                // where it sits left / right (only when there are more than voice + guitar, and you haven't placed it)
+                float pan = 0.0f;
+                if (tracks > 2)
+                {
+                    if (spasix::isGuitar (source))       pan = (guitarsSeen++ % 2 == 0) ? -0.30f : 0.30f;
+                    else if (source == S::BackingVocal) pan = (backingSeen++ % 2 == 0) ? 0.40f : -0.40f;
+                    else if (source == S::Keys)         pan = (keysSeen++ % 2 == 0) ? 0.25f : -0.25f;
+                    else if (source == S::Horns)        pan = 0.20f;
+                }
+                const bool makeRoom = hasLead && tracks > 2 && source != S::Vocal && source != S::OneMicCombined;
                 const auto* preset = presetFor (source, take.bpm);
                 auto s = preset != nullptr ? preset->settings : spasix::ChannelSettings();
                 const auto fit = juce::String (spasix::fitToneToRecording (s, x, fs, source));
@@ -197,15 +219,26 @@ private:
                 const float rms = activeRmsDb (x, fs);
                 const float fader = rms > -90.0f ? juce::jlimit (-12.0f, 12.0f, std::round ((levelTarget (source) - rms) * 2.0f) / 2.0f) : 0.0f;
                 const auto presetName = preset != nullptr ? juce::String (preset->name) : juce::String ("Clean");
-                onMessageThread ([this, t, s, fader, presetName]
+                onMessageThread ([this, t, s, fader, presetName, pan, makeRoom]
                 {
                     const auto cur = engine.getTrackSettings (t);
                     auto r = spasix::toRack (s);
-                    r.faderDb = fader; r.pan = cur.pan; r.mute = cur.mute;
+                    r.faderDb = fader; r.pan = std::abs (cur.pan) > 0.01f ? cur.pan : pan; r.mute = cur.mute;
+                    if (makeRoom)
+                    {
+                        // a gentle dip where the voice's words live, so the instruments support the vocal instead of covering it
+                        spasix::ModuleSettings eq;
+                        eq.type = spasix::ModuleType::EQ;
+                        eq.bands[0].on = true; eq.bands[0].kind = spasix::EqBand::Peak; eq.bands[0].freq = 2800.0f; eq.bands[0].gainDb = -2.5f; eq.bands[0].q = 0.9f;
+                        eq.label = "Room for the vocal";
+                        r.inserts.push_back (eq);
+                    }
                     r.chainName = presetName.toStdString();
                     engine.setTrackSettings (t, r);
                 });
-                done.add (name + ": " + presetName + (fit.isNotEmpty() ? " (fitted: " + fit + ")" : juce::String())
+                done.add (name + heard + ": " + presetName + (fit.isNotEmpty() ? " (fitted: " + fit + ")" : juce::String())
+                          + (makeRoom ? ", room made for the vocal" : juce::String())
+                          + (std::abs (pan) > 0.01f ? juce::String (pan < 0 ? ", placed left" : ", placed right") : juce::String())
                           + ", level " + (fader >= 0 ? "+" : "") + juce::String (fader, 1) + " dB");
             }
         }

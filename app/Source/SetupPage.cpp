@@ -341,6 +341,29 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         ed->setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     }
 
+    noInterfaceText.setText ("NO AUDIO INTERFACE CONNECTED\n\n"
+                             "SpasiX only hears your laptop's own microphone. Connect your Focusrite (or any audio interface / USB mic) "
+                             "with the USB cable, then press 'Find my interface' - every input appears here and becomes its own track.\n\n"
+                             "You can still record with the laptop mic: everything goes on ONE track (voice and guitar together) and the "
+                             "quality stays demo level, whatever the AI does afterwards.", juce::dontSendNotification);
+    noInterfaceText.setFont (Theme::font (15.0f));
+    noInterfaceText.setJustificationType (juce::Justification::topLeft);
+    noInterfaceText.setColour (juce::Label::textColourId, Theme::text);
+    findInterface.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    findInterface.onClick = [this]
+    {
+        refreshDevices();
+        updateScarlett (true);
+        showInterfaceState();
+        if (! engine.hasProInterface())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Still no interface",
+                "Windows doesn't list an audio interface yet.\n\n1. Plug the USB cable straight into the laptop (no hub) - the interface's light must be on.\n"
+                "2. A new Scarlett may start in 'Easy Start' mode: hold its 48V button for 5 s and replug it.\n"
+                "3. Install the Focusrite driver (button on the right), then press 'Find my interface' again.");
+    };
+    laptopAnyway.onClick = [this] { selectMode (RecordingMode::QuickSketch); };
+    for (auto* c : std::initializer_list<juce::Component*> { &noInterfaceText, &findInterface, &laptopAnyway }) addChildComponent (c);
+    bleedToggle.setVisible (false);   // guitar removal now happens by itself after each take
     addChildComponent (coach);
     for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &refreshButton, &inputLabel, &outputLabel, &inputInfo,
                                                              &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton, &swapButton, &detectButton,
@@ -409,8 +432,26 @@ SetupPage::~SetupPage()
     engine.getDeviceManager().removeChangeListener (this);
 }
 
+void SetupPage::showInterfaceState()
+{
+    const bool pro = engine.hasProInterface();
+    const bool laptopMode = engine.getSession().mode == RecordingMode::QuickSketch || engine.getSession().mode == RecordingMode::OneMic;
+    const bool showRouting = pro || laptopMode;
+    for (auto* row : rows) for (juce::Component* c : { (juce::Component*) &row->name, (juce::Component*) &row->input, (juce::Component*) &row->source, (juce::Component*) row->meter.get() })
+        c->setVisible (showRouting);
+    for (juce::Component* c : { (juce::Component*) &scanButton, (juce::Component*) &soundCheckButton, (juce::Component*) &checkResults })
+        c->setVisible (showRouting);
+    if (! showRouting) for (juce::Component* c : { (juce::Component*) &addButton, (juce::Component*) &swapButton, (juce::Component*) &detectButton })
+        c->setVisible (false);
+    noInterfaceText.setVisible (! pro);
+    findInterface.setVisible (! pro);
+    laptopAnyway.setVisible (! pro && ! laptopMode);
+    if (pro != proShown) { proShown = pro; if (pro) rebuildRows(); resized(); }
+}
+
 void SetupPage::timerCallback()
 {
+    showInterfaceState();
     // the delay result arrives asynchronously; keep the read-out fresh
     const float ms = engine.getMeasuredLatencyMs();
     if (AudioEngine::isHandsFreeName (engine.getOutputDeviceName()))
@@ -875,6 +916,27 @@ void SetupPage::resized()
         buttons.removeFromLeft (12);
         deviceStatus.setBounds (buttons);
     }
+    if (! engine.hasProInterface())
+    {
+        // no interface: the message and the two choices; the laptop track (Quick idea) under them when chosen
+        auto p = routingPanel.reduced (20, 14);
+        p.removeFromTop (34);
+        const bool laptopMode = engine.getSession().mode == RecordingMode::QuickSketch || engine.getSession().mode == RecordingMode::OneMic;
+        noInterfaceText.setBounds (p.removeFromTop (laptopMode ? 120 : 150));
+        auto b = p.removeFromTop (36);
+        findInterface.setBounds (b.removeFromLeft (200)); b.removeFromLeft (10);
+        if (laptopAnyway.isVisible()) laptopAnyway.setBounds (b.removeFromLeft (juce::jmin (380, b.getWidth())));
+        p.removeFromTop (10);
+        for (auto* row : rows)
+        {
+            auto line = p.removeFromTop (28);
+            row->name.setBounds (line.removeFromLeft (120));
+            row->input.setBounds (line.removeFromLeft (230).reduced (4, 2));
+            row->source.setBounds (line.removeFromLeft (220).reduced (4, 2));
+            row->meter->setBounds (line.reduced (8, 10));
+        }
+    }
+    else
     {
         auto p = routingPanel.reduced (20, 14);
         p.removeFromTop (34);

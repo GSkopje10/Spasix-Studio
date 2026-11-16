@@ -107,19 +107,14 @@ MainComponent::MainComponent()
     home.onInstallUpdate = [this] { installUpdate(); };
     home.onTheme = [this] (int t)
     {
+        // preview right away, in place (nothing closes); you keep it or go back
+        const int previous = Theme::currentTheme();
+        if (t == previous) return;
+        engine.stop();
+        engine.saveMix();
         props().setValue ("theme", t);
         props().saveIfNeeded();
-        Theme::confirm ("New studio look: " + Theme::themeNames()[t], "SpasiX restarts to put on its new colours (your song is saved first).", "Restart now", [this]
-        {
-            engine.stop();
-            engine.saveMix();
-           #if JUCE_WINDOWS
-            const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();
-            juce::ChildProcess p;
-            p.start ("cmd.exe /c ping -n 3 127.0.0.1 >nul & start \"\" \"" + exe + "\"");
-           #endif
-            juce::JUCEApplication::getInstance()->quit();
-        });
+        rebuildStudioWindow (t, previous);
     };
     sound.onAutoPicked = [this] (const juce::String& msg) { autoNote = msg; updateNextStep(); };
     homeButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
@@ -156,6 +151,7 @@ MainComponent::MainComponent()
     addChildComponent (producerOverlay);
     sound.onProduce = [this] { runProducer (true); };
     record.onProduce = [this] { runProducer (true); };
+    record.onGoToSetup = [this] { goTo (&setup); };
     // look for a newer version a few seconds after start
     juce::Timer::callAfterDelay (4000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->checkForUpdate (false); });
 
@@ -203,13 +199,6 @@ MainComponent::MainComponent()
         addAndMakeVisible (c);
 
     // remember the audio devices, headphone delay and guide preference between sessions
-    juce::PropertiesFile::Options opts;
-    opts.applicationName = "SpasiX Studio";
-    opts.filenameSuffix = ".settings";
-    opts.folderName = "SpasiX Studio";
-    opts.osxLibrarySubFolder = "Application Support";
-    appProps.setStorageParameters (opts);
-    Theme::setSettings (appProps.getUserSettings());
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
     engine.setMonitoring (false);   // never start by playing the mic back
@@ -295,6 +284,25 @@ void MainComponent::requestQuit (std::function<void()> quit)
         else return;
         quit();
     }), true);
+}
+
+void MainComponent::askKeepTheme (int previous)
+{
+    juce::Component::SafePointer<MainComponent> safe (this);
+    juce::Timer::callAfterDelay (350, [safe, previous]
+    {
+        if (safe == nullptr) return;
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Keep this look?",
+            "This is SpasiX in '" + Theme::themeNames()[Theme::currentTheme()] + "'. Keep it, or go back to '" + Theme::themeNames()[previous] + "'.",
+            "Keep it", "Go back", safe.getComponent(),
+            juce::ModalCallbackFunction::create ([safe, previous] (int keep)
+            {
+                if (keep != 0 || safe == nullptr) return;
+                safe->props().setValue ("theme", previous);
+                safe->props().saveIfNeeded();
+                rebuildStudioWindow (previous, -1);
+            }));
+    });
 }
 
 void MainComponent::runProducer (bool exportToo, bool askWhere)

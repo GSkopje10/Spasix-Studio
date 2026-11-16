@@ -262,10 +262,35 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
                               "as a backing track next to your vocal, lined up with it. Your vocal stays on its own clean track.");
     captureToggle.onClick = [this] { engine.setCaptureComputer (captureToggle.getToggleState()); };
 
+    timeline.onAddTrack = [this] { addTrack(); };
+    noInterfaceNote.setText ("NO AUDIO INTERFACE - recording with the laptop mic: one track, demo quality. Connect your Focusrite for real tracks.", juce::dontSendNotification);
+    noInterfaceNote.setFont (Theme::font (13.5f, true));
+    noInterfaceNote.setColour (juce::Label::textColourId, Theme::amber);
+    findInterfaceButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    findInterfaceButton.onClick = [this] { if (onGoToSetup) onGoToSetup(); };
+    addChildComponent (noInterfaceNote);
+    addChildComponent (findInterfaceButton);
+
     recButton.onClick = [this]
     {
         const auto st = engine.getState();
         if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn) engine.stop();
+        else if (! engine.hasProInterface() && engine.getSession().tracks.size() > 1 && ! engine.isLayerMode())
+        {
+            // only the laptop mic: it can't give separate tracks - say so, then record one track if you want
+            Theme::confirm ("No audio interface connected",
+                            "SpasiX only hears your laptop's microphone, so voice and guitar go on ONE track and the quality stays demo level.\n\n"
+                            "Connect your Focusrite and press 'Find my interface' for separate, studio-quality tracks - or record now anyway.",
+                            "Record anyway (one track)",
+                            [this]
+                            {
+                                auto s = spasix::SessionSetup::defaultsFor (spasix::RecordingMode::QuickSketch);
+                                s.bpm = engine.getSession().bpm;
+                                engine.setSession (s);
+                                engine.setSongName (songName.getText());
+                                engine.startRecording();
+                            });
+        }
         else
         {
             engine.setSongName (songName.getText());
@@ -280,7 +305,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     stopButton.onClick = [this] { engine.stop(); };
     playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
 
-    timeLabel.setFont (Theme::display (40.0f));
+    timeLabel.setFont (Theme::display (32.0f));
     timeLabel.setJustificationType (juce::Justification::centred);
     timeLabel.setColour (juce::Label::textColourId, Theme::text);
     stateLabel.setFont (Theme::font (14.0f, true));
@@ -326,7 +351,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     layerButton.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.35f));
     layerButton.setTooltip ("Record another instrument or a harmony ON this take: you hear everything already recorded while you play, "
                             "and the new part becomes a new track of the same song (bass, keys, drums, sax, backing vocals...).");
-    layerButton.onClick = [this] { if (engine.isLayerMode()) stopLayering(); else startLayering(); };
+    layerButton.onClick = [this] { if (engine.isLayerMode()) stopLayering(); else addTrack(); };
     addAndMakeVisible (layerButton);
     instrumentsButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.25f));
     instrumentsButton.setTooltip ("SpasiX's own piano, electric piano, organ, pad, strings, basses and drum kit - play them on a MIDI keyboard, "
@@ -587,6 +612,15 @@ void RecordPage::checkInputs()
 
 void RecordPage::timerCallback()
 {
+    if (engine.hasProInterface() != proInterface)
+    {
+        proInterface = engine.hasProInterface();
+        noInterfaceNote.setVisible (! proInterface);
+        findInterfaceButton.setVisible (! proInterface);
+        // no interface: one laptop track - nothing to add
+        if (proInterface) timeline.onAddTrack = [this] { addTrack(); }; else timeline.onAddTrack = nullptr;
+        resized();
+    }
     if (engine.getState() == AudioEngine::State::Stopped)
     {
         checkInputs();
@@ -709,7 +743,7 @@ void RecordPage::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 void RecordPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, controlPanel.toFloat(), "Session", Theme::violet);
-    Theme::drawPanel (g, lanePanel.toFloat(), "Arrange  -  click anywhere to jump there", Theme::gold);
+    Theme::drawPanel (g, lanePanel.toFloat(), "Tracks", Theme::gold);
     Theme::drawPanel (g, takePanel.toFloat(), "Takes", Theme::cyan);
 
     if (engine.getTakes().isEmpty())
@@ -726,20 +760,20 @@ void RecordPage::resized()
     auto r = getLocalBounds().reduced (16);
     takePanel = r.removeFromRight (300).withTrimmedLeft (12);
     auto mainArea = r;
-    controlPanel = mainArea.removeFromTop (270);
-    mainArea.removeFromTop (12);
+    controlPanel = mainArea.removeFromTop (212);   // compact: the tracks get the room
+    mainArea.removeFromTop (10);
     lanePanel = mainArea;
 
     {
         // left: song + backing track  |  your options  |  tempo  |  REC  |  time and play / stop
-        auto c = controlPanel.reduced (20, 14);
-        c.removeFromTop (30);
-        auto left = c.removeFromLeft (280);
-        songLabel.setBounds (left.removeFromTop (18));
-        songName.setBounds (left.removeFromTop (36));
-        left.removeFromTop (14);
-        auto br = left.removeFromTop (32);
-        loadBacking.setBounds (br.removeFromLeft (180));
+        auto c = controlPanel.reduced (20, 10);
+        c.removeFromTop (26);
+        auto left = c.removeFromLeft (250);
+        songLabel.setBounds (left.removeFromTop (16));
+        songName.setBounds (left.removeFromTop (32));
+        left.removeFromTop (10);
+        auto br = left.removeFromTop (30);
+        loadBacking.setBounds (br.removeFromLeft (170));
         br.removeFromLeft (8);
         clearBacking.setBounds (br);
         left.removeFromTop (4);
@@ -747,40 +781,38 @@ void RecordPage::resized()
         backingVolume.setBounds (left.removeFromTop (24));
         c.removeFromLeft (20);
 
-        auto toggles = c.removeFromLeft (380);
-        toggles.removeFromTop (4);
-        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle, &autoPresetToggle, &handsFreeToggle, &captureToggle })
-        {
-            t->setBounds (toggles.removeFromTop (28));
-            toggles.removeFromTop (2);
-        }
-        bpm.setBounds (c.removeFromLeft (120).withSizeKeepingCentre (110, 120));
+        // the options in two columns
+        auto toggles = c.removeFromLeft (juce::jlimit (440, 600, c.getWidth() - 640));
+        auto colA = toggles.removeFromLeft (toggles.getWidth() * 9 / 20), colB = toggles;
+        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle }) { t->setBounds (colA.removeFromTop (26)); colA.removeFromTop (12); }
+        for (auto* t : { &autoPresetToggle, &handsFreeToggle, &captureToggle }) { t->setBounds (colB.removeFromTop (26)); colB.removeFromTop (12); }
+        bpm.setBounds (c.removeFromLeft (110).withSizeKeepingCentre (104, 130));
 
         auto transport = c;
-        auto recArea = transport.removeFromLeft (180);
-        recButton.setBounds (recArea.withSizeKeepingCentre (170, 170));
-        auto right = transport.reduced (10, 10);
-        timeLabel.setBounds (right.removeFromTop (60));
-        stateLabel.setBounds (right.removeFromTop (24));
-        timingLabel.setBounds (right.removeFromTop (22));
-        right.removeFromTop (10);
+        auto recArea = transport.removeFromLeft (150);
+        recButton.setBounds (recArea.withSizeKeepingCentre (140, 140));
+        auto right = transport.reduced (8, 0);
+        timeLabel.setBounds (right.removeFromTop (36));
+        stateLabel.setBounds (right.removeFromTop (16));
+        timingLabel.setBounds (right.removeFromTop (16));
+        right.removeFromTop (2);
         {
             // click & tempo, under the clock
             auto ct = right.withSizeKeepingCentre (juce::jmin (520, right.getWidth()), right.getHeight());
-            clickLabel.setBounds (ct.removeFromTop (16));
-            auto r1 = ct.removeFromTop (30);
+            clickLabel.setBounds (ct.removeFromTop (14));
+            auto r1 = ct.removeFromTop (28);
             const int w = (r1.getWidth() - 16) / 3;
             tapButton.setBounds (r1.removeFromLeft (w - 70)); r1.removeFromLeft (4);
             resetTempo.setBounds (r1.removeFromLeft (66)); r1.removeFromLeft (8);
             signatureBox.setBounds (r1.removeFromLeft (w)); r1.removeFromLeft (8);
             countInBars.setBounds (r1);
-            ct.removeFromTop (6);
-            auto r2 = ct.removeFromTop (28);
+            ct.removeFromTop (4);
+            auto r2 = ct.removeFromTop (26);
             clickSound.setBounds (r2.removeFromLeft (w)); r2.removeFromLeft (8);
             clickVolume.setBounds (r2);
-            ct.removeFromTop (6);
+            ct.removeFromTop (4);
             punchToggle.setVisible (engine.isLayerMode());
-            punchToggle.setBounds (ct.removeFromTop (26));
+            punchToggle.setBounds (ct.removeFromTop (22));
         }
         playButton.setVisible (false);   // Play / Pause / Stop live in the bar at the bottom, the same on every tab
         stopButton.setVisible (false);
@@ -788,13 +820,20 @@ void RecordPage::resized()
     if (instruments.isVisible())
     {
         // the instruments slide in under the arrange
-        auto ip = lanePanel.removeFromBottom (juce::jmin (270, lanePanel.getHeight() / 2 + 40));
+        auto ip = lanePanel.removeFromBottom (juce::jmin (240, lanePanel.getHeight() * 9 / 20));
         lanePanel.removeFromBottom (10);
         instruments.setBounds (ip);
     }
     {
         auto l = lanePanel.reduced (20, 14);
-        l.removeFromTop (30);
+        auto head = l.removeFromTop (30);
+        if (! proInterface)
+        {
+            head.removeFromLeft (120);   // the panel title
+            findInterfaceButton.setBounds (head.removeFromRight (170).reduced (0, 2));
+            head.removeFromRight (10);
+            noInterfaceNote.setBounds (head);
+        }
         timeline.setBounds (l);
     }
     auto tp = takePanel.reduced (12, 14).withTrimmedTop (34);
@@ -882,7 +921,7 @@ void RecordPage::startLayering()
     }), true);
 }
 
-void RecordPage::beginLayer (spasix::SourceType kind, int input, const juce::String& name)
+void RecordPage::beginLayer (spasix::SourceType kind, int input, const juce::String& name, juce::uint32 colour)
 {
     if (! sessionBeforeLayer) sessionBeforeLayer = engine.getSession();
     auto s = engine.getSession();
@@ -890,6 +929,7 @@ void RecordPage::beginLayer (spasix::SourceType kind, int input, const juce::Str
     tr.name = name.toStdString();
     tr.inputChannel = input;
     tr.source = kind;
+    tr.colour = colour;
     s.tracks = { tr };
     s.bleedCancel = false;
     engine.setSession (s, true);   // the song's effects stay on its tracks
@@ -919,4 +959,166 @@ void RecordPage::stopLayering()
     if (sessionBeforeLayer) engine.setSession (*sessionBeforeLayer, true);
     sessionBeforeLayer.reset();
     resized();
+}
+
+// ================================================================ + Add track
+
+namespace
+{
+    struct PollTimer : juce::Timer
+    {
+        std::function<void()> tick;
+        void timerCallback() override { if (tick) tick(); }
+    };
+
+    juce::String defaultTrackName (spasix::SourceType kind)
+    {
+        using S = spasix::SourceType;
+        switch (kind)
+        {
+            case S::Vocal:             return "Lead Vocal";
+            case S::BackingVocal:      return "Backing Vocal";
+            case S::Bass:              return "Bass";
+            case S::Drums:             return "Drums";
+            case S::Keys:              return "Keys";
+            case S::Horns:             return "Sax";
+            case S::ElectricGuitarDI:
+            case S::ElectricGuitarMic: return "Electric Guitar";
+            case S::AcousticGuitarDI:
+            case S::AcousticGuitarMic: return "Acoustic Guitar";
+            default:                   return "Instrument";
+        }
+    }
+}
+
+void RecordPage::addTrack()
+{
+    if (engine.getState() != AudioEngine::State::Stopped) return;
+    const int sel = engine.getSelectedTake();
+    const bool onTake = sel >= 0 && sel < engine.getTakes().size() && ! engine.getTakes()[sel].trackFiles.isEmpty();
+    const int existing = onTake ? engine.getTakes()[sel].trackFiles.size() : (int) engine.getSession().tracks.size();
+    if (existing >= AudioEngine::maxTracks)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Full", "A song holds up to " + juce::String (AudioEngine::maxTracks) + " tracks.");
+        return;
+    }
+
+    auto* w = new juce::AlertWindow ("Add a track",
+        onTake ? "Record a new instrument or voice on its own track. You'll hear everything already recorded while you play.\n"
+                 "Play or sing into the new input now - SpasiX listens for 3 seconds and marks the inputs that hear something."
+               : "A new line for your session - each instrument or voice on its own track, all recorded together when you press REC.\n"
+                 "Play or sing into the new input now - SpasiX listens for 3 seconds and marks the inputs that hear something.",
+        juce::MessageBoxIconType::NoIcon);
+
+    std::vector<spasix::SourceType> kindList;
+    juce::StringArray kinds;
+    for (auto o : spasix::allSourceTypes)
+        if (o != spasix::SourceType::OneMicCombined && o != spasix::SourceType::PhoneOrLaptopMic)
+        {
+            kinds.add (o == spasix::SourceType::Generic ? "Other instrument" : spasix::toString (o));
+            kindList.push_back (o);
+        }
+    w->addComboBox ("kind", kinds, "What are you recording?");
+
+    // the inputs, with who already uses them
+    const auto names = engine.getInputChannelNames();
+    const auto& sess = engine.getSession();
+    juce::StringArray inputs;
+    std::vector<bool> used;
+    for (int i = 0; i < names.size(); ++i)
+    {
+        juce::String who;
+        if (! onTake) for (auto& tr : sess.tracks) if (tr.inputChannel == i) who = juce::String (tr.name);
+        inputs.add ("Input " + juce::String (i + 1) + ":  " + names[i] + (who.isNotEmpty() ? "   (used by " + who + ")" : juce::String()));
+        used.push_back (who.isNotEmpty());
+    }
+    const int instrumentItem = inputs.size();
+    inputs.add ("SpasiX instrument (keys, bass, drums played here)");
+    w->addComboBox ("input", inputs, "Plugged into");
+    int firstFree = 0;
+    while (firstFree < (int) used.size() && used[(size_t) firstFree]) ++firstFree;
+    if (auto* c = w->getComboBoxComponent ("input")) c->setSelectedItemIndex (juce::jmin (firstFree, inputs.size() - 1), juce::dontSendNotification);
+
+    w->addTextEditor ("name", "", "Track name (optional):");
+    static const std::pair<const char*, juce::uint32> cols[] = { { "The instrument's colour", 0 }, { "Violet", 0xff8b5cf6 }, { "Gold", 0xffd4a537 }, { "Rose", 0xffe0457b },
+                                                                { "Red", 0xffe5484d }, { "Orange", 0xfff08c2e }, { "Green", 0xff2fb67c }, { "Teal", 0xff21b5b0 },
+                                                                { "Blue", 0xff3b82f6 }, { "Pink", 0xfff472b6 }, { "Grey", 0xff9aa0ae } };
+    juce::StringArray colNames;
+    for (auto& c : cols) colNames.add (c.first);
+    w->addComboBox ("colour", colNames, "Colour");
+    w->addButton (onTake ? "Ready to record" : "Add track", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    // listen to every input for 3 s and mark the ones that hear something (and what it sounds like)
+    if (names.size() > 0)
+    {
+        engine.startInputScan (3.0);
+        auto* poll = new PollTimer();
+        scanWatcher.reset (poll);
+        juce::Component::SafePointer<juce::AlertWindow> safeW (w);
+        auto* eng = &engine;
+        poll->tick = [safeW, eng, names, used, kindList, poll]
+        {
+            if (safeW == nullptr) { poll->stopTimer(); return; }
+            if (! eng->isInputScanReady()) return;
+            poll->stopTimer();
+            auto* in = safeW->getComboBoxComponent ("input");
+            auto* kind = safeW->getComboBoxComponent ("kind");
+            if (in == nullptr) return;
+            int best = -1; float bestDb = -100.0f; spasix::SourceType bestKind = spasix::SourceType::Generic;
+            for (auto& [idx, g] : eng->getInputScan())
+            {
+                if (idx < 0 || idx >= names.size()) continue;
+                auto text = in->getItemText (idx);
+                if (! g.active) continue;
+                text << "   - HEARS SOUND" << (g.confidence > 0.4f ? " (sounds like " + juce::String (spasix::toString (g.source)) + ")" : juce::String());
+                in->changeItemText (idx + 1, text);
+                if (! used[(size_t) idx] && g.peakDb > bestDb) { best = idx; bestDb = g.peakDb; bestKind = g.source; }
+            }
+            if (best >= 0)
+            {
+                in->setSelectedItemIndex (best, juce::dontSendNotification);
+                if (kind != nullptr && kind->getSelectedItemIndex() == 0)
+                    for (size_t k = 0; k < kindList.size(); ++k) if (kindList[k] == bestKind) { kind->setSelectedItemIndex ((int) k, juce::dontSendNotification); break; }
+            }
+        };
+        poll->startTimer (150);
+    }
+
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, kindList, instrumentItem, onTake] (int r)
+    {
+        juce::MessageManager::callAsync ([this] { scanWatcher.reset(); });
+        if (r != 1) return;
+        const auto kind = kindList[(size_t) juce::jlimit (0, (int) kindList.size() - 1, w->getComboBoxComponent ("kind")->getSelectedItemIndex())];
+        const int picked = juce::jmax (0, w->getComboBoxComponent ("input")->getSelectedItemIndex());
+        const int input = picked == instrumentItem ? AudioEngine::instrumentInput : picked;
+        auto name = w->getTextEditorContents ("name").trim();
+        if (name.isEmpty())
+        {
+            // "Bass", then "Bass 2", "Bass 3"... never two tracks with the same name
+            const auto base = defaultTrackName (kind);
+            juce::StringArray taken;
+            if (onTake) taken = engine.getTakes()[engine.getSelectedTake()].trackNames;
+            else for (auto& t : engine.getSession().tracks) taken.add (juce::String (t.name));
+            name = base;
+            for (int k = 2; taken.contains (name); ++k) name = base + " " + juce::String (k);
+        }
+        const auto colour = cols[(size_t) juce::jlimit (0, 10, w->getComboBoxComponent ("colour")->getSelectedItemIndex())].second;
+        if (onTake)
+        {
+            beginLayer (kind, input, name, colour);
+        }
+        else
+        {
+            auto s = engine.getSession();
+            spasix::TrackSetup tr;
+            tr.name = name.toStdString(); tr.inputChannel = input; tr.source = kind; tr.colour = colour;
+            s.tracks.push_back (tr);
+            if (s.tracks.size() > 2) s.mode = spasix::RecordingMode::Band;   // more than voice + guitar: the full studio
+            engine.setSession (s, true);
+            stateLabel.setText ("ADDED " + name.toUpperCase() + " - press REC to record every track together", juce::dontSendNotification);
+        }
+        if (input == AudioEngine::instrumentInput && ! instruments.isVisible()) instruments.setVisible (true);
+        resized();
+    }), true);
 }

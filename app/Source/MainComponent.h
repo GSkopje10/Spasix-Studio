@@ -45,7 +45,7 @@ public:
         addAndMakeVisible (themeLabel);
         themeBox.addItemList (Theme::themeNames(), 1);
         themeBox.setSelectedItemIndex (Theme::currentTheme(), juce::dontSendNotification);
-        themeBox.setTooltip ("The colours of your studio. SpasiX restarts to switch.");
+        themeBox.setTooltip ("The colours of your studio: pick one to see it right away, then keep it or go back.");
         themeBox.onChange = [this] { if (onTheme) onTheme (themeBox.getSelectedItemIndex()); };
         addAndMakeVisible (themeBox);
         versionLabel.setFont (Theme::font (12.5f, true));
@@ -90,6 +90,10 @@ private:
     float t = 0;
 };
 
+/** Puts a new colour theme on the open studio (Main.cpp): the window's content is rebuilt in place, nothing closes.
+    previous >= 0: the new studio asks 'Keep this look?' and goes back to `previous` if you say no. */
+void rebuildStudioWindow (int theme, int previous);
+
 class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener
 {
 public:
@@ -99,6 +103,8 @@ public:
     /** Closing: asks to save the song if it has changes (Save / Don't save / Cancel), then calls quit. */
     void requestQuit (std::function<void()> quit);
     void saveProject();
+    /** After a live theme switch: keep the new look, or go back to the previous one. */
+    void askKeepTheme (int previous);
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
@@ -119,6 +125,24 @@ private:
     void saveSettings();
     juce::PropertiesFile& props();
 
+    // your settings, open before any page is built (the pages read them) and released after the last one is gone
+    struct SettingsHolder
+    {
+        SettingsHolder()
+        {
+            juce::PropertiesFile::Options opts;
+            opts.applicationName = "SpasiX Studio";
+            opts.filenameSuffix = ".settings";
+            opts.folderName = "SpasiX Studio";
+            opts.osxLibrarySubFolder = "Application Support";
+            props.setStorageParameters (opts);
+            Theme::setSettings (props.getUserSettings());
+        }
+        ~SettingsHolder() { Theme::setSettings (nullptr); }
+        juce::ApplicationProperties props;
+    } settingsHolder;
+    juce::ApplicationProperties& appProps = settingsHolder.props;
+
     // installed as the default look-and-feel before any page is constructed
     struct LookAndFeelHolder
     {
@@ -137,7 +161,6 @@ private:
     std::array<juce::Component*, 5> pages {};
     HomeScreen home;
 
-    juce::ApplicationProperties appProps;
     std::unique_ptr<GuideOverlay> guide;
     juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" }, updateButton { "Update available" };
     void checkForUpdate (bool userAsked);

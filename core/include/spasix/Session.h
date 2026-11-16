@@ -60,6 +60,7 @@ struct TrackSetup
     int         inputChannel = 0;     // physical input index on the interface (0-based)
     SourceType  source = SourceType::Vocal;
     bool        isBleedReference = false;   // the guitar line used to clean the vocal mic
+    unsigned int colour = 0;           // your own lane colour (ARGB); 0 = the instrument's colour
 };
 
 struct SessionSetup

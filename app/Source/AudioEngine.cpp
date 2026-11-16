@@ -820,7 +820,7 @@ bool AudioEngine::startRecording()
 
     // a small JSON sidecar keeps the take's context
     pendingTake.mode = juce::String (toString (session.mode));
-    for (auto& tr : session.tracks) pendingTake.sources.add ((int) tr.source);
+    for (auto& tr : session.tracks) { pendingTake.sources.add ((int) tr.source); pendingTake.colours.add ((int) tr.colour); }
     pendingTake.backing = backingFile;
     pendingTake.backingGainDb = session.backingGainDb;
     if (overdubTake < 0) writeTakeMeta (pendingTake);
@@ -963,9 +963,11 @@ void AudioEngine::finishRecording()
             return;
         }
         auto t = takes[ti];
+        while (t.colours.size() < t.trackFiles.size()) t.colours.add (0);
         for (int k = 0; k < pendingTake.trackFiles.size(); ++k)
         {
-            t.trackNames.add (pendingTake.trackFiles[k].getFileNameWithoutExtension());
+            t.colours.add (k < pendingTake.colours.size() ? pendingTake.colours[k] : 0);
+            t.trackNames.add (k < pendingTake.trackNames.size() ? pendingTake.trackNames[k] : pendingTake.trackFiles[k].getFileNameWithoutExtension());
             t.trackFiles.add (pendingTake.trackFiles[k]);
             t.sources.add (k < pendingTake.sources.size() ? pendingTake.sources[k] : (int) SourceType::Generic);
         }
@@ -1331,6 +1333,9 @@ void AudioEngine::scanTakesOnDisk()
             if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) })
                 t.lengthSec = juce::jmax (t.lengthSec, (double) r->lengthInSamples / r->sampleRate);
         }
+        if (auto* nm = meta["names"].getArray())
+            if (nm->size() == t.trackNames.size())
+                for (int k = 0; k < nm->size(); ++k) if ((*nm)[k].toString().isNotEmpty()) t.trackNames.set (k, (*nm)[k].toString());
         for (auto& st : t.stems)
             if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (st.file) })
                 t.lengthSec = juce::jmax (t.lengthSec, (double) r->lengthInSamples / r->sampleRate);
@@ -1510,10 +1515,10 @@ std::array<ChannelSettings, AudioEngine::maxTracks> AudioEngine::settingsOfVersi
 {
     std::array<ChannelSettings, maxTracks> out;
     for (auto& s : out) { s.hpfOn = false; s.compOn = false; }   // the original: clean
-    if (v.original) { for (int t = 0; t < 4; ++t) { out[(size_t) t].faderDb = settings[(size_t) t].faderDb; } return out; }
+    if (v.original) { for (int t = 0; t < maxTracks; ++t) { out[(size_t) t].faderDb = settings[(size_t) t].faderDb; } return out; }
     const auto o = juce::JSON::parse (v.file);
     if (auto* arr = o["tracks"].getArray())
-        for (int i = 0; i < juce::jmin (4, arr->size()); ++i) out[(size_t) i] = SettingsIO::channelFromVar (arr->getReference (i));
+        for (int i = 0; i < juce::jmin ((int) maxTracks, arr->size()); ++i) out[(size_t) i] = SettingsIO::channelFromVar (arr->getReference (i));
     return out;
 }
 
@@ -2254,6 +2259,9 @@ void AudioEngine::writeTakeMeta (const Take& t)
     juce::Array<juce::var> cols;
     for (int c : t.colours) cols.add (c);
     meta->setProperty ("colours", cols);
+    juce::Array<juce::var> names;   // the names you gave the tracks (the files keep theirs)
+    for (auto& n : t.trackNames) names.add (n);
+    meta->setProperty ("names", names);
     meta->setProperty ("backing", t.backing.getFullPathName());
     meta->setProperty ("backingGainDb", t.backingGainDb);
     meta->setProperty ("video", t.video.getFullPathName());
@@ -2947,6 +2955,26 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     if (outL != nullptr) juce::FloatVectorOperations::copy (outL, mixL, numSamples);
     if (outR != nullptr) juce::FloatVectorOperations::copy (outR, mixR, numSamples);
     else if (outL != nullptr) juce::FloatVectorOperations::add (outL, mixR, numSamples);
+}
+
+void AudioEngine::renameTrack (int takeIndex, int track, const juce::String& name)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size() || name.trim().isEmpty()) return;
+    auto& t = takes.getReference (takeIndex);
+    if (track < 0 || track >= t.trackNames.size()) return;
+    t.trackNames.set (track, name.trim());
+    writeTakeMeta (t);
+    sendChangeMessage();
+}
+
+void AudioEngine::setTrackSource (int takeIndex, int track, spasix::SourceType src)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size() || track < 0) return;
+    auto& t = takes.getReference (takeIndex);
+    while (t.sources.size() <= track) t.sources.add ((int) spasix::SourceType::Generic);
+    t.sources.set (track, (int) src);
+    writeTakeMeta (t);
+    sendChangeMessage();
 }
 
 void AudioEngine::setTrackColour (int takeIndex, int track, juce::Colour c)

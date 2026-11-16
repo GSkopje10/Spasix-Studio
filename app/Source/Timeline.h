@@ -14,6 +14,10 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
+    /** The "+ Add track" lane under the tracks calls this (Record tab). */
+    std::function<void()> onAddTrack;
     void resized() override;
 
     /** Editing: an edit bar (zoom, cut, silence, keep only, fades, undo / redo); drag on the lanes to select. */
@@ -37,7 +41,18 @@ private:
         bool mute = false, solo = false;
         int fx = -1;                 // -1 not shown, 0 dry, 1 effects on
         int live = -1;               // >= 0: a new part being added - shows that input live
+        bool fromSession = false;    // a track of the setup (nothing recorded on it yet), not of a take
+        int input = -1;              // the input it records from (setup tracks)
     };
+
+    float rowHeight() const;                    // every lane the same, comfortable height; the list scrolls when it is long
+    int rowAt (float y) const;                  // index into rows, -2 = the "+ Add track" lane, -1 = nothing
+    juce::Rectangle<float> rowBounds (int i) const;
+    bool showsAddRow() const    { return onAddTrack != nullptr && editable && ! songsOnly; }
+    void showTrackMenu (int rowIndex);
+    void renameRow (int rowIndex);
+    void setRowColour (int rowIndex, juce::Colour c);
+    void setRowKind (int rowIndex, spasix::SourceType kind);
 
     void timerCallback() override;
     std::vector<Row> buildRows() const;
@@ -63,6 +78,8 @@ private:
     bool moving = false;          // dragging a selected part of one track to a new place
     double moveOffset = 0;
     int selTrack = -1;                          // the lane a selection started on (Silence works on that track)
+    int selectedRow = -1;                       // the track you clicked (highlighted)
+    float scrollY = 0;                          // the lanes scroll when there are many tracks
     juce::Rectangle<float> rulerArea;
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, zoomFit { "Whole song" }, cutButton { "Cut out" }, silenceButton { "Silence" },
                      keepButton { "Keep only this" }, fadeInButton { "Fade in" }, fadeOutButton { "Fade out" }, undoButton { "Undo" }, redoButton { "Redo" },
@@ -70,5 +87,5 @@ private:
     juce::Label selInfo;
     static constexpr float barH = 34.0f;
     std::vector<float> hist;
-    static constexpr float headerW = 190.0f, rulerH = 24.0f;
+    static constexpr float headerW = 236.0f, rulerH = 24.0f, addRowH = 46.0f;
 };
