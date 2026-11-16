@@ -58,7 +58,7 @@ jobs:
       - name: Zip for download
         if: github.event_name != 'pull_request' && contains(github.event.head_commit.message, '[release]')
         shell: pwsh
-        run: Compress-Archive -Path dist/* -DestinationPath SpasiX-Studio-Windows.zip
+        run: Compress-Archive -Path dist/* -DestinationPath SpasiX-Studio-v0.3.${{ github.run_number }}-Windows.zip
 
       # Only commits marked [release] become the newest release (work in progress just builds and tests), so
       # https://github.com/<owner>/<repo>/releases/latest always has the current app.
@@ -70,9 +70,9 @@ jobs:
           name: SpasiX Studio v0.3.${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           make_latest: true
-          files: SpasiX-Studio-Windows.zip
+          files: SpasiX-Studio-v0.3.${{ github.run_number }}-Windows.zip
           body: |
-            Download **SpasiX-Studio-Windows.zip** below, unzip it and run `SpasiX Studio.exe` (no install needed). Keep `ffmpeg.exe` in the same folder - it handles video import/export.
+            Download **SpasiX-Studio-v0.3.${{ github.run_number }}-Windows.zip** below, unzip it and run `SpasiX Studio.exe` (no install needed). Keep `ffmpeg.exe` in the same folder - it handles video import/export.
             If Windows says "Windows protected your PC": click **More info**, then **Run anyway**.
 
             Changes: ${{ github.event.head_commit.message }}
