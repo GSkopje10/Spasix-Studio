@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include "InstrumentPanel.h"
 
 #include "TrackMixer.h"
 #include "BusyOverlay.h"
@@ -91,6 +92,9 @@ private:
     juce::OwnedArray<Row> rows;
     juce::ToggleButton bleedToggle { "Experimental: remove the guitar from the vocal mic (can make the sound thin or swishy)" };
     juce::TextButton swapButton { "Swap: vocal <-> guitar input" }, detectButton { "Find my vocal input" };
+    juce::TextButton scanButton { "Detect my instruments (every input)" };
+    bool scanWaiting = false;
+    void showScanResults();
     PlacementCoach coach { engine };
     bool detecting = false;
     void swapInputs();
@@ -183,6 +187,10 @@ private:
     std::optional<spasix::SessionSetup> sessionBeforeLayer;
     void startLayering();
     void stopLayering();
+    void beginLayer (spasix::SourceType kind, int input, const juce::String& name);
+    void recordInstrument (spasix::InstrumentPatch patch);
+    InstrumentPanel instruments { engine };
+    juce::TextButton instrumentsButton { "Play an instrument (keys, bass, drums)" };
 public:
     void importAudio();
     /** Sing over a song: pick the instrumental (audio or video), hear it with your own voice, record. */

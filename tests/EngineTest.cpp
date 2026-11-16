@@ -176,6 +176,59 @@ int main()
             e.stop();
             pumpMessages();
         }
+        std::printf ("[8] a SpasiX instrument (piano, played on the keyboard) records as a track\n");
+        {
+            auto is = e.getSession();
+            spasix::TrackSetup piano; piano.name = "Grand Piano"; piano.inputChannel = AudioEngine::instrumentInput; piano.source = spasix::SourceType::Keys;
+            is.tracks = { piano };
+            is.bpm = 0;
+            e.setSession (is, true);
+            e.setLayerMode (true);
+            e.selectTake (0);
+            e.setCountIn (false);
+            e.setInstrumentActive (true);
+            e.setInstrumentPatch (spasix::InstrumentPatch::GrandPiano);
+            CHECK (e.startRecording());
+            run (e, 0.2, { 0.0, 0.0, 0.0 });
+            e.getKeyboardState().noteOn (1, 60, 0.9f);
+            auto heard = run (e, 0.6, { 0.0, 0.0, 0.0 });
+            e.getKeyboardState().noteOff (1, 60, 0.0f);
+            e.stop();
+            pumpMessages();
+            float pk = 0; for (auto x : heard) pk = std::max (pk, std::abs (x));
+            const auto& tk = e.getTakes()[0];
+            CHECK (tk.trackFiles.size() == 6);
+            if (tk.trackFiles.size() == 6)
+            {
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (tk.trackFiles[5]) };
+                if (rd != nullptr)
+                {
+                    juce::AudioBuffer<float> b (1, (int) rd->lengthInSamples);
+                    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, false);
+                    const double c4 = toneDb (b.getReadPointer (0) + (int) (0.3 * fs), (int) (0.3 * fs), 261.63);
+                    std::printf ("    heard while playing: peak %.2f; recorded track %s, middle C at %.1f dB\n", pk, tk.trackFiles[5].getFileName().toRawUTF8(), c4);
+                    CHECK (c4 > -40.0);
+                }
+                CHECK (tk.sources[5] == (int) spasix::SourceType::Keys);
+            }
+            CHECK (pk > 0.05f);
+            e.setInstrumentActive (false);
+        }
+        std::printf ("[9] 'Detect my instruments' listens to every input (sound on input 1 only)\n");
+        {
+            e.startInputScan (3.0);
+            run (e, 3.2, { 440.0, 0.0, 0.0 });
+            for (int i = 0; i < 40 && ! e.isInputScanReady(); ++i) pumpMessages();
+            const auto res = e.getInputScan();
+            CHECK (e.isInputScanReady());
+            CHECK (res.size() == 3);
+            if (res.size() == 3)
+            {
+                for (auto& [ch, g] : res) std::printf ("    input %d: %s %s\n", ch + 1, g.active ? "sound -" : "nothing", g.active ? spasix::toString (g.source) : "");
+                CHECK (res[0].second.active && ! res[1].second.active && ! res[2].second.active);
+            }
+        }
         e.getSongFolder().deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);

@@ -13,6 +13,8 @@
 #include "spasix/Biquad.h"
 #include "spasix/Repair.h"
 #include "spasix/ToneMatch.h"
+#include "spasix/Instruments.h"
+#include "spasix/Detect.h"
 #include "spasix/Dynamics.h"
 #include <cstring>
 
@@ -154,6 +156,70 @@ int main()
         }
         // voices never get more than +3 dB of top, so a very dull take can't fully catch up - but the gap halves
         CHECK (spread < 0.6 * std::abs (raw[0] - raw[1]));
+    });
+
+    test ("built-in instruments play, stay clean and stop when released", []
+    {
+        for (auto p : allInstrumentPatches)
+        {
+            InstrumentSynth syn;
+            syn.prepare (fs);
+            syn.setPatch (p);
+            const bool drums = p == InstrumentPatch::DrumKit;
+            const std::vector<int> notes = drums ? std::vector<int> { Drum::Kick, Drum::Snare, Drum::ClosedHat, Drum::Crash }
+                                                 : std::vector<int> { 48, 60, 64, 67 };
+            for (int nt : notes) syn.noteOn (nt, 0.8f);
+            const int n = (int) (fs * 1.0);
+            std::vector<float> l ((size_t) n, 0.0f), r ((size_t) n, 0.0f);
+            syn.render (l.data(), r.data(), n);
+            float pk = 0; bool finite = true; double e = 0;
+            for (int i = 0; i < n; ++i) { pk = std::max ({ pk, std::abs (l[(size_t) i]), std::abs (r[(size_t) i]) }); finite &= std::isfinite (l[(size_t) i]) && std::isfinite (r[(size_t) i]); e += (double) l[(size_t) i] * l[(size_t) i]; }
+            for (int nt : notes) syn.noteOff (nt);
+            std::vector<float> tl ((size_t) (fs * 4.0), 0.0f), tr ((size_t) (fs * 4.0), 0.0f);
+            syn.render (tl.data(), tr.data(), (int) tl.size());
+            float tail = 0; for (size_t i = tl.size() - 4800; i < tl.size(); ++i) tail = std::max (tail, std::abs (tl[i]));
+            std::printf ("    %-15s peak %.2f  rms %.3f  after release %.5f\n", toString (p), pk, std::sqrt (e / n), tail);
+            CHECK (finite);
+            CHECK (pk > 0.05f && pk < 1.2f);
+            CHECK (tail < 0.002f);
+        }
+    });
+
+    test ("instrument detection names what's plugged in", []
+    {
+        auto play = [] (InstrumentPatch p)
+        {
+            InstrumentSynth s; s.prepare (fs); s.setPatch (p);
+            std::vector<float> l ((size_t) (fs * 8), 0.0f), r ((size_t) (fs * 8), 0.0f);
+            for (int k = 0; k < 16; ++k)
+            {
+                const int start = k * (int) (fs / 2);
+                if (p == InstrumentPatch::DrumKit) { s.noteOn (k % 2 ? Drum::Snare : Drum::Kick, 0.9f); s.noteOn (Drum::ClosedHat, 0.6f); }
+                else if (p == InstrumentPatch::FingerBass) s.noteOn (36 + (k % 4) * 2, 0.8f);
+                else for (int nn : { 48, 52, 55, 60 }) s.noteOn (nn + (k % 2) * 5, 0.7f);
+                s.render (l.data() + start, r.data() + start, (int) (fs / 2));
+                for (int nn = 24; nn < 100; ++nn) s.noteOff (nn);
+            }
+            return guessInstrument (l.data(), (int) l.size(), fs);
+        };
+        CHECK (play (InstrumentPatch::DrumKit).source == SourceType::Drums);
+        CHECK (play (InstrumentPatch::FingerBass).source == SourceType::Bass);
+        CHECK (play (InstrumentPatch::GrandPiano).source == SourceType::Keys);
+        // a sung melody: one pitch at a time, held, with vibrato
+        std::vector<float> v ((size_t) (fs * 6));
+        double ph = 0;
+        for (size_t i = 0; i < v.size(); ++i)
+        {
+            const double t = (double) i / fs;
+            const double f = 220.0 * std::pow (2.0, (double) ((int) (t / 0.75) % 5) * 2.0 / 12.0) * (1.0 + 0.01 * std::sin (2 * 3.14159 * 5.5 * t));
+            ph += 2 * 3.14159 * f / fs;
+            v[i] = (float) (0.3 * (std::sin (ph) + 0.5 * std::sin (2 * ph) + 0.25 * std::sin (3 * ph)) * (std::fmod (t, 3.0) < 2.7 ? 1.0 : 0.0));
+        }
+        const auto voice = guessInstrument (v.data(), (int) v.size(), fs);
+        std::printf ("    voice: %s - %s\n", toString (voice.source), voice.why.c_str());
+        CHECK (voice.source == SourceType::Vocal);
+        std::vector<float> silence ((size_t) fs * 3, 0.0f);
+        CHECK (! guessInstrument (silence.data(), (int) silence.size(), fs).active);
     });
 
     test ("repair removes hiss, a click and a dropout but keeps the music", []

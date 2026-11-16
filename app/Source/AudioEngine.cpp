@@ -137,7 +137,7 @@ juce::String AudioEngine::autoSetup()
     setup.useDefaultInputChannels = false;
     setup.useDefaultOutputChannels = true;
     setup.inputChannels.clear();
-    setup.inputChannels.setRange (0, 8, true);   // every input of the device
+    setup.inputChannels.setRange (0, 64, true);   // every input of the device (2 on a Scarlett 2i2, 4 on a 4i4, 8-18 on bigger ones)
 
     // Windows Audio (shared) only runs at the rate set in Windows' sound settings, so try our
     // preferred rate first and fall back to the device's own defaults
@@ -245,7 +245,7 @@ juce::String AudioEngine::setInputDevice (const juce::String& name)
     if (deviceManager.getCurrentAudioDeviceType().containsIgnoreCase ("ASIO")) setup.outputDeviceName = name;   // ASIO: one device
     setup.useDefaultInputChannels = false;
     setup.inputChannels.clear();
-    setup.inputChannels.setRange (0, 8, true);   // every input of the device; tracks pick from them
+    setup.inputChannels.setRange (0, 64, true);   // every input of the device (2 on a Scarlett 2i2, 4 on a 4i4, 8-18 on bigger ones); tracks pick from them
     monitorOn = false;                           // new mic: stay silent until the user asks to hear it
     if (bridge.isOpen()) setup.outputDeviceName = {};
     setup.sampleRate = 0;                        // shared-mode devices choose their own rate
@@ -564,6 +564,9 @@ void AudioEngine::prepareProcessors()
     master.setSettings (masterSettings);
     meterLufs.prepare (sampleRate);
     scratch.setSize (maxTracks, maxBlock, false, true, true);
+    instBuf.setSize (2, maxBlock, false, true, true);
+    synth.prepare (sampleRate);
+    midiCollector.reset (sampleRate);
     inputBuf.setSize (maxTracks, maxBlock, false, true, true);
     mixBuffer.setSize (2, maxBlock, false, true, true);
 }
@@ -1194,6 +1197,22 @@ void AudioEngine::startSoundCheck (double seconds)
     for (auto& b : checkBuffers) b.assign ((size_t) checkTarget, 0.0f);
     checkFill = 0;
     soundCheckReady = false;
+    scanning = false;
+    state = State::SoundCheck;
+    sendChangeMessage();
+}
+
+void AudioEngine::startInputScan (double seconds)
+{
+    if (state != State::Stopped) stop();
+    const juce::ScopedLock sl (lock);
+    checkTarget = (long long) (seconds * sampleRate);
+    for (auto& b : checkBuffers) b.assign ((size_t) checkTarget, 0.0f);
+    scanBuffers.assign (activeInputs.size(), std::vector<float> ((size_t) checkTarget, 0.0f));
+    scanResults.clear();
+    checkFill = 0;
+    scanReady = false;
+    scanning = true;
     state = State::SoundCheck;
     sendChangeMessage();
 }
@@ -2495,6 +2514,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     const auto st = state.load();
     const int numTracks = juce::jmin (maxTracks, (int) session.tracks.size());   // live inputs
     if (numSamples > inputBuf.getNumSamples()) return;
+    renderInstrument (numSamples);
 
     // ---- gather the live inputs for each track
     for (int t = 0; t < maxTracks; ++t)
@@ -2502,9 +2522,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         float* dst = inputBuf.getWritePointer (t);
         juce::FloatVectorOperations::clear (dst, numSamples);
         if (t >= numTracks) continue;
-        const int idx = activeIndexFor (session.tracks[(size_t) t].inputChannel);
-        if (idx >= 0 && idx < numIn && in[idx] != nullptr)
-            juce::FloatVectorOperations::copy (dst, in[idx], numSamples);
+        if (session.tracks[(size_t) t].inputChannel == instrumentInput)
+        {
+            // the instrument you play in SpasiX is this track's input (recorded mono, centre)
+            juce::FloatVectorOperations::copy (dst, instBuf.getReadPointer (0), numSamples);
+            juce::FloatVectorOperations::add (dst, instBuf.getReadPointer (1), numSamples);
+            juce::FloatVectorOperations::multiply (dst, 0.5f, numSamples);
+        }
+        else
+        {
+            const int idx = activeIndexFor (session.tracks[(size_t) t].inputChannel);
+            if (idx >= 0 && idx < numIn && in[idx] != nullptr)
+                juce::FloatVectorOperations::copy (dst, in[idx], numSamples);
+        }
 
         const float pk = bufferPeak (dst, numSamples);
         inputPeak[(size_t) t].store (juce::jmax (pk, inputPeak[(size_t) t].load() * 0.92f));
@@ -2582,10 +2612,43 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         const int n = (int) juce::jmin ((long long) numSamples, checkTarget - fill);
         for (int t = 0; t < numTracks; ++t)
             std::copy (inputBuf.getReadPointer (t), inputBuf.getReadPointer (t) + n, checkBuffers[(size_t) t].begin() + fill);
+        if (scanning)   // every input the interface has, not just the tracks
+            for (int c = 0; c < numIn && c < (int) scanBuffers.size(); ++c)
+                if (in[c] != nullptr) std::copy (in[c], in[c] + n, scanBuffers[(size_t) c].begin() + fill);
         checkFill = fill + n;
         if (checkFill.load() >= checkTarget)
         {
             state = State::Stopped;
+            if (scanning)
+            {
+                juce::MessageManager::callAsync ([this]
+                {
+                    std::vector<std::vector<float>> bufs;
+                    std::vector<int> chans;
+                    double fs;
+                    {
+                        const juce::ScopedLock l2 (lock);
+                        bufs = std::move (scanBuffers);
+                        scanBuffers.clear();
+                        chans = activeInputs;
+                        fs = sampleRate;
+                        scanning = false;
+                    }
+                    juce::Thread::launch ([this, bufs = std::move (bufs), chans, fs]
+                    {
+                        std::vector<std::pair<int, InputGuess>> out;
+                        for (size_t c = 0; c < bufs.size(); ++c)
+                            out.push_back ({ c < chans.size() ? chans[c] : (int) c, guessInstrument (bufs[c].data(), (int) bufs[c].size(), fs) });
+                        juce::MessageManager::callAsync ([this, out]
+                        {
+                            { const juce::ScopedLock l3 (lock); scanResults = out; }
+                            scanReady = true;
+                            sendChangeMessage();
+                        });
+                    });
+                });
+            }
+            else
             juce::MessageManager::callAsync ([this]
             {
                 // copy under the lock, analyse on a background thread so audio never stalls
@@ -2641,7 +2704,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         {
             // hear yourself next to the take: the new parts go through their own (clean) strips
             for (int k = 0; k < numTracks && overdubBase + k < maxTracks; ++k)
-                if (monitorOn) juce::FloatVectorOperations::copy (scratch.getWritePointer (overdubBase + k), inputBuf.getReadPointer (k), numSamples);
+                if (monitorOn && session.tracks[(size_t) k].inputChannel != instrumentInput)   // the instrument is heard directly already
+                    juce::FloatVectorOperations::copy (scratch.getWritePointer (overdubBase + k), inputBuf.getReadPointer (k), numSamples);
             numStrips = juce::jmin (maxTracks, overdubBase + numTracks);
         }
         else
@@ -2661,7 +2725,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     const bool live = ! playing && monitorOn;
     if (live)
         for (int t = 0; t < numTracks; ++t)
-            juce::FloatVectorOperations::copy (scratch.getWritePointer (t), inputBuf.getReadPointer (t), numSamples);
+        {
+            if (session.tracks[(size_t) t].inputChannel == instrumentInput) juce::FloatVectorOperations::clear (scratch.getWritePointer (t), numSamples);
+            else juce::FloatVectorOperations::copy (scratch.getWritePointer (t), inputBuf.getReadPointer (t), numSamples);
+        }
     if (playing || live)
     {
         // Split Rig: subtract guitar bleed from the vocal mic using the guitar line as reference
@@ -2788,6 +2855,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         if (comparePos.load() >= longest) { comparePlaying = false; comparePos = 0; }
     }
 
+    // the instrument you're playing is always heard, straight away (it has no sound of its own in the room)
+    if (instrumentOn.load() && ! previewPlaying.load() && ! comparePlaying.load())
+    {
+        juce::FloatVectorOperations::add (mixL, instBuf.getReadPointer (0), numSamples);
+        juce::FloatVectorOperations::add (mixR, instBuf.getReadPointer (1), numSamples);
+    }
+
     // what you hear: volume, then a transparent safety limiter (exports are rendered separately and never touched)
     {
         const float g = outputGain.load();
@@ -2808,6 +2882,57 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     if (outL != nullptr) juce::FloatVectorOperations::copy (outL, mixL, numSamples);
     if (outR != nullptr) juce::FloatVectorOperations::copy (outR, mixR, numSamples);
     else if (outL != nullptr) juce::FloatVectorOperations::add (outL, mixR, numSamples);
+}
+
+// ============================================================== instruments
+
+void AudioEngine::setInstrumentActive (bool on)
+{
+    instrumentOn = on;
+    if (! on) keyboardState.allNotesOff (0);
+    if (on) enableMidiInputs();
+}
+
+juce::StringArray AudioEngine::enableMidiInputs()
+{
+    juce::StringArray names;
+    for (auto& d : juce::MidiInput::getAvailableDevices())
+    {
+        if (! deviceManager.isMidiInputDeviceEnabled (d.identifier)) deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
+        names.add (d.name);
+    }
+    deviceManager.removeMidiInputDeviceCallback ({}, &midiCollector);
+    deviceManager.addMidiInputDeviceCallback ({}, &midiCollector);
+    return names;
+}
+
+void AudioEngine::renderInstrument (int numSamples)
+{
+    instBuf.clear (0, numSamples);
+    if (! instrumentOn.load()) { instrumentLevel = 0.0f; return; }
+    const int p = pendingPatch.exchange (-1);
+    if (p >= 0) { synth.setPatch ((InstrumentPatch) p); currentPatch = p; }
+    midiBlock.clear();
+    midiCollector.removeNextBlockOfMessages (midiBlock, numSamples);
+    keyboardState.processNextMidiBuffer (midiBlock, 0, numSamples, true);   // the on-screen / computer keys join the MIDI keyboard
+    float* l = instBuf.getWritePointer (0);
+    float* r = instBuf.getWritePointer (1);
+    int done = 0;
+    for (const auto meta : midiBlock)
+    {
+        const auto m = meta.getMessage();
+        const int at = juce::jlimit (done, numSamples, meta.samplePosition);
+        if (at > done) { synth.render (l + done, r + done, at - done); done = at; }   // each note starts on its own sample
+        if (m.isNoteOn())                  synth.noteOn (m.getNoteNumber(), m.getFloatVelocity());
+        else if (m.isNoteOff())            synth.noteOff (m.getNoteNumber());
+        else if (m.isSustainPedalOn())     synth.sustainPedal (true);
+        else if (m.isSustainPedalOff())    synth.sustainPedal (false);
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) synth.allNotesOff();
+    }
+    if (done < numSamples) synth.render (l + done, r + done, numSamples - done);
+    const float g = instrumentGain.load();
+    if (std::abs (g - 1.0f) > 1e-4f) { juce::FloatVectorOperations::multiply (l, g, numSamples); juce::FloatVectorOperations::multiply (r, g, numSamples); }
+    instrumentLevel = juce::jmax (synth.getLevel() * g, instrumentLevel.load() * 0.9f);
 }
 
 // ============================================================== timeline edits

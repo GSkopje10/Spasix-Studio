@@ -1,3 +1,4 @@
+#include <map>
 #include "Pages.h"
 
 using namespace spasix;
@@ -253,7 +254,11 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         engine.rescanDevicesNow();
         refreshDevices();
         updateScarlett (true);
-        deviceStatus.setText ("Devices refreshed - pick your headphones in 'Listen on'.", juce::dontSendNotification);
+        const auto midi = engine.enableMidiInputs();   // a MIDI keyboard plugged in just now
+        const int inputs = engine.getInputChannelNames().size();
+        deviceStatus.setText ("Devices refreshed - " + juce::String (inputs) + " input" + (inputs == 1 ? "" : "s") + " on your interface"
+                              + (midi.isEmpty() ? juce::String() : ", MIDI: " + midi.joinIntoString (", ")) + ". Pick your headphones in 'Listen on'.",
+                              juce::dontSendNotification);
     };
     outputDevice.onChange = [this]
     {
@@ -284,6 +289,28 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
 
     bleedToggle.onClick = [this] { applyRouting(); };
     addButton.onClick = [this] { addInstrument(); };
+    scanButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    scanButton.setTooltip ("Plug everything in, press this and play / sing on every input for 8 seconds: SpasiX listens to ALL the inputs "
+                           "your interface has (2 on a Scarlett 2i2, 4 on a 4i4, more on bigger ones) and sets up a track for each instrument it hears.");
+    scanButton.onClick = [this]
+    {
+        if (engine.getDeviceManager().getCurrentAudioDevice() == nullptr)
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Detect my instruments", "Connect your interface first (Auto Setup).");
+            return;
+        }
+        Theme::confirm ("Detect my instruments",
+                        "Plug in everything you want to record. Press Start, then sing and play on every input for 8 seconds - "
+                        "all together is fine. SpasiX listens to every input and sets up a track for each instrument it hears.",
+                        "Start (8 s)", [this]
+                        {
+                            scanWaiting = true;
+                            engine.startInputScan (8.0);
+                            scanButton.setButtonText ("Listening... play and sing now");
+                            scanButton.setEnabled (false);
+                        });
+    };
+    addAndMakeVisible (scanButton);
     swapButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     swapButton.setTooltip ("Your vocal mic and guitar are in the other inputs? One click swaps them - SpasiX remembers it.");
     swapButton.onClick = [this] { swapInputs(); };
@@ -620,6 +647,13 @@ void SetupPage::removeTrack (int index)
 
 void SetupPage::changeListenerCallback (juce::ChangeBroadcaster* src)
 {
+    if (scanWaiting && engine.isInputScanReady())
+    {
+        scanWaiting = false;
+        scanButton.setEnabled (true);
+        scanButton.setButtonText ("Detect my instruments (every input)");
+        showScanResults();
+    }
     if (src == &engine.getDeviceManager())
     {
         if (engine.getInputDeviceName() + "|" + engine.getOutputDeviceName() != lastDeviceKey) refreshDevices();
@@ -825,6 +859,11 @@ void SetupPage::resized()
             row->meter->setBounds (line.reduced (8, 10));
             p.removeFromTop (6);
         }
+        {
+            auto scanRow = p.removeFromTop (34);
+            scanButton.setBounds (scanRow.removeFromLeft (juce::jmin (330, scanRow.getWidth())));
+            p.removeFromTop (8);
+        }
         auto actions = p.removeFromTop (34);
         if (addButton.isVisible()) { addButton.setBounds (actions.removeFromLeft (200)); actions.removeFromLeft (10); }
         soundCheckButton.setBounds (actions.removeFromLeft (180));
@@ -848,4 +887,57 @@ void SetupPage::resized()
         if (showCoach) { coach.setBounds (t.removeFromBottom (juce::jmin (220, t.getHeight() / 2))); t.removeFromBottom (8); }
         tips.setBounds (t);
     }
+}
+
+void SetupPage::showScanResults()
+{
+    const auto res = engine.getInputScan();
+    const auto names = engine.getInputChannelNames();
+    juce::String text;
+    std::vector<std::pair<int, spasix::SourceType>> found;
+    for (auto& [ch, g] : res)
+    {
+        const auto inputName = "Input " + juce::String (ch + 1) + (ch < names.size() ? " (" + names[ch] + ")" : juce::String());
+        if (! g.active) { text << inputName << ":  nothing\n"; continue; }
+        text << inputName << ":  " << spasix::toString (g.source) << "  -  " << juce::String (g.why).upToFirstOccurrenceOf (" (", false, false) << "\n";
+        found.push_back ({ ch, g.source });
+    }
+    if (found.empty())
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Detect my instruments",
+            "SpasiX didn't hear anything on any input.\n\n" + text + "\nCheck the cables, the GAIN knobs and the INST / 48V buttons, then try again.");
+        return;
+    }
+    Theme::confirm ("What SpasiX heard", text + "\nSet up one track for each instrument it heard? (You can change any of them below.)", "Set up these tracks",
+                    [this, found]
+                    {
+                        auto s = engine.getSession();
+                        s.tracks.clear();
+                        std::map<std::string, int> used;
+                        bool ref = false;
+                        for (auto& [ch, src] : found)
+                        {
+                            spasix::TrackSetup tr;
+                            std::string nice = src == spasix::SourceType::Vocal ? "Lead Vocal" : src == spasix::SourceType::BackingVocal ? "Backing Vocal"
+                                             : src == spasix::SourceType::Bass ? "Bass" : src == spasix::SourceType::Drums ? "Drums" : src == spasix::SourceType::Keys ? "Keys"
+                                             : src == spasix::SourceType::Horns ? "Sax" : spasix::isGuitar (src) ? "Guitar" : "Instrument";
+                            if (++used[nice] > 1) nice += " " + std::to_string (used[nice]);
+                            tr.name = nice;
+                            tr.inputChannel = ch;
+                            tr.source = src;
+                            tr.isBleedReference = ! ref && spasix::isGuitar (src);
+                            ref |= tr.isBleedReference;
+                            s.tracks.push_back (tr);
+                            if (src == spasix::SourceType::Vocal)
+                                if (auto* p = Theme::settings()) p->setValue ("vocalInput", ch == 1 ? 1 : 0);
+                        }
+                        // the vocal first: it's the lead of the song
+                        std::stable_sort (s.tracks.begin(), s.tracks.end(), [] (const spasix::TrackSetup& a, const spasix::TrackSetup& b)
+                                          { return a.source == spasix::SourceType::Vocal && b.source != spasix::SourceType::Vocal; });
+                        if (s.tracks.size() > 1) s.mode = spasix::RecordingMode::SplitRig;
+                        else s.mode = s.tracks[0].source == spasix::SourceType::Vocal ? spasix::RecordingMode::VocalOnly
+                                    : spasix::isGuitar (s.tracks[0].source) ? spasix::RecordingMode::GuitarOnly : spasix::RecordingMode::SplitRig;
+                        engine.setSession (s);
+                        syncFromEngine();
+                    });
 }

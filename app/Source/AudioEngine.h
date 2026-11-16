@@ -13,6 +13,8 @@
 #include "spasix/Mastering.h"
 #include "spasix/Session.h"
 #include "spasix/SongPolish.h"
+#include "spasix/Instruments.h"
+#include "spasix/Detect.h"
 
 #include "OutputBridge.h"
 
@@ -267,6 +269,19 @@ public:
     void setBleedCancel (bool on)             { { const juce::ScopedLock sl (lock); session.bleedCancel = on; bleed.reset(); bleed2.reset(); } mixDirty = true; sendChangeMessage(); }
     static spasix::ChannelSettings backingVocalSettings (float gainDb, float pan);
 
+    // ---- SpasiX instruments: keys, bass, drums played on a MIDI keyboard, the computer keyboard or the screen
+    /** A track whose input is this records the instrument you play in SpasiX instead of a Scarlett input. */
+    static constexpr int instrumentInput = 1000;
+    juce::MidiKeyboardState& getKeyboardState()       { return keyboardState; }
+    void setInstrumentPatch (spasix::InstrumentPatch p) { pendingPatch = (int) p; }
+    spasix::InstrumentPatch getInstrumentPatch() const { return (spasix::InstrumentPatch) currentPatch.load(); }
+    void setInstrumentActive (bool on);
+    bool isInstrumentActive() const                   { return instrumentOn.load(); }
+    void setInstrumentVolumeDb (float db)             { instrumentGain = juce::Decibels::decibelsToGain (db); }
+    float getInstrumentLevel() const                  { return instrumentLevel.load(); }
+    /** Turns on every MIDI keyboard plugged in (call again after plugging one in). Returns their names. */
+    juce::StringArray enableMidiInputs();
+
     bool startRecording();
     /** Layering: the next REC adds its tracks to the selected take (you hear that take while you play) instead of
         starting a new take - bass over the guitar, harmonies over the lead, drums over all of it. */
@@ -287,6 +302,11 @@ public:
     /** Records a few seconds from every track input and runs the analyser on it. */
     void startSoundCheck (double seconds = 6.0);
     std::vector<spasix::TakeReport> getSoundCheckResults() const;
+    /** Listens to EVERY input of the interface (2, 4, 8, 18...) and names what is plugged into each one. */
+    void startInputScan (double seconds = 8.0);
+    bool isInputScanReady() const       { return scanReady.load(); }
+    /** One entry per input: (input number, 0-based, as the interface counts them; what SpasiX heard there). */
+    std::vector<std::pair<int, spasix::InputGuess>> getInputScan() const { const juce::ScopedLock sl (lock); return scanResults; }
     bool hasSoundCheckResults() const   { return soundCheckReady.load(); }
 
     // ------------------------------------------------ takes
@@ -447,6 +467,17 @@ private:
     spasix::MasterSettings masterSettings;
     spasix::MomentaryLoudness meterLufs;
 
+    // instruments
+    spasix::InstrumentSynth synth;
+    juce::MidiKeyboardState keyboardState;
+    juce::MidiMessageCollector midiCollector;
+    juce::MidiBuffer midiBlock;
+    juce::AudioBuffer<float> instBuf;
+    std::atomic<int> pendingPatch { -1 }, currentPatch { 0 };
+    std::atomic<bool> instrumentOn { false };
+    std::atomic<float> instrumentGain { 1.0f }, instrumentLevel { 0.0f };
+    void renderInstrument (int numSamples);
+
     juce::AudioBuffer<float> scratch, mixBuffer, inputBuf;   // scratch: what goes through the strips; inputBuf: the live inputs
     std::atomic<bool> layerMode { false };
     int overdubTake = -1, overdubBase = 0;   // layering: the take and its first new track
@@ -509,6 +540,10 @@ private:
     std::atomic<long long> checkFill { 0 };
     long long checkTarget = 0;
     std::vector<spasix::TakeReport> checkResults;
+    bool scanning = false;
+    std::vector<std::vector<float>> scanBuffers;
+    std::vector<std::pair<int, spasix::InputGuess>> scanResults;
+    std::atomic<bool> scanReady { false };
     std::atomic<bool> soundCheckReady { false };
 
     // meters

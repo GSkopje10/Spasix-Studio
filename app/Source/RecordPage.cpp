@@ -314,6 +314,24 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
                             "and the new part becomes a new track of the same song (bass, keys, drums, sax, backing vocals...).");
     layerButton.onClick = [this] { if (engine.isLayerMode()) stopLayering(); else startLayering(); };
     addAndMakeVisible (layerButton);
+    instrumentsButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.25f));
+    instrumentsButton.setTooltip ("SpasiX's own piano, electric piano, organ, pad, strings, basses and drum kit - play them on a MIDI keyboard, "
+                                  "the computer keys or the mouse, and record them as a track.");
+    instrumentsButton.onClick = [this]
+    {
+        instruments.setVisible (! instruments.isVisible());
+        if (! instruments.isVisible() && sessionBeforeLayer && ! engine.isLayerMode()) stopLayering();
+        resized();
+    };
+    addAndMakeVisible (instrumentsButton);
+    addChildComponent (instruments);
+    instruments.onRecordIt = [this] (spasix::InstrumentPatch p) { recordInstrument (p); };
+    instruments.onClose = [this]
+    {
+        instruments.setVisible (false);
+        if (sessionBeforeLayer && ! engine.isLayerMode()) stopLayering();
+        resized();
+    };
     addAndMakeVisible (importButton);
     addAndMakeVisible (deleteButton);
 
@@ -734,6 +752,13 @@ void RecordPage::resized()
         playButton.setVisible (false);   // Play / Pause / Stop live in the bar at the bottom, the same on every tab
         stopButton.setVisible (false);
     }
+    if (instruments.isVisible())
+    {
+        // the instruments slide in under the arrange
+        auto ip = lanePanel.removeFromBottom (juce::jmin (270, lanePanel.getHeight() / 2 + 40));
+        lanePanel.removeFromBottom (10);
+        instruments.setBounds (ip);
+    }
     {
         auto l = lanePanel.reduced (20, 14);
         l.removeFromTop (30);
@@ -765,6 +790,9 @@ void RecordPage::resized()
         layerButton.setButtonText (engine.isLayerMode() ? "Done adding parts" : "+ Add a part to this take");
         if (canLayer) { layerButton.setBounds (tp.removeFromBottom (40)); tp.removeFromBottom (8); }
     }
+    instrumentsButton.setButtonText (instruments.isVisible() ? "Hide the instruments" : "Play an instrument (keys, bass, drums)");
+    instrumentsButton.setBounds (tp.removeFromBottom (40));
+    tp.removeFromBottom (8);
     importButton.setBounds (tp.removeFromBottom (34));
     tp.removeFromBottom (8);
     takeList.setBounds (tp);
@@ -796,41 +824,64 @@ void RecordPage::startLayering()
     juce::StringArray inputNames;
     for (int i = 0; i < inputs.size(); ++i) inputNames.add ("Input " + juce::String (i + 1) + ":  " + inputs[i]);
     if (inputNames.isEmpty()) inputNames.add ("Input 1");
+    const int instrumentItem = inputNames.size();
+    inputNames.add ("SpasiX instrument (play it here: piano, bass, drums...)");
     w->addComboBox ("input", inputNames, "Plugged into");
     w->addTextEditor ("name", "", "Track name (optional):");
     w->addButton ("Ready to record", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     // a sensible start: the second input (the first usually holds the vocal mic)
     if (auto* c = w->getComboBoxComponent ("input")) c->setSelectedItemIndex (juce::jmin (1, inputNames.size() - 1), juce::dontSendNotification);
-    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, kindList] (int r)
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, kindList, instrumentItem] (int r)
     {
         if (r != 1) return;
         const auto kind = kindList[(size_t) juce::jlimit (0, (int) kindList.size() - 1, w->getComboBoxComponent ("kind")->getSelectedItemIndex())];
-        const int input = juce::jmax (0, w->getComboBoxComponent ("input")->getSelectedItemIndex());
+        const int pickedInput = juce::jmax (0, w->getComboBoxComponent ("input")->getSelectedItemIndex());
+        const int input = pickedInput == instrumentItem ? AudioEngine::instrumentInput : pickedInput;
         auto name = w->getTextEditorContents ("name").trim();
         if (name.isEmpty())
             name = kind == spasix::SourceType::Vocal ? "Lead Vocal" : kind == spasix::SourceType::BackingVocal ? "Backing Vocal"
                  : kind == spasix::SourceType::Bass ? "Bass" : kind == spasix::SourceType::Drums ? "Drums" : kind == spasix::SourceType::Keys ? "Keys"
                  : kind == spasix::SourceType::Horns ? "Sax" : kind == spasix::SourceType::ElectricGuitarDI || kind == spasix::SourceType::ElectricGuitarMic ? "Electric Guitar"
                  : spasix::isGuitar (kind) ? "Guitar 2" : "Instrument";
-        if (! sessionBeforeLayer) sessionBeforeLayer = engine.getSession();
-        auto s = engine.getSession();
-        spasix::TrackSetup tr;
-        tr.name = name.toStdString();
-        tr.inputChannel = input;
-        tr.source = kind;
-        s.tracks = { tr };
-        s.bleedCancel = false;
-        engine.setSession (s, true);   // the song's effects stay on its tracks
-        engine.addToSession (engine.getSelectedTake());
-        engine.setLayerMode (true);
-        stateLabel.setText ("ADDING " + name.toUpperCase() + " - press REC", juce::dontSendNotification);
-        resized();
+        beginLayer (kind, input, name);
+        if (input == AudioEngine::instrumentInput && ! instruments.isVisible()) { instruments.setVisible (true); resized(); }
     }), true);
+}
+
+void RecordPage::beginLayer (spasix::SourceType kind, int input, const juce::String& name)
+{
+    if (! sessionBeforeLayer) sessionBeforeLayer = engine.getSession();
+    auto s = engine.getSession();
+    spasix::TrackSetup tr;
+    tr.name = name.toStdString();
+    tr.inputChannel = input;
+    tr.source = kind;
+    s.tracks = { tr };
+    s.bleedCancel = false;
+    engine.setSession (s, true);   // the song's effects stay on its tracks
+    const int sel = engine.getSelectedTake();
+    const bool onTake = sel >= 0 && sel < engine.getTakes().size() && ! engine.getTakes()[sel].trackFiles.isEmpty();
+    if (onTake)
+    {
+        engine.addToSession (sel);
+        engine.setLayerMode (true);
+    }
+    stateLabel.setText ((onTake ? "ADDING " : "READY TO RECORD ") + name.toUpperCase() + " - press REC", juce::dontSendNotification);
+    resized();
+}
+
+void RecordPage::recordInstrument (spasix::InstrumentPatch patch)
+{
+    using P = spasix::InstrumentPatch;
+    const auto kind = patch == P::DrumKit ? spasix::SourceType::Drums
+                    : patch == P::SynthBass || patch == P::FingerBass ? spasix::SourceType::Bass : spasix::SourceType::Keys;
+    beginLayer (kind, AudioEngine::instrumentInput, spasix::toString (patch));
 }
 
 void RecordPage::stopLayering()
 {
+    if (engine.getState() == AudioEngine::State::Recording || engine.getState() == AudioEngine::State::CountIn) return;
     engine.setLayerMode (false);
     if (sessionBeforeLayer) engine.setSession (*sessionBeforeLayer, true);
     sessionBeforeLayer.reset();
