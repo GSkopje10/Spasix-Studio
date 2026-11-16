@@ -119,7 +119,7 @@ void TabStrip::paint (juce::Graphics& g)
         g.setColour (col.withAlpha (on ? 1.0f : over ? 0.8f : 0.45f));
         g.drawRoundedRectangle (r.reduced (0.75f), 12.0f, on ? 2.0f : 1.4f);
 
-        const auto ink = on ? Theme::textOn (col) : (over ? Theme::text : col.darker (Theme::currentTheme() == 1 ? 0.25f : 0.0f));
+        const auto ink = on ? Theme::textOn (col) : (over ? Theme::text : col.darker (Theme::isLight() ? 0.25f : 0.0f));
         auto inner = r.reduced (12.0f, 6.0f);
         auto iconArea = inner.removeFromLeft (inner.getHeight() * 0.62f);
         g.setColour (ink);

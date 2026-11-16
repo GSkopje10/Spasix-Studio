@@ -29,6 +29,7 @@ namespace Theme
         Applied before any window is built (SpasiX restarts to switch). */
     juce::StringArray themeNames();
     void applyTheme (int index);
+    bool isLight();   // a bright theme (dark text)
     int currentTheme();
     /** Readable text on top of a coloured button / chip (dark text on light colours, light on dark). */
     juce::Colour textOn (juce::Colour background);

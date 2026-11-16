@@ -1058,7 +1058,7 @@ void SoundPage::rebuildModules()
 void SoundPage::layoutModules()
 {
     // the open effect fills the whole area: every knob and its value visible, nothing to scroll
-    const int viewW = juce::jmax (300, moduleView.getWidth()), viewH = juce::jmax (110, moduleView.getHeight());
+    const int viewW = juce::jmax (300, moduleView.getWidth()), viewH = juce::jmax (60, moduleView.getHeight());
     for (int i = 0; i < moduleCards.size(); ++i)
     {
         auto* c = moduleCards[i];
@@ -1110,8 +1110,21 @@ void SoundPage::addEffectMenu()
     }
     // 3. the single effects from your VIP presets
     m.addSectionHeader ("VIP effects - from your presets");
-    const auto& vfx = PresetLibrary::vipEffects();
-    for (int i = 0; i < (int) vfx.size(); ++i) m.addItem (3000 + i, vfx[(size_t) i].name);
+    {
+        // one sub-menu per VIP preset: "Vocal - Warm Ballad  >  Reverb, Echo..."
+        const auto& vfx = PresetLibrary::vipEffects();
+        juce::StringArray presets;
+        std::vector<juce::PopupMenu> subs;
+        for (int i = 0; i < (int) vfx.size(); ++i)
+        {
+            const auto& n = vfx[(size_t) i].name;
+            const auto preset = n.upToLastOccurrenceOf ("  -  ", false, false), fx = n.fromLastOccurrenceOf ("  -  ", false, false);
+            int k = presets.indexOf (preset);
+            if (k < 0) { presets.add (preset); subs.emplace_back(); k = presets.size() - 1; }
+            subs[(size_t) k].addItem (3000 + i, fx);
+        }
+        for (int k = 0; k < presets.size(); ++k) m.addSubMenu ("VIP " + presets[k], subs[(size_t) k]);
+    }
     // 4. the studio's effects
     m.addSectionHeader ("Studio effects");
     const auto& fx = PresetLibrary::effects();
@@ -1953,10 +1966,17 @@ void SoundPage::resized()
     // the page fits the screen: a compact arrange, every track as a row, the effects with room for their knobs
     const int lanes = juce::jmax (1, (int) trackList().size());
     const int total = r.getHeight();
-    timeline.setBounds (r.removeFromTop (juce::jlimit (96, juce::jmax (96, total * 20 / 100), 34 + 24 + lanes * 34 + 8)));
-    r.removeFromTop (8);
+    // the effects need ~360 px to show a whole panel: on a short screen the arrange makes way (it's on the Record tab too)
+    const bool roomForArrange = total >= 360 + 96 + 8 + 50 + 66;
+    timeline.setVisible (roomForArrange);
+    if (roomForArrange)
+    {
+        timeline.setBounds (r.removeFromTop (juce::jlimit (96, juce::jmax (96, total * 18 / 100), 34 + 24 + lanes * 34 + 8)));
+        r.removeFromTop (8);
+    }
     const int tracksWant = 50 + lanes * 66;
-    rackPanel = r.removeFromBottom (juce::jlimit (juce::jmin (380, r.getHeight() - 120), r.getHeight() - 120, r.getHeight() - tracksWant)).withTrimmedTop (4);
+    const int tracksMin = 50 + 60;
+    rackPanel = r.removeFromBottom (juce::jlimit (juce::jmin (360, r.getHeight() - tracksMin), r.getHeight() - tracksMin, r.getHeight() - tracksWant)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
     summaryPanel = {};
     summary.setVisible (false);       // the tracks show their presets themselves
@@ -1986,7 +2006,7 @@ void SoundPage::resized()
         p.removeFromTop (4);
         {
             // modern touches: a row of ticks
-            auto tr = p.removeFromTop (28);
+            auto tr = p.removeFromTop (26);
             touchLabel.setBounds (tr.removeFromLeft (120));
             suggestTouches.setBounds (tr.removeFromRight (190).reduced (0, 2));
             tr.removeFromRight (6);
@@ -1998,13 +2018,13 @@ void SoundPage::resized()
             p.removeFromTop (4);
         }
         {
-            auto sr = p.removeFromTop (30);
+            auto sr = p.removeFromTop (28);
             suggestLabel.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 4)));
             for (auto& b : suggestButtons) if (b.isVisible()) { b.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 3 + 40)).reduced (2, 2)); sr.removeFromLeft (4); }
         }
-        p.removeFromTop (6);
-        moduleTabArea = p.removeFromTop (32);
-        p.removeFromTop (6);
+        p.removeFromTop (4);
+        moduleTabArea = p.removeFromTop (30);
+        p.removeFromTop (4);
         moduleView.setBounds (p);
         layoutModules();
     }

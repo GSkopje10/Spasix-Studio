@@ -211,7 +211,9 @@ namespace Theme
 {
     static int themeIndex = 0;
 
-    juce::StringArray themeNames() { return { "Midnight Gold", "Studio Light", "Royal Velvet", "Ocean Teal", "Emerald Lounge" }; }
+    juce::StringArray themeNames() { return { "Midnight Gold", "Studio Light", "Royal Velvet", "Ocean Teal", "Emerald Lounge",
+                                              "Lavender Pearl", "Rose Gold", "Champagne Blush", "Graphite Sunflower", "Dove & Honey", "Sunset Terracotta", "Lilac Night Gold" }; }
+    bool isLight() { return bg0.getPerceivedBrightness() > 0.5f; }
     int currentTheme() { return themeIndex; }
 
     juce::Colour textOn (juce::Colour bgc)
@@ -221,7 +223,7 @@ namespace Theme
 
     void applyTheme (int index)
     {
-        themeIndex = juce::jlimit (0, 4, index);
+        themeIndex = juce::jlimit (0, themeNames().size() - 1, index);
         struct P { juce::uint32 bg0, bg1, panel, panelHi, line, text, textDim, gold, goldDeep, violet, magenta, cyan, green, amber, red; };
         static const P palettes[] = {
             // Midnight Gold - deep midnight, gold + violet
@@ -233,7 +235,21 @@ namespace Theme
             // Ocean Teal - deep navy, teal and coral
             { 0xff04101a, 0xff08192a, 0xff0d2236, 0xff142e46, 0xff1f3d5a, 0xffeaf6ff, 0xff8ba8c1, 0xffffc77d, 0xffe0994a, 0xff2bb3c8, 0xffff7a8a, 0xff4fe0d2, 0xff4fd18f, 0xffffc04d, 0xffff5a6e },
             // Emerald Lounge - black-green, emerald and antique gold
-            { 0xff040a07, 0xff08130d, 0xff0e1c14, 0xff15281d, 0xff21392b, 0xffeef8f1, 0xff93ab9c, 0xffe9c46a, 0xffc99b3c, 0xff2fbf71, 0xffe76f51, 0xff2ec4b6, 0xff80ed99, 0xfff4a261, 0xffef476f } };
+            { 0xff040a07, 0xff08130d, 0xff0e1c14, 0xff15281d, 0xff21392b, 0xffeef8f1, 0xff93ab9c, 0xffe9c46a, 0xffc99b3c, 0xff2fbf71, 0xffe76f51, 0xff2ec4b6, 0xff80ed99, 0xfff4a261, 0xffef476f },
+            // Lavender Pearl - soft lavender and pearl white, violet with a touch of gold
+            { 0xfff3f0fa, 0xfffbfaff, 0xffffffff, 0xfff0eafb, 0xffdcd2ef, 0xff211a33, 0xff6b6285, 0xffb8862b, 0xff8f6516, 0xff7c4ddb, 0xffc9408a, 0xff1c8fa8, 0xff179468, 0xffb87a00, 0xffd2334f },
+            // Rose Gold - blush pink, ivory and warm gold
+            { 0xfff8efef, 0xfffdf8f7, 0xffffffff, 0xfff8eaea, 0xffecd4d4, 0xff2b1b20, 0xff7d6168, 0xffb98a3e, 0xff8e6524, 0xffb4577a, 0xffd9567f, 0xff2b97a0, 0xff2c946b, 0xffc0832a, 0xffd23a4f },
+            // Champagne Blush - warm cream, champagne gold and dusty rose
+            { 0xfff7f1e8, 0xfffcf8f2, 0xfffffdf9, 0xfff5ece0, 0xffe5d7c2, 0xff2a2118, 0xff7a6a58, 0xffc28f2c, 0xff98691a, 0xffa25f8c, 0xffd0607e, 0xff3a9a9a, 0xff4c9a5e, 0xffc98a1e, 0xffcc4848 },
+            // Graphite Sunflower - charcoal grey with sunflower yellow
+            { 0xff15161a, 0xff1c1d22, 0xff24262c, 0xff2e3038, 0xff3d404a, 0xfff2f2f0, 0xffa3a6ad, 0xfff5c518, 0xffd29e0a, 0xffffb703, 0xffff7a59, 0xff7dd3fc, 0xff6ee7a8, 0xffffd166, 0xffff5c5c },
+            // Dove & Honey - light dove grey with honey yellow
+            { 0xffeef0f2, 0xfff7f8f9, 0xffffffff, 0xffeceef1, 0xffd4d8de, 0xff1f2328, 0xff646b75, 0xffc99a06, 0xffa07a00, 0xffb8860b, 0xffe0708a, 0xff2a8fbd, 0xff3a9b6b, 0xffd99a00, 0xffd64545 },
+            // Sunset Terracotta - warm dark clay, coral and apricot
+            { 0xff1a100c, 0xff231611, 0xff2d1c16, 0xff3a241c, 0xff52332a, 0xfffbf1ea, 0xffc2a596, 0xfff2b45a, 0xffcf8a35, 0xffe07a5f, 0xfff28482, 0xff84c5be, 0xff9cc69b, 0xfff6bd60, 0xffef5d60 },
+            // Lilac Night Gold - deep plum night, lilac and gold
+            { 0xff120d1c, 0xff1a1328, 0xff231a35, 0xff2e2345, 0xff3f3260, 0xfff5f0ff, 0xffb0a5cc, 0xfff0c674, 0xffcc9a45, 0xffb48cff, 0xffff8fc8, 0xff7ee0ea, 0xff7ee2b0, 0xffffd27a, 0xffff6b8a } };
         const auto& p = palettes[themeIndex];
         bg0 = juce::Colour (p.bg0); bg1 = juce::Colour (p.bg1); panel = juce::Colour (p.panel); panelHi = juce::Colour (p.panelHi);
         line = juce::Colour (p.line); text = juce::Colour (p.text); textDim = juce::Colour (p.textDim);

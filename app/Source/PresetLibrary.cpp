@@ -134,11 +134,17 @@ namespace PresetLibrary
             {
                 const juce::String name (p.name);
                 if (! name.startsWith ("VIP ")) continue;
-                const auto rack = p.settings.inserts.empty() ? toRack (p.settings).inserts : p.settings.inserts;
+                const auto rack = toRack (p.settings).inserts;   // with the preset's own reverb and echo (they live on its sends)
                 const auto shortName = name.fromFirstOccurrenceOf ("VIP ", false, false);
                 for (const auto& m : rack)
                 {
-                    if (m.type == ModuleType::EQ && m.label.empty()) continue;   // the plain clean-up EQ: not a "VIP effect"
+                    // only the effects that give the sound its character - not the technical clean-up stages
+                    const auto lbl = juce::String (m.label).toLowerCase();
+                    const bool character = m.type == ModuleType::Reverb || m.type == ModuleType::Delay || m.type == ModuleType::PitchCorrect
+                                        || m.type == ModuleType::Saturation || m.type == ModuleType::Doubler || m.type == ModuleType::Chorus
+                                        || m.type == ModuleType::Widener || m.type == ModuleType::Exciter
+                                        || (m.type == ModuleType::Compressor && (lbl.contains ("parallel") || lbl.contains ("lift") || m.mix < 0.99f));
+                    if (! character) continue;
                     const auto title = shortName + "  -  " + (m.label.empty() ? kind (m.type) : juce::String (m.label));
                     if (seen.contains (title)) continue;
                     seen.add (title);
