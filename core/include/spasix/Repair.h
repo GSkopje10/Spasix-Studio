@@ -9,6 +9,7 @@ struct RepairReport
 {
     int clicksFixed = 0;        // single-sample spikes / crackles smoothed over
     int gapsFixed = 0;          // short dropouts (audio missing for a moment) filled in
+    int holesFixed = 0;         // runs of exact digital silence (the computer dropped audio while recording)
     float noiseReducedDb = 0;   // how much the background hiss / hum went down
 };
 

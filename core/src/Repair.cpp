@@ -73,6 +73,40 @@ namespace
         return fixed;
     }
 
+    /** Runs of EXACT zeros inside the music: the audio driver dropped a buffer while recording (Bluetooth,
+        a busy computer, a too-small buffer). Fill each hole by crossfading the audio just before it into the
+        audio just after it - an 8 ms hole disappears completely. */
+    int fixDigitalHoles (std::vector<float>& x, double fs)
+    {
+        const int n = (int) x.size();
+        const int minRun = 16, maxRun = (int) (fs * 0.1);
+        int fixed = 0;
+        for (int i = 1; i < n; )
+        {
+            if (x[(size_t) i] != 0.0f || x[(size_t) i - 1] == 0.0f) { ++i; continue; }
+            int e = i;
+            while (e < n && x[(size_t) e] == 0.0f) ++e;
+            const int L = e - i;
+            if (L >= minRun && L <= maxRun && e < n && i - L >= 0 && e + L <= n)
+            {
+                // real audio on both sides (not the silence of a pause)
+                double before = 0, after = 0;
+                for (int k = 0; k < L; ++k) { before += std::abs (x[(size_t) (i - L + k)]); after += std::abs (x[(size_t) (e + k)]); }
+                if (before / L > 1e-4 && after / L > 1e-4)
+                {
+                    for (int k = 0; k < L; ++k)
+                    {
+                        const float t = (float) (k + 1) / (float) (L + 1);
+                        x[(size_t) (i + k)] = (1.0f - t) * x[(size_t) (i - L + k)] + t * x[(size_t) (e + k)];
+                    }
+                    ++fixed;
+                }
+            }
+            i = e;
+        }
+        return fixed;
+    }
+
     /** The signal vanishing for a moment between two loud parts: fill it with the audio just before it. */
     int fixGaps (std::vector<float>& x, double fs)
     {
@@ -215,6 +249,7 @@ RepairReport repairTrack (std::vector<float>& x, double fs, float strength)
 {
     RepairReport r;
     strength = std::clamp (strength, 0.0f, 1.0f);
+    r.holesFixed = fixDigitalHoles (x, fs);   // first: the holes would look like clicks and dropouts
     r.clicksFixed = fixClicks (x, fs);
     r.gapsFixed = fixGaps (x, fs);
     // measure the background in the quietest 20 % of 20 ms frames, before and after

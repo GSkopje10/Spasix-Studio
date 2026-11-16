@@ -1767,7 +1767,7 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
         {
             std::vector<float> x (b.getReadPointer (c), b.getReadPointer (c) + b.getNumSamples());
             const auto r = spasix::repairTrack (x, fs, strength);
-            total.clicksFixed += r.clicksFixed; total.gapsFixed += r.gapsFixed; total.noiseReducedDb = juce::jmax (total.noiseReducedDb, r.noiseReducedDb);
+            total.clicksFixed += r.clicksFixed; total.gapsFixed += r.gapsFixed; total.holesFixed += r.holesFixed; total.noiseReducedDb = juce::jmax (total.noiseReducedDb, r.noiseReducedDb);
             b.copyFrom (c, 0, x.data(), (int) x.size());
         }
         juce::WavAudioFormat wav;
@@ -1777,6 +1777,7 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
         juce::String l = name + ": ";
         juce::StringArray parts;
         if (total.clicksFixed > 0) parts.add (juce::String (total.clicksFixed) + " clicks smoothed");
+        if (total.holesFixed > 0) parts.add (juce::String (total.holesFixed) + " audio holes from the computer filled");
         if (total.gapsFixed > 0) parts.add (juce::String (total.gapsFixed) + " dropouts filled");
         if (total.noiseReducedDb > 0.5f) parts.add ("background noise -" + juce::String (total.noiseReducedDb, 1) + " dB");
         lines.add (l + (parts.isEmpty() ? juce::String ("already clean - nothing to fix") : parts.joinIntoString (", ")));

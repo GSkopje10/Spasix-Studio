@@ -308,7 +308,23 @@ int main()
         const double after = noiseIn (x);
         std::printf ("    clicks %d, gaps %d, noise -%.1f dB (measured %.1f -> %.1f dB)\n", rep.clicksFixed, rep.gapsFixed, rep.noiseReducedDb, before, after);
         CHECK (rep.clicksFixed >= 1);
-        CHECK (rep.gapsFixed >= 1);
+        {
+            // the computer dropping 8 ms buffers: holes of exact zeros in the middle of a tone
+            std::vector<float> y ((size_t) fs * 2);
+            for (size_t i = 0; i < y.size(); ++i) y[i] = 0.3f * (float) std::sin (2.0 * 3.14159265 * 220.0 * (double) i / fs);
+            for (int h = 0; h < 10; ++h) for (int k = 0; k < 384; ++k) y[(size_t) (fs * 0.1 * (h + 1)) + (size_t) k] = 0.0f;
+            const auto holes = repairTrack (y, fs, 0.5f);
+            float minAbsRms = 1.0f;
+            for (int h = 0; h < 10; ++h)
+            {
+                double e = 0; for (int k = 0; k < 384; ++k) { const float v = y[(size_t) (fs * 0.1 * (h + 1)) + (size_t) k]; e += (double) v * v; }
+                minAbsRms = std::min (minAbsRms, (float) std::sqrt (e / 384));
+            }
+            std::printf ("    digital holes: %d of 10 filled, quietest filled hole rms %.2f (tone 0.21)\n", holes.holesFixed, minAbsRms);
+            CHECK (holes.holesFixed == 10);
+            CHECK (minAbsRms > 0.1f);
+        }
+        CHECK (rep.gapsFixed + rep.holesFixed >= 1);   // a run of zeros is now caught as a digital hole
         CHECK (after < before - 6.0);
         // the music itself stays (level within 1.5 dB in the middle of a tone)
         double ec = 0, ex = 0;
