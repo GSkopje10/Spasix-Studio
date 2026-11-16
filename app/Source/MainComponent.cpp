@@ -265,11 +265,12 @@ MainComponent::MainComponent()
     fxButton.setClickingTogglesState (true);
     fxButton.setToggleState (true, juce::dontSendNotification);
     fxButton.setColour (juce::TextButton::buttonOnColourId, Theme::goldDeep);
-    fxButton.setTooltip ("BEFORE = exactly as recorded (dry).  AFTER = with the presets / effects you added.  Click (or press B) to compare.");
+    fxButton.setTooltip ("DRY = exactly as you recorded it, nothing added.  PRODUCED = with the AI's / your presets and effects (+ MASTER on the Master tab).\n"
+                         "Click it (or press B) to switch and compare. Record starts on DRY, Mix on PRODUCED, Master on PRODUCED + MASTER.");
     fxButton.onClick = [this]
     {
         engine.setFxBypass (! fxButton.getToggleState());
-        fxButton.setButtonText (fxButton.getToggleState() ? "HEARING: AFTER" : "HEARING: BEFORE");
+        fxButton.setButtonText (fxButton.getToggleState() ? "HEARING: PRODUCED" : "HEARING: DRY (as recorded)");
     };
     overview.setCompact (true);
     nextText.setFont (Theme::font (15.0f, true));
@@ -312,6 +313,10 @@ MainComponent::MainComponent()
 
     guideButton.onClick = [this] { guide->open(); };
     addAndMakeVisible (guideButton);
+    keysButton.setTooltip ("Every keyboard shortcut (F1)");
+    keysButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
+    keysButton.onClick = [this] { showShortcuts(); };
+    addAndMakeVisible (keysButton);
     record.onImported = [this] (const juce::File& songFile)
     {
         if (songFile == juce::File()) return;   // separate tracks: stay on the timeline
@@ -365,6 +370,29 @@ void MainComponent::requestQuit (std::function<void()> quit)
         else return;
         quit();
     }), true);
+}
+
+void MainComponent::showShortcuts()
+{
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Keyboard shortcuts",
+        "PLAYING\n"
+        "Space  -  Play / Pause (anywhere)\n"
+        "Home  -  back to the start of the song\n"
+        "R  -  Record (Record tab)\n"
+        "B  -  switch DRY (as recorded) / PRODUCED\n\n"
+        "EDITING THE TRACKS (click a track first)\n"
+        "Drag across a track  -  select a part;  drag inside the selection  -  move it\n"
+        "Ctrl + A  -  select the whole track (no track picked: the whole song)\n"
+        "Delete / Backspace  -  remove the selected part\n"
+        "Ctrl + Z  -  undo        Ctrl + Y  -  redo\n"
+        "Double-click a track name  -  rename it\n"
+        "Right-click a track  -  colour, instrument, input, remove\n\n"
+        "VIEW\n"
+        "Mouse wheel  -  scroll through many tracks\n"
+        "Shift + wheel  -  move along the song;  Ctrl + wheel  -  zoom in / out\n\n"
+        "SONG\n"
+        "Ctrl + S  -  save\n"
+        "F1  -  this list");
 }
 
 void MainComponent::globalFocusChanged (juce::Component* focused)
@@ -502,6 +530,11 @@ void MainComponent::showPage (int i)
     juce::Component* target = i >= 0 && i < (int) modePages.size() ? modePages[(size_t) i] : nullptr;
     for (auto* p : pages) p->setVisible (p == target);
     recButton.setVisible (target == &record);   // recording happens in the Record tab only
+    // each step starts with what it's for: Record = your dry recording, Mix = produced, Master = produced + master
+    // (the HEARING button / B key still switches any time)
+    if (target == &record)      { engine.setFxBypass (true);  engine.setMasterPreview (false); }
+    else if (target == &sound)  { engine.setFxBypass (false); engine.setMasterPreview (false); }
+    else if (target == &master) { engine.setFxBypass (false); engine.setMasterPreview (true); }
     resized();
     updateNextStep();
     repaint();
@@ -564,6 +597,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         return true;
     }
     if (k == juce::KeyPress::homeKey) { engine.setPositionSec (0.0); return true; }
+    if (k == juce::KeyPress::F1Key) { showShortcuts(); return true; }
     if ((k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') && recButton.isVisible()) { recButton.triggerClick(); return true; }
     if (k.getTextCharacter() == 'b' || k.getTextCharacter() == 'B') { fxButton.triggerClick(); return true; }
     if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveProject(); return true; }
@@ -629,7 +663,7 @@ void MainComponent::timerCallback()
     }
     {
         fxButton.setToggleState (! engine.isFxBypassed(), juce::dontSendNotification);
-        const juce::String t = engine.isFxBypassed() ? "HEARING: BEFORE" : engine.isMasterPreview() ? "HEARING: AFTER + MASTER" : "HEARING: AFTER";
+        const juce::String t = engine.isFxBypassed() ? "HEARING: DRY (as recorded)" : engine.isMasterPreview() ? "HEARING: PRODUCED + MASTER" : "HEARING: PRODUCED";
         if (fxButton.getButtonText() != t) fxButton.setButtonText (t);
     }
 }
@@ -808,7 +842,8 @@ void MainComponent::resized()
     guideButton.setBounds (h.removeFromRight (150).withSizeKeepingCentre (150, 34).translated (-30, 0));
     homeButton.setBounds (guideButton.getBounds().translated (guideButton.isVisible() ? -162 : 0, 0).withWidth (110).translated (guideButton.isVisible() ? 40 : 40, 0));
     saveButton.setBounds (homeButton.getBounds().translated (-122, 0));
-    h.removeFromRight (162 + 122);
+    keysButton.setBounds (saveButton.getBounds().translated (-122, 0));
+    h.removeFromRight (162 + 122 + 122);
     if (updateButton.isVisible()) { updateButton.setBounds (saveButton.getBounds().translated (-200, 0).withWidth (190)); h.removeFromRight (200); }
     updateOverlay.setBounds (getLocalBounds());
     producerOverlay.setBounds (getLocalBounds());
@@ -824,7 +859,7 @@ void MainComponent::resized()
     t2.removeFromLeft (6);
     if (recButton.isVisible()) { recButton.setBounds (t2.removeFromLeft (100).reduced (0, 2)); t2.removeFromLeft (6); }
     t2.removeFromLeft (8);
-    fxButton.setBounds (t2.removeFromLeft (190));
+    fxButton.setBounds (t2.removeFromLeft (250));
     t2.removeFromLeft (16);
     auto meters = t2.removeFromRight (200);
     t2.removeFromRight (12);

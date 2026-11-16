@@ -282,6 +282,25 @@ int main()
             for (auto& f : e.getTakes()[0].trackFiles) CHECK (f.existsAsFile() && f.getSize() > 1000);
             CHECK (e.hasOriginalsBackup (0));
         }
+        std::printf ("[13] delete a part of a track, then play: the song plays on, nothing gets stuck\n");
+        {
+            e.selectTake (0);
+            pumpMessages();
+            TimelineEdit del; del.type = TimelineEdit::Silence; del.start = 0.5; del.end = 1.2; del.track = 0;
+            e.addEdit (del);
+            pumpMessages();
+            e.setPositionSec (0.0);
+            e.startPlayback();
+            const auto out = run (e, 1.5, { 0.0, 0.0, 0.0 });
+            pumpMessages();
+            const double pos = e.getPositionSec();
+            std::printf ("    state %d, position after 1.5 s of audio: %.2f s\n", (int) e.getState(), pos);
+            CHECK (pos > 1.0);
+            e.stop();
+            pumpMessages();
+            CHECK (e.getState() == AudioEngine::State::Stopped);
+            e.undoEdit();
+        }
         e.getSongFolder().deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);

@@ -767,6 +767,9 @@ std::vector<ModuleSettings> SoundPage::rackOf (TrackRef r) const
     if (r.track >= 0)
     {
         const auto s = engine.getTrackSettings (r.track);
+        const bool flat = ! s.hpfOn && ! s.gateOn && ! s.deEssOn && ! s.compOn && ! s.comp2On && s.lowDb == 0 && s.mudDb == 0 && s.presenceDb == 0
+                          && s.airDb == 0 && s.warmth == 0 && s.exciter == 0 && s.doubler == 0 && s.reverbSend == 0 && s.delaySend == 0;
+        if (s.inserts.empty() && flat) return {};   // you removed every effect
         return s.inserts.empty() ? toRack (s).inserts : s.inserts;
     }
     const auto stems = engine.getStems();
@@ -778,6 +781,12 @@ juce::String SoundPage::rackNameOf (TrackRef r) const
     if (r.track >= 0) return juce::String (engine.getTrackSettings (r.track).chainName);
     const auto stems = engine.getStems();
     return r.stem >= 0 && r.stem < (int) stems.size() ? stems[(size_t) r.stem].rackName : juce::String();
+}
+
+juce::String SoundPage::editedName (const juce::String& name)
+{
+    if (name.isEmpty() || name == "Custom" || name.endsWith (" (edited)")) return name;
+    return name + " (edited)";
 }
 
 void SoundPage::toggleModule (TrackRef r, int index)
@@ -839,7 +848,12 @@ void SoundPage::setRack (TrackRef r, const std::vector<ModuleSettings>& rack, co
         if (s.inserts.empty()) s = toRack (s);
         s.inserts = rack;
         s.chainName = name.toStdString();
-        if (rack.empty()) { s.reverbSend = 0; s.delaySend = 0; }
+        if (rack.empty())
+        {
+            // nothing left: switch the basic strip off too, so no hidden effect comes back
+            s.reverbSend = 0; s.delaySend = 0; s.hpfOn = false; s.gateOn = false; s.deEssOn = false; s.compOn = false; s.comp2On = false;
+            s.lowDb = s.mudDb = s.presenceDb = s.airDb = 0; s.warmth = s.exciter = s.doubler = 0;
+        }
         engine.setTrackSettings (r.track, s);
     }
     else if (r.stem >= 0)
@@ -893,7 +907,7 @@ void SoundPage::applyEntry (TrackRef r, const PresetLibrary::Entry& e)
     if (e.isEffect)
     {
         rack.insert (rack.end(), e.settings.inserts.begin(), e.settings.inserts.end());
-        setRack (r, rack, rackNameOf (r).isEmpty() ? juce::String ("Custom") : rackNameOf (r));
+        setRack (r, rack, rackNameOf (r).isEmpty() ? juce::String ("Custom") : editedName (rackNameOf (r)));
         setStatus (e.name + " added to " + nameOf (r) + ".  Now on it:  " + MixSummary::chain (rack, {}), Theme::green);
         return;
     }
@@ -1019,9 +1033,11 @@ void SoundPage::rebuildModules()
             {
                 auto cur = rackOf (r);
                 if (i >= (int) cur.size()) return;
+                recentlyRemoved.insert (recentlyRemoved.begin(), cur[(size_t) i]);   // so it can be put back
+                if (recentlyRemoved.size() > 10) recentlyRemoved.pop_back();
                 cur.erase (cur.begin() + i);
                 const auto rk = cur;
-                juce::MessageManager::callAsync ([this, r, rk] { setRack (r, rk, rackNameOf (r)); });   // not from inside the card being deleted
+                juce::MessageManager::callAsync ([this, r, rk] { setRack (r, rk, editedName (rackNameOf (r))); });   // not from inside the card being deleted
             }));
         moduleHolder.addAndMakeVisible (card);
     }
@@ -1071,11 +1087,50 @@ void SoundPage::addEffectMenu()
 {
     if (! selected.valid() || ! editable (selected)) return;
     juce::PopupMenu m;
+    // 1. every effect of this track's own preset (your VIP reverb, EQ, leveler... exactly as the preset has them)
+    std::vector<ModuleSettings> fromPreset;
+    const auto presetName = rackNameOf (selected);
+    for (const auto& p : spasix::presetLibrary())
+        if (juce::String (p.name) == presetName)
+        {
+            const auto rack = p.settings.inserts.empty() ? spasix::toRack (p.settings).inserts : p.settings.inserts;
+            fromPreset.assign (rack.begin(), rack.end());
+            break;
+        }
+    if (! fromPreset.empty())
+    {
+        m.addSectionHeader ("Put back from your preset: " + presetName);
+        for (int i = 0; i < (int) fromPreset.size(); ++i) m.addItem (1000 + i, moduleTitle (fromPreset[(size_t) i]));
+    }
+    // 2. what you removed lately (with the settings it had)
+    if (! recentlyRemoved.empty())
+    {
+        m.addSectionHeader ("Recently removed");
+        for (int i = 0; i < (int) recentlyRemoved.size(); ++i) m.addItem (2000 + i, moduleTitle (recentlyRemoved[(size_t) i]));
+    }
+    // 3. the single effects from your VIP presets
+    m.addSectionHeader ("VIP effects - from your presets");
+    const auto& vfx = PresetLibrary::vipEffects();
+    for (int i = 0; i < (int) vfx.size(); ++i) m.addItem (3000 + i, vfx[(size_t) i].name);
+    // 4. the studio's effects
+    m.addSectionHeader ("Studio effects");
     const auto& fx = PresetLibrary::effects();
     for (int i = 0; i < (int) fx.size(); ++i) m.addItem (i + 1, fx[(size_t) i].name);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addEffect), [this] (int res)
+    const auto removed = recentlyRemoved;
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addEffect), [this, fromPreset, removed] (int res)
     {
-        if (res > 0 && res <= (int) PresetLibrary::effects().size()) applyEntry (selected, PresetLibrary::effects()[(size_t) res - 1]);
+        auto addModule = [this] (const ModuleSettings& mod)
+        {
+            auto cur = rackOf (selected);
+            cur.push_back (mod);
+            setRack (selected, cur, editedName (rackNameOf (selected)));
+            shownModule = (int) cur.size() - 1;   // its tab opens
+            setStatus ("Added " + moduleTitle (mod) + " to " + nameOf (selected) + " - it's the last tab.", Theme::green);
+        };
+        if (res >= 3000 && res - 3000 < (int) PresetLibrary::vipEffects().size()) applyEntry (selected, PresetLibrary::vipEffects()[(size_t) (res - 3000)]);
+        else if (res >= 2000 && res - 2000 < (int) removed.size()) addModule (removed[(size_t) (res - 2000)]);
+        else if (res >= 1000 && res - 1000 < (int) fromPreset.size()) addModule (fromPreset[(size_t) (res - 1000)]);
+        else if (res > 0 && res <= (int) PresetLibrary::effects().size()) applyEntry (selected, PresetLibrary::effects()[(size_t) res - 1]);
     });
 }
 
@@ -1114,6 +1169,8 @@ void SoundPage::changeListenerCallback (juce::ChangeBroadcaster*)
     if (bleedToggle.isVisible() != (engine.getSelectedTake() >= 0)) resized();
     if (engine.isFxBypassed() && listen != Listen::Original) setListen (Listen::Original);
     else if (! engine.isFxBypassed() && listen == Listen::Original) setListen (Listen::Improved);
+    else if (! engine.isFxBypassed() && listen == Listen::Mastered && ! engine.isMasterPreview()) setListen (Listen::Improved);
+    else if (! engine.isFxBypassed() && listen == Listen::Improved && engine.isMasterPreview()) setListen (Listen::Mastered);
 }
 
 void SoundPage::visibilityChanged()
@@ -1168,7 +1225,9 @@ void SoundPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool
         return;
     }
     const auto& e = entries[(size_t) r.entry];
-    const bool current = selected.valid() && rackNameOf (selected) == e.name;
+    const auto onTrack = selected.valid() ? rackNameOf (selected) : juce::String();
+    const bool edited = onTrack == e.name + " (edited)";
+    const bool current = onTrack == e.name || edited;
     auto box = juce::Rectangle<float> (2, 2, (float) w - 4, (float) h - 4);
     g.setColour (current ? Theme::violet.withAlpha (0.35f) : Theme::bg1);
     g.fillRoundedRectangle (box, 6.0f);
@@ -1176,7 +1235,13 @@ void SoundPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool
     g.fillRoundedRectangle (box.withWidth (3.0f), 1.5f);
     g.setColour (Theme::text);
     g.setFont (Theme::font (13.0f, current));
-    g.drawText (e.name, box.withTrimmedLeft (12), juce::Justification::centredLeft, true);
+    g.drawText (e.name, box.withTrimmedLeft (12).withTrimmedRight (edited ? 60 : 0), juce::Justification::centredLeft, true);
+    if (edited)
+    {
+        g.setColour (Theme::amber);
+        g.setFont (Theme::font (11.0f, true));
+        g.drawText ("EDITED", box.withTrimmedRight (8), juce::Justification::centredRight);
+    }
 }
 
 void SoundPage::listBoxItemClicked (int row, const juce::MouseEvent& ev)
@@ -1184,6 +1249,13 @@ void SoundPage::listBoxItemClicked (int row, const juce::MouseEvent& ev)
     if (ev.mouseWasDraggedSinceMouseDown()) return;
     if (row < 0 || row >= (int) rows.size() || rows[(size_t) row].header) return;
     const auto e = entries[(size_t) rows[(size_t) row].entry];
+    if (selected.valid() && ! e.isEffect && rackNameOf (selected) == e.name + " (edited)")
+    {
+        Theme::confirm ("Put " + e.name + " back as it was?", "You changed this preset on " + nameOf (selected)
+                        + " (removed or added effects). This puts every effect of the preset back the way it comes - your changes go.",
+                        "Put it back", [this, e] { applyEntry (selected, e); browser.repaint(); });
+        return;
+    }
     applyEntry (selected, e);
     browser.repaint();
 }

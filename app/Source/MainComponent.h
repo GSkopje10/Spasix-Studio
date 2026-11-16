@@ -200,7 +200,8 @@ private:
 
     juce::TooltipWindow tooltipWindow { this, 450 };   // hover any button or knob for a short explanation
     std::unique_ptr<GuideOverlay> guide;
-    juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" }, updateButton { "Update available" };
+    juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" }, updateButton { "Update available" }, keysButton { "Shortcuts" };
+    void showShortcuts();
     void checkForUpdate (bool userAsked);
     void installUpdate();
     BusyOverlay updateOverlay, producerOverlay;
@@ -213,7 +214,7 @@ private:
     void globalFocusChanged (juce::Component* focused) override;
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;
-    juce::TextButton nextButton, fxButton { "HEARING: AFTER" };
+    juce::TextButton nextButton, fxButton { "HEARING: PRODUCED" };
     std::function<void()> nextAction;
     Timeline overview { engine };
     juce::Rectangle<int> nextBar;

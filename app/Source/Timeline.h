@@ -47,6 +47,7 @@ private:
         int live = -1;               // >= 0: a new part being added - shows that input live
         bool fromSession = false;    // a track of the setup (nothing recorded on it yet), not of a take
         int input = -1;              // the input it records from (setup tracks)
+        juce::String when;           // "Take 3 - 16 Nov 2026 08:45"
     };
 
     float rowHeight() const;                    // every lane the same, comfortable height; the list scrolls when it is long

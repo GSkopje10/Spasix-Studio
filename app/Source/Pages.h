@@ -177,7 +177,7 @@ private:
     juce::TextButton playButton { "Play" }, stopButton { "Stop" };
     juce::Label timeLabel, stateLabel, timingLabel;
     Timeline timeline { engine };
-    juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Remove from this list" }, newRecording { "+ New recording" }, swapTake { "Swap vocal <-> guitar on this take" };
+    juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Remove current recording" }, newRecording { "+ New recording" }, swapTake { "Swap vocal <-> guitar on this take" };
     juce::TextButton layerButton { "+ Add a part to this take" };
     // hands-free: REC once, play, walk away - SpasiX stops after the song and the AI Producer finishes it
     juce::ToggleButton handsFreeToggle { "Hands-free: stops by itself, AI finishes" };

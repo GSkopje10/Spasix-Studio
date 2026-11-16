@@ -238,6 +238,8 @@ std::vector<Timeline::Row> Timeline::buildRows() const
             const bool on = std::any_of (rack.begin(), rack.end(), [] (const spasix::ModuleSettings& m) { return MixSummary::audible (m); });
             r.fx = on ? 1 : 0;
             r.sub = on ? (ts.chainName.empty() ? juce::String ("effects on") : juce::String (ts.chainName)) : juce::String ("dry - no effects");
+            const auto& tk = engine.getTakes().getReference (sel);
+            r.when = "Take " + juce::String (tk.number) + "  -  " + tk.recorded.formatted ("%d %b %Y  %H:%M");
         }
         {
             const int sel = engine.getSelectedTake();
@@ -433,6 +435,12 @@ void Timeline::paint (juce::Graphics& g)
         g.setColour (r.fx == 1 ? Theme::gold : Theme::textDim);
         g.setFont (Theme::font (12.0f, r.fx == 1));
         g.drawText (r.fx == 1 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f ")) + r.sub : r.sub, text.removeFromTop (18.0f), juce::Justification::centredLeft, true);
+        if (r.when.isNotEmpty())
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (11.5f));
+            g.drawText (r.when, text.removeFromTop (16.0f), juce::Justification::centredLeft, true);
+        }
         if (r.fromSession && r.input >= 0)
         {
             const auto names = engine.getInputChannelNames();
@@ -479,7 +487,7 @@ void Timeline::paint (juce::Graphics& g)
         g.setColour (chosen ? r.colour.withAlpha (0.08f).overlaidWith (Theme::bg1) : Theme::bg1);
         g.fillRect (row);
         const bool recordingNow = st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn;
-        const bool liveInput = r.live >= 0
+        const bool liveInput = r.live >= 0 || r.fromSession
                             || (r.track >= 0 && ! engine.isLayerMode() && (recordingNow || engine.getLoadedTrack (r.track) == nullptr));
         if (liveInput)
         {
@@ -855,6 +863,13 @@ void Timeline::deleteSelection()
 bool Timeline::keyPressed (const juce::KeyPress& k)
 {
     if (editable && (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && hasSelection()) { deleteSelection(); return true; }
+    if (editable && k == juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0) && engine.getSelectedTake() >= 0)
+    {
+        selA = 0.0; selB = lengthSec();
+        selTrack = selectedRow >= 0 && selectedRow < (int) rows.size() ? rows[(size_t) selectedRow].track : -1;
+        repaint();
+        return true;
+    }
     if (editable && k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { engine.undoEdit(); selA = selB = -1; return true; }
     if (editable && k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { engine.redoEdit(); selA = selB = -1; return true; }
     return false;

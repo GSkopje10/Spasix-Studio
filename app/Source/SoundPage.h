@@ -50,6 +50,7 @@ public:
     bool editable (TrackRef) const;                       // has an effects chain (AI backing vocals only have a fader)
     std::vector<spasix::ModuleSettings> rackOf (TrackRef) const;
     juce::String rackNameOf (TrackRef) const;
+    static juce::String editedName (const juce::String& presetName);   // "Warm Ballad" -> "Warm Ballad (edited)"
     void setRack (TrackRef, const std::vector<spasix::ModuleSettings>&, const juce::String& name);
     float volumeOf (TrackRef) const;
     void setVolume (TrackRef, float db);
@@ -140,6 +141,7 @@ private:
     juce::Component moduleHolder;
     juce::Viewport moduleView;
     juce::OwnedArray<ModuleCard> moduleCards;
+    std::vector<spasix::ModuleSettings> recentlyRemoved;   // + Add effect can put them back
     // one tab per effect of the chain: the open one shows its whole panel, nothing to scroll
     juce::OwnedArray<juce::TextButton> moduleTabs;
     int shownModule = 0;

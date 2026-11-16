@@ -38,6 +38,10 @@ namespace PresetLibrary
     /** Single studio effects to drop onto a track (plate, hall, delay, compressor, de-esser, tape...). */
     const std::vector<Entry>& effects();
 
+    /** The single effects inside your VIP presets (Warm Ballad reverb, echo, Soul Power low-note lift...),
+        exactly as tuned there - to add one to any track or put one back. */
+    const std::vector<Entry>& vipEffects();
+
     /** What the preset browser shows: for a recorded track of this source, or for a finished song.
         Order: Your sound, SpasiX, (Song), Your Cubase presets, Effects. */
     std::vector<Entry> browser (bool forSong, spasix::SourceType source);

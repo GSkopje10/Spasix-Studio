@@ -112,6 +112,46 @@ namespace PresetLibrary
         return out;
     }
 
+    const std::vector<Entry>& vipEffects()
+    {
+        using namespace spasix;
+        static const std::vector<Entry> fx = []
+        {
+            auto kind = [] (ModuleType t) -> juce::String
+            {
+                switch (t)
+                {
+                    case ModuleType::Reverb: return "Reverb"; case ModuleType::Delay: return "Echo"; case ModuleType::Compressor: return "Compressor";
+                    case ModuleType::PitchCorrect: return "Tuning"; case ModuleType::Saturation: return "Warmth"; case ModuleType::DynamicEQ: return "Dynamic EQ";
+                    case ModuleType::Doubler: return "Doubler"; case ModuleType::Chorus: return "Chorus"; case ModuleType::Widener: return "Widener";
+                    case ModuleType::Exciter: return "Air"; case ModuleType::DeEsser: return "De-esser"; case ModuleType::EQ: return "EQ";
+                    default: return "Effect";
+                }
+            };
+            std::vector<Entry> v;
+            juce::StringArray seen;
+            for (const auto& p : presetLibrary())
+            {
+                const juce::String name (p.name);
+                if (! name.startsWith ("VIP ")) continue;
+                const auto rack = p.settings.inserts.empty() ? toRack (p.settings).inserts : p.settings.inserts;
+                const auto shortName = name.fromFirstOccurrenceOf ("VIP ", false, false);
+                for (const auto& m : rack)
+                {
+                    if (m.type == ModuleType::EQ && m.label.empty()) continue;   // the plain clean-up EQ: not a "VIP effect"
+                    const auto title = shortName + "  -  " + (m.label.empty() ? kind (m.type) : juce::String (m.label));
+                    if (seen.contains (title)) continue;
+                    seen.add (title);
+                    ChannelSettings s;
+                    s.inserts = { m };
+                    v.push_back ({ title, "VIP effects - from your presets", "From " + name + ", exactly as tuned there.", s, true });
+                }
+            }
+            return v;
+        }();
+        return fx;
+    }
+
     const std::vector<Entry>& effects()
     {
         using namespace spasix;
@@ -205,6 +245,8 @@ namespace PresetLibrary
             if (forSong) return s == SourceType::Vocal || s == SourceType::OneMicCombined || s == SourceType::AcousticGuitarMic || s == SourceType::AcousticGuitarDI;
             if (guitar) return s == SourceType::AcousticGuitarMic || s == SourceType::AcousticGuitarDI;
             if (voice)  return s == source;   // a vocal track gets vocal presets only; one mic gets one-mic presets only
+            if (source == SourceType::PhoneOrLaptopMic || source == SourceType::Generic)   // a laptop take: voice (+ guitar) on one track
+                return s == source || s == SourceType::Vocal || s == SourceType::OneMicCombined;
             return s == source;
         };
         auto familyOf = [] (SourceType s) -> juce::String
@@ -264,6 +306,7 @@ namespace PresetLibrary
 
         std::vector<Entry> out;
         for (auto& e : sorted (vip)) out.push_back (e);   // the presets made from your dry takes come first
+        if (! forSong) out.insert (out.end(), vipEffects().begin(), vipEffects().end());   // then their single effects
         for (auto& e : sorted (signature)) out.push_back (e);
         for (auto& e : sorted (mineList)) out.push_back (e);
         for (auto* v : { &song, &spasix, &cubase }) out.insert (out.end(), v->begin(), v->end());

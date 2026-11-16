@@ -40,9 +40,14 @@ public:
             { spasix::Drum::Kick, "Kick" }, { spasix::Drum::Snare, "Snare" }, { spasix::Drum::ClosedHat, "Hi-hat" }, { spasix::Drum::OpenHat, "Open hat" },
             { spasix::Drum::Clap, "Clap" }, { spasix::Drum::Rim, "Rim" }, { spasix::Drum::LowTom, "Low tom" }, { spasix::Drum::MidTom, "Mid tom" },
             { spasix::Drum::HighTom, "High tom" }, { spasix::Drum::Crash, "Crash" }, { spasix::Drum::Ride, "Ride" }, { spasix::Drum::Shaker, "Shaker" } };
+        const char* keys[] = { "Q", "W", "E", "R", "T", "Y", "A", "S", "D", "F", "G", "H" };
+        const juce::uint32 cols[] = { 0xffe5484d, 0xffd4a537, 0xff21b5b0, 0xff22d3ee, 0xffe0457b, 0xfff08c2e,
+                                      0xff8b5cf6, 0xff7c5cf6, 0xff6a5cf6, 0xfff2c46d, 0xff3b82f6, 0xff2fb67c };
+        int k = 0;
         for (auto& [note, name] : pads)
         {
             auto* pad = drumPads.add (new Pad (engine.getKeyboardState(), note, name));
+            pad->key = keys[k]; pad->colour = juce::Colour (cols[k]); ++k;
             addChildComponent (pad);
         }
 
@@ -80,7 +85,7 @@ public:
                                              : "MIDI keyboard: " + midi.joinIntoString (", ") + "   (or the computer keys A-K, Z / X for octaves)",
                               juce::dontSendNotification);
             keyboard.grabKeyboardFocus();
-            startTimerHz (20);
+            startTimerHz (30);
         }
         else stopTimer();
     }
@@ -103,7 +108,7 @@ public:
         r.removeFromTop (30);
         title.setBounds ({});
         auto row = r.removeFromTop (32);
-        closeButton.setBounds (row.removeFromRight (90));
+        closeButton.setBounds (row.removeFromRight (150));
         row.removeFromRight (8);
         recordButton.setBounds (row.removeFromRight (230));
         row.removeFromRight (12);
@@ -140,15 +145,35 @@ private:
         Pad (juce::MidiKeyboardState& s, int n, const char* label) : state (s), note (n), name (label) {}
         void paint (juce::Graphics& g) override
         {
-            auto r = getLocalBounds().toFloat();
-            g.setColour (down ? Theme::gold : Theme::panelHi);
-            g.fillRoundedRectangle (r, 8.0f);
-            g.setColour (Theme::gold.withAlpha (0.6f));
-            g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.2f);
-            g.setColour (down ? Theme::bg0 : Theme::text);
-            g.setFont (Theme::font (14.0f, true));
-            g.drawText (name, r, juce::Justification::centred);
+            // a big coloured pad that flashes and fades every time it's hit (mouse, computer key or MIDI)
+            auto r = getLocalBounds().toFloat().reduced (2.0f);
+            if (flash > 0.02f) Theme::drawGlow (g, r, colour, 14.0f, flash);
+            juce::ColourGradient grad (colour.withAlpha (0.25f + 0.75f * flash), r.getX(), r.getY(),
+                                       colour.darker (0.6f).withAlpha (0.35f + 0.6f * flash), r.getRight(), r.getBottom(), false);
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (r, 14.0f);
+            g.setColour (colour.withAlpha (0.9f));
+            g.drawRoundedRectangle (r.reduced (1.0f), 14.0f, 2.0f);
+            const auto ink = flash > 0.4f ? Theme::textOn (colour) : Theme::text;
+            g.setColour (ink);
+            g.setFont (Theme::display (juce::jlimit (14.0f, 26.0f, r.getHeight() * 0.18f)));
+            g.drawText (name, r.withTrimmedBottom (r.getHeight() * 0.2f), juce::Justification::centred);
+            g.setFont (Theme::font (13.0f, true));
+            g.setColour (ink.withAlpha (0.7f));
+            g.drawText ("key  " + key, r.reduced (10.0f).removeFromBottom (20.0f), juce::Justification::centred);
         }
+        /** Called ~30 times a second: lights up when the drum sounds, then fades. */
+        void tick()
+        {
+            const bool on = state.isNoteOnForChannels (0xffff, note);
+            if (on && ! wasOn) flash = 1.0f;
+            wasOn = on;
+            if (flash > 0.0f) { flash = on ? juce::jmax (flash, 0.75f) : flash * 0.82f; if (flash < 0.02f) flash = 0.0f; repaint(); }
+        }
+        float flash = 0.0f;
+        bool wasOn = false;
+        juce::String key;
+        juce::Colour colour { 0xffd4a537 };
         void mouseDown (const juce::MouseEvent& e) override
         {
             down = true; repaint();
@@ -217,14 +242,18 @@ private:
         return false;
     }
 
-    void timerCallback() override { repaint (meterArea); }
+    void timerCallback() override
+    {
+        repaint (meterArea);
+        for (auto* p : drumPads) if (p->isVisible()) p->tick();
+    }
 
     AudioEngine& engine;
     juce::Label title { {}, "SPASIX INSTRUMENTS" };
     juce::OwnedArray<juce::TextButton> patchButtons;
     juce::MidiKeyboardComponent keyboard;
     juce::OwnedArray<Pad> drumPads;
-    juce::TextButton octDown { "-" }, octUp { "+" }, recordButton { "Record it as a track" }, closeButton { "Close" };
+    juce::TextButton octDown { "-" }, octUp { "+" }, recordButton { "Record it as a track" }, closeButton { "Back to tracks" };
     juce::Label octLabel, midiInfo;
     juce::Slider volume;
     juce::Rectangle<int> meterArea;

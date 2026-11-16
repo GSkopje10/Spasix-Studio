@@ -332,7 +332,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     importButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     importButton.onClick = [this] { importAudio(); };
     deleteButton.onClick = [this] { deleteTake(); };
-    deleteButton.setTooltip ("Takes it off this list and clears the arrange. It stays in the Pool - delete it for good there.");
+    deleteButton.setTooltip ("Removes this recording from the Record tab, so you can start fresh.\n(A safety copy stays in the Pool, step 6, in case you need it back.)");
     newRecording.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.45f));
     newRecording.setTooltip ("A fresh, empty arrange, ready to record. Your earlier takes stay in the Pool.");
     newRecording.onClick = [this] { engine.deselectTake(); rebuildLanes(); takeList.updateContent(); };
@@ -467,6 +467,7 @@ void RecordPage::deleteTake()
     const int sel = engine.getSelectedTake();
     if (sel < 0 || ! engine.isSessionTake (sel)) return;
     engine.removeFromSession (sel);
+    engine.deselectTake();   // the tracks area is empty again - ready for the next recording
     rebuildLanes();
     takeList.updateContent();
 }
@@ -613,6 +614,12 @@ void RecordPage::checkInputs()
 
 void RecordPage::timerCallback()
 {
+    // the Record tab shows only what you're recording now - an older take opened elsewhere is put away here
+    if (isShowing() && engine.getState() == AudioEngine::State::Stopped && ! engine.isLayerMode())
+    {
+        const int sel = engine.getSelectedTake();
+        if (sel >= 0 && ! engine.isSessionTake (sel)) engine.deselectTake();
+    }
     if (engine.hasProInterface() != proInterface)
     {
         proInterface = engine.hasProInterface();
@@ -819,12 +826,11 @@ void RecordPage::resized()
         playButton.setVisible (false);   // Play / Pause / Stop live in the bar at the bottom, the same on every tab
         stopButton.setVisible (false);
     }
+    timeline.setVisible (! instruments.isVisible());
     if (instruments.isVisible())
     {
-        // the instruments slide in under the arrange
-        auto ip = lanePanel.removeFromBottom (juce::jmin (240, lanePanel.getHeight() * 9 / 20));
-        lanePanel.removeFromBottom (10);
-        instruments.setBounds (ip);
+        // the instruments get the whole tracks area: big keys and pads, every sound in reach ("Back to tracks" returns)
+        instruments.setBounds (lanePanel);
     }
     {
         auto l = lanePanel.reduced (20, 14);
