@@ -51,3 +51,19 @@ Still to do:
    ("less busy drums in verse 2", "bigger last chorus").
 6. **One Mic, separated**: split one-mic recordings into vocal and guitar so each gets its own chain.
 7. **Video and social**: record video with the audio, vertical clips, posting to Instagram / TikTok / YouTube.
+
+## Built in the "complete studio" round
+- VIP presets made from the singer's own dry takes (4 vocal, 3 guitar), a dynamic EQ for the high-note honk,
+  and an automatic tone fit that matches each preset to the recording it goes on
+- Multi-instrument songs: bass, drums, keys, sax/horns, backing vocals, electric guitar (DI or amp mic);
+  up to 16 tracks; "+ Add a part to this take" records while the take plays; punch-in from the playhead
+- Click & tempo: tap tempo, time signature, 1-2 bar count-in, click sounds and volume
+- Mastering templates (VIP acoustic, ballad, live, pop, loud, clean, social, vintage) + your own; ceiling and loudness
+- AI Producer (trim, clean, VIP presets fitted per track, levels, master, version, export + dry) and hands-free recording
+- SpasiX instruments (piano, e-piano, organ, pad, strings, two basses, drums) on MIDI / computer keys / mouse, recordable
+- Every interface input is opened; "Detect my instruments" names what's on each input and sets up the tracks
+- Export folder choice; small "for Claude" MP3; Dry Original Recordings folder; version shown + Check for updates
+
+## Next: our own production engine (full-band arrangements)
+To be designed together: sampled / modelled professional instruments, an arranger that writes parts from the
+singer's melody and chords, several styles to choose from, stems + master saved in a "Full band" Pool tab.

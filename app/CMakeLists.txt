@@ -42,7 +42,8 @@ target_sources (SpasiXStudio PRIVATE
     Source/PresetLibrary.cpp
     Source/VideoTools.cpp
     Source/PoolPage.cpp
-    Source/SystemCapture.cpp)
+    Source/SystemCapture.cpp
+    Source/HardLink.cpp)
 
 # the GitHub build number (v0.3.N): the in-app updater compares it with the newest release
 set (SPASIX_BUILD_NUMBER "$ENV{GITHUB_RUN_NUMBER}")
@@ -87,7 +88,7 @@ if (SPASIX_ENGINE_TEST)
     juce_add_console_app (SpasiXEngineTest PRODUCT_NAME "SpasiX Engine Test")
     juce_generate_juce_header (SpasiXEngineTest)
     target_sources (SpasiXEngineTest PRIVATE
-        ../tests/EngineTest.cpp Source/AudioEngine.cpp Source/VideoTools.cpp Source/OutputBridge.cpp Source/SystemCapture.cpp)
+        ../tests/EngineTest.cpp Source/AudioEngine.cpp Source/VideoTools.cpp Source/OutputBridge.cpp Source/SystemCapture.cpp Source/HardLink.cpp)
     target_include_directories (SpasiXEngineTest PRIVATE Source)
     target_compile_definitions (SpasiXEngineTest PRIVATE SPASIX_ENGINE_TEST=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
     target_link_libraries (SpasiXEngineTest PRIVATE spasix_core juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats

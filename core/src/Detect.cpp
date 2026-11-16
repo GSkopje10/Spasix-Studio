@@ -1,6 +1,7 @@
 #include "spasix/Detect.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 #include <complex>
 #include <vector>

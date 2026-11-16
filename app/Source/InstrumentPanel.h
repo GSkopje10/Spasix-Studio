@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "AudioEngine.h"
 #include "StudioTheme.h"
 

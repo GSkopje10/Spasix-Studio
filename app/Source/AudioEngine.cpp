@@ -3,10 +3,10 @@
 #include "SettingsIO.h"
 #include "spasix/Repair.h"
 
-#if JUCE_WINDOWS
-extern "C" __declspec(dllimport) int __stdcall CreateHardLinkW (const wchar_t*, const wchar_t*, void*);
-#else
+#if ! JUCE_WINDOWS
  #include <unistd.h>
+#else
+bool spasixHardLink (const wchar_t* target, const wchar_t* existing);   // HardLink.cpp (keeps <windows.h> out of this file)
 #endif
 
 namespace
@@ -24,7 +24,7 @@ namespace
     bool linkOrCopy (const juce::File& src, const juce::File& dst)
     {
        #if JUCE_WINDOWS
-        if (CreateHardLinkW (dst.getFullPathName().toWideCharPointer(), src.getFullPathName().toWideCharPointer(), nullptr) != 0) return true;
+        if (spasixHardLink (dst.getFullPathName().toWideCharPointer(), src.getFullPathName().toWideCharPointer())) return true;
        #else
         if (::link (src.getFullPathName().toRawUTF8(), dst.getFullPathName().toRawUTF8()) == 0) return true;
        #endif
