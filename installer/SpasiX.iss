@@ -27,6 +27,15 @@ OutputBaseFilename={#OutName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; the SpasiX logo on the setup file, in the wizard and in Apps & features
+SetupIconFile=SpasiX.ico
+WizardImageFile=wizard-side-0.bmp,wizard-side-1.bmp,wizard-side-2.bmp,wizard-side-3.bmp,wizard-side-4.bmp,wizard-side-5.bmp,wizard-side-6.bmp
+WizardSmallImageFile=wizard-small-0.bmp,wizard-small-1.bmp,wizard-small-2.bmp,wizard-small-3.bmp,wizard-small-4.bmp,wizard-small-5.bmp,wizard-small-6.bmp
+AppPublisherURL=https://github.com/GSkopje10/Spasix-Studio
+VersionInfoCompany=SpasiX
+VersionInfoDescription=SpasiX Studio Setup
+VersionInfoProductName=SpasiX Studio
+VersionInfoCopyright=SpasiX
 UninstallDisplayIcon={app}\SpasiX Studio.exe
 UninstallDisplayName=SpasiX Studio
 CloseApplications=yes
