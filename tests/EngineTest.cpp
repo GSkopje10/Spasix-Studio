@@ -262,6 +262,18 @@ int main()
             pumpMessages();
             e.setClick (false);
         }
+        std::printf ("[11] move a part of one track: the bass from 0.5-1.0 s moved 0.8 s later\n");
+        {
+            juce::AudioBuffer<float> b (1, (int) (fs * 2.0));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, i >= (int) (fs * 0.5) && i < (int) (fs * 1.0) ? 0.5f : 0.0f);
+            TimelineEdit m; m.type = TimelineEdit::Move; m.start = 0.5; m.end = 1.0; m.track = 2; m.shift = 0.8;
+            auto other = b;
+            AudioEngine::applyEdits (b, fs, { m }, 2);
+            AudioEngine::applyEdits (other, fs, { m }, 0);   // another track: untouched
+            const float oldPlace = b.getMagnitude (0, (int) (fs * 0.55), (int) (fs * 0.4)), newPlace = b.getMagnitude (0, (int) (fs * 1.35), (int) (fs * 0.4));
+            std::printf ("    old place %.2f, new place %.2f, other track %.2f\n", oldPlace, newPlace, other.getMagnitude (0, (int) (fs * 0.55), (int) (fs * 0.4)));
+            CHECK (oldPlace < 0.01f && newPlace > 0.45f && other.getMagnitude (0, (int) (fs * 0.55), (int) (fs * 0.4)) > 0.45f);
+        }
         e.getSongFolder().deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);

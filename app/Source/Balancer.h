@@ -14,7 +14,7 @@ class Balancer
 {
 public:
     enum Role { Other = 0, Vocal = 1, Guitar = 2 };
-    static constexpr int maxTracks = 16;
+    static constexpr int maxTracks = 32;
 
     void prepare (double sampleRate) { fs = sampleRate; reset(); }
 
@@ -71,5 +71,5 @@ private:
     double fs = 48000.0;
     float env = 0, avgDb = -30, peakDb = -60, riderDb = 0, duckDb = 0;
     bool haveAvg = false;
-    std::array<float, maxTracks> lastGain { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+    std::array<float, maxTracks> lastGain = [] { std::array<float, maxTracks> a {}; a.fill (1.0f); return a; }();
 };

@@ -1277,6 +1277,7 @@ void AudioEngine::scanTakesOnDisk()
                     e.start = (double) v.getProperty ("start", 0.0);
                     e.end = (double) v.getProperty ("end", 0.0);
                     e.track = (int) v.getProperty ("track", -1);
+                    e.shift = (double) v.getProperty ("shift", 0.0);
                     t.edits.push_back (e);
                 }
         }
@@ -1287,6 +1288,7 @@ void AudioEngine::scanTakesOnDisk()
         if (const auto v = meta.getProperty ("video", juce::String()).toString(); juce::File::isAbsolutePath (v)) t.video = juce::File (v);
         t.mode = meta.getProperty ("mode", juce::String()).toString();
         if (auto* src = meta["sources"].getArray()) for (auto& v : *src) t.sources.add ((int) v);
+        if (auto* cl = meta["colours"].getArray()) for (auto& v : *cl) t.colours.add ((int) v);
         t.chainApplied = (bool) meta.getProperty ("chainApplied", false);
         t.bandDone = (bool) meta.getProperty ("bandDone", false);
         t.exported = (bool) meta.getProperty ("exported", false);
@@ -2198,6 +2200,9 @@ void AudioEngine::writeTakeMeta (const Take& t)
     juce::Array<juce::var> order;   // the tracks' order, so each file keeps its kind and its chain
     for (auto& f : t.trackFiles) order.add (f.getFileName());
     meta->setProperty ("tracks", order);
+    juce::Array<juce::var> cols;
+    for (int c : t.colours) cols.add (c);
+    meta->setProperty ("colours", cols);
     meta->setProperty ("backing", t.backing.getFullPathName());
     meta->setProperty ("backingGainDb", t.backingGainDb);
     meta->setProperty ("video", t.video.getFullPathName());
@@ -2893,6 +2898,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     else if (outL != nullptr) juce::FloatVectorOperations::add (outL, mixR, numSamples);
 }
 
+void AudioEngine::setTrackColour (int takeIndex, int track, juce::Colour c)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size() || track < 0) return;
+    auto& t = takes.getReference (takeIndex);
+    while (t.colours.size() <= track) t.colours.add (0);
+    t.colours.set (track, (int) c.getARGB());
+    writeTakeMeta (t);
+    sendChangeMessage();
+}
+
 // ============================================================== live timing
 
 void AudioEngine::detectTiming (int numTracks, int numSamples, long long pos)
@@ -3047,6 +3062,42 @@ void AudioEngine::applyEdits (juce::AudioBuffer<float>& b, double fs, const std:
             case TimelineEdit::FadeIn:
                 for (int c = 0; c < b.getNumChannels(); ++c) { b.clear (c, 0, s); b.applyGainRamp (c, s, en - s, 0.0f, 1.0f); }
                 break;
+            case TimelineEdit::Move:
+            case TimelineEdit::Copy:
+            {
+                // a part of one track picked up and put somewhere else (Move leaves silence behind, Copy doesn't)
+                if (e.track >= 0 && e.track != trackIndex) break;
+                const int len = en - s;
+                const int dst = (int) std::lround ((e.start + e.shift) * fs);
+                if (len <= 2 * fadeLen || dst < 0) break;
+                juce::AudioBuffer<float> part (b.getNumChannels(), len);
+                for (int c = 0; c < b.getNumChannels(); ++c)
+                {
+                    part.copyFrom (c, 0, b, c, s, len);
+                    part.applyGainRamp (c, 0, fadeLen, 0.0f, 1.0f);
+                    part.applyGainRamp (c, len - fadeLen, fadeLen, 1.0f, 0.0f);
+                }
+                if (e.type == TimelineEdit::Move)
+                    for (int c = 0; c < b.getNumChannels(); ++c)
+                    {
+                        b.applyGainRamp (c, s, fadeLen, 1.0f, 0.0f);
+                        b.clear (c, s + fadeLen, len - 2 * fadeLen);
+                        b.applyGainRamp (c, en - fadeLen, fadeLen, 0.0f, 1.0f);
+                    }
+                if (dst + len > b.getNumSamples()) b.setSize (b.getNumChannels(), dst + len, true, true, false);
+                for (int c = 0; c < b.getNumChannels(); ++c)
+                {
+                    float* d = b.getWritePointer (c);
+                    const float* p = part.getReadPointer (c);
+                    for (int i = 0; i < len; ++i)
+                    {
+                        // the part replaces what was there, with soft edges
+                        const float w = i < fadeLen ? (float) i / fadeLen : i >= len - fadeLen ? (float) (len - i) / fadeLen : 1.0f;
+                        d[dst + i] = d[dst + i] * (1.0f - w) + p[i];
+                    }
+                }
+                break;
+            }
             case TimelineEdit::FadeOut:
                 for (int c = 0; c < b.getNumChannels(); ++c) { b.applyGainRamp (c, s, en - s, 1.0f, 0.0f); b.clear (c, en, n - en); }
                 break;
@@ -3064,6 +3115,7 @@ void AudioEngine::saveEdits (const Take& t)
         SettingsIO::set (o, "start", e.start);
         SettingsIO::set (o, "end", e.end);
         SettingsIO::set (o, "track", e.track);
+        SettingsIO::set (o, "shift", e.shift);
         arr.add (o);
     }
     t.folder.getChildFile ("edits.json").replaceWithText (juce::JSON::toString (juce::var (arr)));

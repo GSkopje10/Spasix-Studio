@@ -60,10 +60,13 @@ private:
     double viewStart = 0, viewLen = 0;          // 0 = the whole song
     double selA = -1, selB = -1, downT = 0;
     bool selecting = false, editable = false;
+    bool moving = false;          // dragging a selected part of one track to a new place
+    double moveOffset = 0;
     int selTrack = -1;                          // the lane a selection started on (Silence works on that track)
     juce::Rectangle<float> rulerArea;
     juce::TextButton zoomOut { "-" }, zoomIn { "+" }, zoomFit { "Whole song" }, cutButton { "Cut out" }, silenceButton { "Silence" },
-                     keepButton { "Keep only this" }, fadeInButton { "Fade in" }, fadeOutButton { "Fade out" }, undoButton { "Undo" }, redoButton { "Redo" };
+                     keepButton { "Keep only this" }, fadeInButton { "Fade in" }, fadeOutButton { "Fade out" }, undoButton { "Undo" }, redoButton { "Redo" },
+                     duplicateButton { "Duplicate" };
     juce::Label selInfo;
     static constexpr float barH = 34.0f;
     std::vector<float> hist;

@@ -53,6 +53,18 @@ Timeline::Timeline (AudioEngine& e) : engine (e)
     keepButton.onClick    = [this] { edit (TimelineEdit::KeepOnly); };
     fadeInButton.onClick  = [this] { edit (TimelineEdit::FadeIn); };
     fadeOutButton.onClick = [this] { edit (TimelineEdit::FadeOut); };
+    duplicateButton.onClick = [this]
+    {
+        // a copy of the selected part of one track, right after it
+        if (! hasSelection() || selTrack < 0) return;
+        TimelineEdit e;
+        e.type = TimelineEdit::Copy;
+        e.start = juce::jmin (selA, selB); e.end = juce::jmax (selA, selB);
+        e.track = selTrack; e.shift = e.end - e.start;
+        engine.addEdit (e);
+        selA = e.end; selB = e.end + e.shift;   // the new copy is selected: press Duplicate again for another
+    };
+    duplicateButton.setTooltip ("Copies the selected part of this track right after it (select on one lane first). Drag inside a selection to MOVE it.");
     undoButton.onClick = [this] { engine.undoEdit(); selA = selB = -1; };
     redoButton.onClick = [this] { engine.redoEdit(); selA = selB = -1; };
     cutButton.setTooltip ("Removes the selected part from every track - the song gets shorter. Your recording files stay untouched (Undo any time).");
@@ -63,7 +75,7 @@ Timeline::Timeline (AudioEngine& e) : engine (e)
     zoomIn.setTooltip ("Zoom in (Ctrl + mouse wheel). Scroll with the mouse wheel.");
     selInfo.setFont (Theme::font (12.5f, true));
     selInfo.setColour (juce::Label::textColourId, Theme::cyan);
-    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &undoButton, &redoButton })
+    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &duplicateButton, &undoButton, &redoButton })
         addChildComponent (b);
     addChildComponent (selInfo);
     startTimerHz (30);
@@ -72,7 +84,7 @@ Timeline::Timeline (AudioEngine& e) : engine (e)
 void Timeline::setEditable (bool e)
 {
     editable = e;
-    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &undoButton, &redoButton })
+    for (auto* b : { &zoomOut, &zoomIn, &zoomFit, &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton, &duplicateButton, &undoButton, &redoButton })
         b->setVisible (e);
     selInfo.setVisible (e);
     resized();
@@ -85,7 +97,7 @@ void Timeline::resized()
     auto put = [&bar] (juce::Component& c, int w) { c.setBounds (bar.removeFromLeft (w)); bar.removeFromLeft (4); };
     put (zoomOut, 30); put (zoomIn, 30); put (zoomFit, 100);
     bar.removeFromLeft (10);
-    put (cutButton, 84); put (silenceButton, 76); put (keepButton, 112); put (fadeInButton, 76); put (fadeOutButton, 82);
+    put (cutButton, 84); put (silenceButton, 76); put (keepButton, 112); put (fadeInButton, 76); put (fadeOutButton, 82); put (duplicateButton, 88);
     bar.removeFromLeft (10);
     put (undoButton, 62); put (redoButton, 62);
     bar.removeFromLeft (8);
@@ -98,6 +110,7 @@ void Timeline::timerCallback()
     {
         const bool canEdit = hasSelection() && engine.getSelectedTake() >= 0 && engine.getState() != AudioEngine::State::Recording;
         for (auto* b : { &cutButton, &silenceButton, &keepButton, &fadeInButton, &fadeOutButton }) b->setEnabled (canEdit);
+        duplicateButton.setEnabled (canEdit && selTrack >= 0);
         undoButton.setEnabled (engine.canUndoEdit());
         redoButton.setEnabled (engine.canRedoEdit());
         juce::String t;
@@ -106,7 +119,10 @@ void Timeline::timerCallback()
             const double a = juce::jmin (selA, selB), b = juce::jmax (selA, selB);
             t << "Selected " << clockText (a) << " - " << clockText (b) << "  (" << juce::String (b - a, 1) << " s)";
             if (selTrack >= 0)
+            {
                 for (auto& r : rows) if (r.track == selTrack) { t << "  on " << r.name; break; }
+                t << (moving ? "  - moving " + juce::String (moveOffset >= 0 ? "+" : "") + juce::String (moveOffset, 2) + " s" : "  - drag it to move");
+            }
         }
         else t << "Drag across the lanes to select a part.";
         if (selInfo.getText() != t) selInfo.setText (t, juce::dontSendNotification);
@@ -195,6 +211,8 @@ std::vector<Timeline::Row> Timeline::buildRows() const
             const auto src = showTake && sel >= 0 && t < engine.getTakes()[sel].sources.size() ? (spasix::SourceType) engine.getTakes()[sel].sources[t]
                            : t < (int) s.tracks.size() ? s.tracks[(size_t) t].source : spasix::SourceType::Generic;
             r.colour = roleColour (src);
+            if (showTake && sel >= 0 && t < engine.getTakes()[sel].colours.size() && engine.getTakes()[sel].colours[t] != 0)
+                r.colour = juce::Colour ((juce::uint32) engine.getTakes()[sel].colours[t]);   // your own colour
         }
         r.track = t;
         r.mute = engine.getTrackSettings (t).mute;
@@ -444,6 +462,15 @@ void Timeline::paint (juce::Graphics& g)
         g.setColour (Theme::cyan);
         g.drawVerticalLine ((int) x0, band.getY(), band.getBottom());
         g.drawVerticalLine ((int) x1, band.getY(), band.getBottom());
+        if (moving)
+        {
+            // where the part will land
+            const float m0 = xForTime (juce::jmin (selA, selB) + moveOffset, laneArea), m1 = xForTime (juce::jmax (selA, selB) + moveOffset, laneArea);
+            g.setColour (Theme::gold.withAlpha (0.25f));
+            g.fillRect (juce::Rectangle<float> (m0, band.getY(), m1 - m0, band.getHeight()));
+            g.setColour (Theme::gold);
+            g.drawRect (juce::Rectangle<float> (m0, band.getY(), m1 - m0, band.getHeight()), 2.0f);
+        }
     }
 
     // ---- playhead
@@ -491,6 +518,27 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     if (i < 0 || i >= (int) rows.size()) return;
     const auto& r = rows[(size_t) i];
     if (r.live >= 0) return;   // the part being added has nothing to mute / delete yet
+    if (e.mods.isPopupMenu() && r.track >= 0 && engine.getSelectedTake() >= 0)
+    {
+        // right-click a track name: pick its colour
+        juce::PopupMenu menu;
+        menu.addSectionHeader ("Colour of " + r.name);
+        const std::pair<const char*, juce::uint32> cols[] = { { "Violet", 0xff8b5cf6 }, { "Gold", 0xffd4a537 }, { "Rose", 0xffe0457b }, { "Red", 0xffe5484d },
+                                                             { "Orange", 0xfff08c2e }, { "Green", 0xff2fb67c }, { "Teal", 0xff21b5b0 }, { "Blue", 0xff3b82f6 },
+                                                             { "Pink", 0xfff472b6 }, { "Grey", 0xff9aa0ae } };
+        int id = 1;
+        for (auto& [name, argb] : cols) menu.addColouredItem (id++, name, juce::Colour (argb), true, false);
+        menu.addSeparator();
+        menu.addItem (100, "The instrument's colour");
+        const int take = engine.getSelectedTake(), track = r.track;
+        menu.showMenuAsync ({}, [this, take, track, cols] (int res)
+        {
+            if (res >= 1 && res <= 10) engine.setTrackColour (take, track, juce::Colour (cols[res - 1].second));
+            else if (res == 100) engine.setTrackColour (take, track, juce::Colour());
+            repaint();
+        });
+        return;
+    }
     const float localX = e.position.x;
     const float buttonsLeft = headerW - 4 - 8 - 80;
     const bool onMute = localX >= buttonsLeft && localX < buttonsLeft + 26;
@@ -534,6 +582,14 @@ void Timeline::mouseDrag (const juce::MouseEvent& e)
     if (e.mouseDownPosition.x < headerW) return;
     if (! editable) { seekFrom (e); return; }
     if (! selecting && e.getDistanceFromDragStart() < 5) return;
+    // grabbed inside a selection on one track: move that part
+    if (! selecting && (moving || (hasSelection() && selTrack >= 0 && downT >= juce::jmin (selA, selB) && downT <= juce::jmax (selA, selB))))
+    {
+        moving = true;
+        moveOffset = juce::jlimit (-juce::jmin (selA, selB), lengthSec(), timeForX (e.position.x) - downT);
+        repaint();
+        return;
+    }
     selecting = true;
     selA = downT;
     selB = juce::jlimit (0.0, lengthSec(), timeForX (e.position.x));
@@ -543,6 +599,22 @@ void Timeline::mouseDrag (const juce::MouseEvent& e)
 void Timeline::mouseUp (const juce::MouseEvent& e)
 {
     if (compact || ! editable || e.mouseDownPosition.x < headerW) return;
+    if (moving)
+    {
+        moving = false;
+        if (std::abs (moveOffset) > 0.01 && selTrack >= 0)
+        {
+            TimelineEdit m;
+            m.type = TimelineEdit::Move;
+            m.start = juce::jmin (selA, selB); m.end = juce::jmax (selA, selB);
+            m.track = selTrack; m.shift = moveOffset;
+            engine.addEdit (m);
+            selA = m.start + moveOffset; selB = m.end + moveOffset;   // the part stays selected at its new place
+        }
+        moveOffset = 0;
+        repaint();
+        return;
+    }
     if (! selecting)
     {
         // a click: jump there, forget the selection

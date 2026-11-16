@@ -47,10 +47,11 @@ struct StemAudio
     Times are in seconds on the timeline as it was when the edit was made (edits apply in order). */
 struct TimelineEdit
 {
-    enum Type { Cut, Silence, KeepOnly, FadeIn, FadeOut };
+    enum Type { Cut, Silence, KeepOnly, FadeIn, FadeOut, Move, Copy };
     Type type = Cut;
     double start = 0, end = 0;
-    int track = -1;   // Silence only: one track (-1 = every track and part)
+    int track = -1;   // Silence / Move / Copy: one track (-1 = every track and part)
+    double shift = 0; // Move / Copy: how far the part goes (seconds, + later, - earlier)
 };
 
 /** One recording pass: a folder holding one dry mono WAV per track. */
@@ -71,6 +72,7 @@ struct Take
     juce::Array<int> sources;
     std::vector<Stem> stems;
     std::vector<TimelineEdit> edits;   // cut / silence / keep / fades, applied on load and export
+    juce::Array<int> colours;          // per track: your own colour (ARGB), 0 = the instrument's colour
     bool chainApplied = false, bandDone = false, exported = false;
 
     std::vector<std::optional<spasix::TakeReport>> reports;   // per track, filled by the AI coach
@@ -81,7 +83,7 @@ class AudioEngine : private juce::AudioIODeviceCallback,
                     public juce::ChangeBroadcaster
 {
 public:
-    static constexpr int maxTracks = 16;   // per song: vocals, guitars, bass, drums, keys... (each REC adds up to 8 inputs)
+    static constexpr int maxTracks = 32;   // per song: vocals, guitars, bass, drums, keys... (each REC adds up to 8 inputs)
 
     enum class State { Stopped, CountIn, Recording, Playing, SoundCheck, Calibrating };
 
@@ -214,6 +216,8 @@ public:
     void setStem (int stemIndex, const Stem& s);
     const juce::AudioBuffer<float>* getLoadedStem (int stemIndex) const;
     void saveTakeMeta (int takeIndex);
+    /** Your own colour for a track of a take (0 = back to the instrument's colour). */
+    void setTrackColour (int takeIndex, int track, juce::Colour c);
     void markTake (int takeIndex, bool chainApplied, bool bandDone, bool exported);
 
     // ------------------------------------------------ import / persistence
