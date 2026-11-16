@@ -201,6 +201,15 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     punchToggle.onClick = [this] { engine.setPunchFromPlayhead (punchToggle.getToggleState()); };
     for (auto* c : std::initializer_list<juce::Component*> { &tapButton, &signatureBox, &countInBars, &clickSound, &clickVolume, &clickLabel })
         addAndMakeVisible (c);
+    handsFreeToggle.setToggleState (Theme::settings() != nullptr && Theme::settings()->getBoolValue ("handsFree", false), juce::dontSendNotification);
+    handsFreeToggle.setTooltip ("Press REC once and just perform. When you stop playing and singing for 8 seconds, SpasiX stops by itself, "
+                                "trims the silence, cleans the take, adds your VIP presets, sets the levels, masters and exports - while you put the guitar down.");
+    handsFreeToggle.onClick = [this] { if (auto* p = Theme::settings()) p->setValue ("handsFree", handsFreeToggle.getToggleState()); };
+    addAndMakeVisible (handsFreeToggle);
+    produceButton.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.15f));
+    produceButton.setTooltip ("The AI Producer finishes this take: trims, cleans, VIP presets fitted to each track, levels, master, export (+ dry).");
+    produceButton.onClick = [this] { if (onProduce) onProduce(); };
+    addChildComponent (produceButton);
     addChildComponent (punchToggle);
     monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
     monitorToggle.onClick = [this]
@@ -249,6 +258,8 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
         else
         {
             engine.setSongName (songName.getText());
+            handsFreeHeard = false;
+            handsFreeQuietSince = juce::Time::getMillisecondCounterHiRes();
             if (! engine.startRecording())
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Can't record",
                                                         "Could not create the take folder in Documents/SpasiX Studio.");
@@ -552,6 +563,21 @@ void RecordPage::timerCallback()
     }
     captureToggle.setToggleState (engine.isCaptureComputer(), juce::dontSendNotification);
     const auto st = engine.getState();
+    // hands-free: once you've played, 8 seconds of quiet ends the take by itself
+    if (st == AudioEngine::State::Recording && handsFreeToggle.getToggleState())
+    {
+        float loudest = 0.0f;
+        for (int t = 0; t < (int) engine.getSession().tracks.size() && t < AudioEngine::maxTracks; ++t) loudest = juce::jmax (loudest, engine.getInputPeak (t));
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (loudest > juce::Decibels::decibelsToGain (-38.0f)) { handsFreeHeard = true; handsFreeQuietSince = now; }
+        else if (handsFreeHeard && now - handsFreeQuietSince > 8000.0)
+        {
+            handsFreeHeard = false;
+            handsFreeDone = true;
+            engine.stop();
+        }
+    }
+    else if (st != AudioEngine::State::Recording && st != AudioEngine::State::CountIn) handsFreeHeard = false;
     timeLabel.setText (formatTime (engine.getPositionSec()), juce::dontSendNotification);
     juce::String s;
     juce::Colour c = Theme::textDim;
@@ -674,7 +700,7 @@ void RecordPage::resized()
 
         auto toggles = c.removeFromLeft (380);
         toggles.removeFromTop (4);
-        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle, &autoPresetToggle, &captureToggle })
+        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle, &autoPresetToggle, &handsFreeToggle, &captureToggle })
         {
             t->setBounds (toggles.removeFromTop (28));
             toggles.removeFromTop (2);
@@ -734,6 +760,8 @@ void RecordPage::resized()
         const int sel = engine.getSelectedTake();
         const bool canLayer = engine.isLayerMode() || (sel >= 0 && sel < engine.getTakes().size() && ! engine.getTakes()[sel].trackFiles.isEmpty());
         layerButton.setVisible (canLayer);
+        produceButton.setVisible (canLayer && ! engine.isLayerMode());
+        if (produceButton.isVisible()) { produceButton.setBounds (tp.removeFromBottom (40)); tp.removeFromBottom (8); }
         layerButton.setButtonText (engine.isLayerMode() ? "Done adding parts" : "+ Add a part to this take");
         if (canLayer) { layerButton.setBounds (tp.removeFromBottom (40)); tp.removeFromBottom (8); }
     }

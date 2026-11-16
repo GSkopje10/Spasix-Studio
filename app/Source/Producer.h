@@ -1,0 +1,267 @@
+#pragma once
+
+#include "AudioEngine.h"
+#include "BusyOverlay.h"
+#include "ExportPlace.h"
+#include "spasix/SongPolish.h"
+#include "spasix/ToneMatch.h"
+
+/** The AI Producer: one click (or none - hands-free) from a dry take to a finished, exported song.
+    1. trims the silence before you start and after you finish (non-destructive),
+    2. cleans clicks, dropouts and hiss (the originals are kept),
+    3. puts the right preset on every track - your VIP presets first - and fits it to THIS recording,
+    4. sets the levels (vocal in front, instruments under it),
+    5. masters the song,
+    6. saves it all as a version, and exports the master + the dry version.
+    Everything runs on a background thread; the engine is only changed on the message thread. */
+class Producer
+{
+public:
+    Producer (AudioEngine& e, BusyOverlay& o) : engine (e), overlay (o) {}
+
+    bool isBusy() const { return busy; }
+
+    /** exportToo: also write the files (hands-free always does). done gets the report (message thread). */
+    void run (bool exportToo, std::function<void (const juce::String&)> done = {})
+    {
+        const int ti = engine.getSelectedTake();
+        if (busy || ti < 0 || ti >= engine.getTakes().size()) return;
+        if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
+        busy = true;
+        overlay.start ("AI Producer is making your song", true);
+        auto* self = this;
+        const int number = engine.getTakes()[ti].number;
+        juce::Thread::launch ([self, exportToo, done, number]
+        {
+            const auto report = self->work (number, exportToo);
+            juce::MessageManager::callAsync ([self, report, done]
+            {
+                self->busy = false;
+                const bool ok = ! report.startsWith ("Stopped");
+                self->overlay.finish (ok, report, false);
+                if (done) done (report);
+            });
+        });
+    }
+
+private:
+    using S = spasix::SourceType;
+
+    /** Runs f on the message thread and waits for it. */
+    static void onMessageThread (std::function<void()> f)
+    {
+        auto ev = std::make_shared<juce::WaitableEvent>();
+        juce::MessageManager::callAsync ([f, ev] { f(); ev->signal(); });
+        ev->wait (60000);
+    }
+
+    int indexOf (int number) const
+    {
+        for (int i = 0; i < engine.getTakes().size(); ++i) if (engine.getTakes()[i].number == number) return i;
+        return -1;
+    }
+
+    static std::vector<float> readMono (const juce::File& f, double& fs)
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (f) };
+        if (rd == nullptr) return {};
+        fs = rd->sampleRate;
+        juce::AudioBuffer<float> b ((int) rd->numChannels, (int) rd->lengthInSamples);
+        rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+        std::vector<float> x ((size_t) b.getNumSamples());
+        for (int c = 0; c < b.getNumChannels(); ++c)
+            for (int i = 0; i < b.getNumSamples(); ++i) x[(size_t) i] += b.getSample (c, i) / (float) b.getNumChannels();
+        return x;
+    }
+
+    /** The preset for a track: your VIP ones first, picked by the song's feel; the instrument's own otherwise. */
+    static const spasix::Preset* presetFor (S source, double bpm)
+    {
+        const bool slow = bpm > 0 && bpm < 85, fast = bpm >= 115;
+        const char* name = nullptr;
+        switch (source)
+        {
+            case S::Vocal:            name = slow ? "VIP Vocal - Warm Ballad" : fast ? "VIP Vocal - Clear Pop" : "VIP Vocal - Natural Depth"; break;
+            case S::AcousticGuitarDI:
+            case S::AcousticGuitarMic:   // your takes are often marked "mic" while the guitar is on its pickup: the VIP fit adapts either way
+                                      name = slow ? "VIP Guitar - Warm Ballad" : fast ? "VIP Guitar - Bright Strum" : "VIP Guitar - Real Acoustic"; break;
+            case S::OneMicCombined:   name = "Signature Unplugged Deep"; break;
+            default: break;
+        }
+        if (name != nullptr)
+            for (const auto& p : spasix::presetLibrary()) if (p.name == name) return &p;
+        return spasix::presetForStyle (source, slow ? spasix::SoundStyle::Ballad : fast ? spasix::SoundStyle::Pop : spasix::SoundStyle::Acoustic);
+    }
+
+    /** Studio-standard loudness of the playing / singing parts, per kind of track (dB RMS). */
+    static float levelTarget (S s)
+    {
+        switch (s)
+        {
+            case S::Vocal: case S::OneMicCombined: case S::PhoneOrLaptopMic: return -18.0f;
+            case S::BackingVocal: return -24.0f;
+            case S::Drums:        return -20.0f;
+            case S::Bass:         return -21.5f;
+            case S::Keys:         return -23.0f;
+            case S::Horns:        return -22.0f;
+            default:              return -21.0f;   // guitars and anything else: just under the voice
+        }
+    }
+
+    static float activeRmsDb (const std::vector<float>& x, double fs)
+    {
+        const int block = juce::jmax (1, (int) (fs * 0.05));
+        std::vector<double> p;
+        for (size_t s = 0; s + (size_t) block <= x.size(); s += (size_t) block)
+        {
+            double e = 0;
+            for (int i = 0; i < block; ++i) e += (double) x[s + (size_t) i] * x[s + (size_t) i];
+            p.push_back (e / block);
+        }
+        if (p.empty()) return -100.0f;
+        const double peak = *std::max_element (p.begin(), p.end());
+        double sum = 0; int n = 0;
+        for (auto v : p) if (v > peak * 0.001) { sum += v; ++n; }
+        return n > 0 && sum > 0 ? (float) (10.0 * std::log10 (sum / n)) : -100.0f;
+    }
+
+    juce::String work (int number, bool exportToo)
+    {
+        juce::StringArray done;
+        auto progress = [this] (float p, const juce::String& what) { overlay.setProgress (p, what); return overlay.keepGoing(); };
+        int ti = indexOf (number);
+        if (ti < 0) return "Stopped - the take is gone.";
+        auto take = engine.getTakes()[ti];
+        const bool recorded = ! take.trackFiles.isEmpty();
+
+        if (recorded)
+        {
+            // ---- 1. trim the silence before the first note and after the last one
+            if (! progress (0.02f, "Listening for where the song starts and ends...")) return "Stopped.";
+            if (take.edits.empty())
+            {
+                double first = 1e9, last = 0, fs = 48000.0, len = 0;
+                for (auto& f : take.trackFiles)
+                {
+                    const auto x = readMono (f, fs);
+                    len = juce::jmax (len, (double) x.size() / fs);
+                    for (size_t i = 0; i < x.size(); ++i) if (std::abs (x[i]) > 0.02f) { first = juce::jmin (first, (double) i / fs); break; }
+                    for (size_t i = x.size(); i-- > 0;) if (std::abs (x[i]) > 0.02f) { last = juce::jmax (last, (double) i / fs); break; }
+                }
+                if (first < 1e8 && first > 1.5)
+                {
+                    onMessageThread ([this, first] { TimelineEdit e; e.type = TimelineEdit::Cut; e.start = 0; e.end = first - 0.4; engine.addEdit (e); });
+                    done.add ("Trimmed " + juce::String (first - 0.4, 1) + " s of silence before you start");
+                    last -= first - 0.4; len -= first - 0.4;
+                }
+                if (last > 0 && len - last > 4.0)
+                {
+                    onMessageThread ([this, last, len] { TimelineEdit e; e.type = TimelineEdit::Cut; e.start = last + 2.5; e.end = len; engine.addEdit (e); });
+                    done.add ("Trimmed the silence after the last note");
+                }
+            }
+
+            // ---- 2. clean-up
+            if (! progress (0.08f, "Cleaning clicks, dropouts and hiss (your originals are kept)...")) return "Stopped.";
+            ti = indexOf (number);
+            const auto cleaned = engine.repairTake (ti, 0.5f, [&] (float p, const juce::String& w) { return progress (0.08f + 0.22f * p, w); });
+            if (cleaned.startsWith ("Stopped")) return "Stopped.";
+            onMessageThread ([this, number] { engine.reloadTake (number); });
+            done.add ("Clean-up: " + cleaned.upToFirstOccurrenceOf ("\n", false, false));
+
+            // ---- 3 + 4. presets fitted to each recording, and levels
+            ti = indexOf (number);
+            if (ti < 0) return "Stopped - the take is gone.";
+            take = engine.getTakes()[ti];
+            const int tracks = juce::jmin ((int) AudioEngine::maxTracks, take.trackFiles.size());
+            for (int t = 0; t < tracks; ++t)
+            {
+                const auto source = t < take.sources.size() ? (S) take.sources[t] : S::Generic;
+                const auto name = t < take.trackNames.size() ? take.trackNames[t] : juce::String ("Track ") + juce::String (t + 1);
+                if (! progress (0.32f + 0.38f * (float) t / (float) juce::jmax (1, tracks), "Finding the best sound for " + name + "...")) return "Stopped.";
+                double fs = 48000.0;
+                const auto x = readMono (take.trackFiles[t], fs);
+                if (x.empty()) continue;
+                const auto* preset = presetFor (source, take.bpm);
+                auto s = preset != nullptr ? preset->settings : spasix::ChannelSettings();
+                const auto fit = juce::String (spasix::fitToneToRecording (s, x, fs, source));
+                // natural space: a starting point, not a cathedral
+                s.reverbSend = juce::jmin (s.reverbSend, 0.30f);
+                for (auto& m : s.inserts) if (m.type == spasix::ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
+                const float rms = activeRmsDb (x, fs);
+                const float fader = rms > -90.0f ? juce::jlimit (-12.0f, 12.0f, std::round ((levelTarget (source) - rms) * 2.0f) / 2.0f) : 0.0f;
+                const auto presetName = preset != nullptr ? juce::String (preset->name) : juce::String ("Clean");
+                onMessageThread ([this, t, s, fader, presetName]
+                {
+                    const auto cur = engine.getTrackSettings (t);
+                    auto r = spasix::toRack (s);
+                    r.faderDb = fader; r.pan = cur.pan; r.mute = cur.mute;
+                    r.chainName = presetName.toStdString();
+                    engine.setTrackSettings (t, r);
+                });
+                done.add (name + ": " + presetName + (fit.isNotEmpty() ? " (fitted: " + fit + ")" : juce::String())
+                          + ", level " + (fader >= 0 ? "+" : "") + juce::String (fader, 1) + " dB");
+            }
+        }
+
+        // ---- 5. master
+        if (! progress (0.72f, "Mastering: loudness, tone, glue, width...")) return "Stopped.";
+        ti = indexOf (number);
+        {
+            const auto mix = engine.renderMix (ti);
+            if (mix.getNumSamples() > 0)
+            {
+                std::vector<std::string> why;
+                const auto target = engine.getMasterSettings().target;
+                auto m = spasix::suggestMaster (mix.getReadPointer (0), mix.getReadPointer (mix.getNumChannels() > 1 ? 1 : 0), mix.getNumSamples(),
+                                                engine.getSampleRate(), target, why);
+                m.customLufs = engine.getMasterSettings().customLufs;
+                onMessageThread ([this, m] { engine.setMasterSettings (m); engine.setMasterPreview (true); });
+                done.add ("Mastered for " + juce::String (spasix::toString (target)));
+            }
+        }
+
+        // ---- 6. keep it as a version
+        onMessageThread ([this, number]
+        {
+            const int i = indexOf (number);
+            if (i >= 0) engine.saveVersion (i, "AI Producer: " + engine.describeCurrentSound(), true);
+        });
+
+        // ---- 7. export
+        if (exportToo)
+        {
+            if (! progress (0.80f, "Exporting the finished song and the dry version...")) return "Stopped.";
+            ti = indexOf (number);
+            AudioEngine::ExportOptions o;
+            o.what = AudioEngine::ExportOptions::What::Master;
+            o.wav = true; o.mp3 = true;
+            auto res = engine.exportTake (ti, o, [&] (float p, const juce::String& w) { return progress (0.80f + 0.12f * p, w); });
+            if (! res.ok) return res.message.isNotEmpty() ? res.message : juce::String ("Stopped.");
+            if (recorded)
+            {
+                auto d = o;
+                d.what = AudioEngine::ExportOptions::What::Dry;
+                const auto dry = engine.exportTake (ti, d, [&] (float p, const juce::String& w) { return progress (0.92f + 0.06f * p, w); });
+                for (auto& f : dry.files) res.files.add (f);
+            }
+            const auto dest = ExportPlace::mode() == ExportPlace::Folder ? ExportPlace::folder() : juce::File();
+            const auto copied = ExportPlace::copyTo (res.files, dest);
+            juce::String files;
+            for (auto& f : res.files) files << "   " << f.getFileName() << "\n";
+            done.add ("Exported (" + juce::String (res.master.lufsAfter, 1) + " LUFS):\n" + files.trimEnd());
+            if (copied.isNotEmpty()) done.add (copied);
+        }
+        progress (1.0f, "Done.");
+
+        juce::String report = "YOUR SONG IS PRODUCED\n\n";
+        for (auto& d : done) report << "- " << d << "\n";
+        report << "\nPress Play to hear it. Everything is undoable: your dry recordings never change, and the Pool keeps every version.";
+        return report;
+    }
+
+    AudioEngine& engine;
+    BusyOverlay& overlay;
+    bool busy = false;
+};

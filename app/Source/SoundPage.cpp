@@ -547,6 +547,11 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     cleanButton.setTooltip ("Removes clicks, short dropouts and background hiss / hum from your recorded tracks - "
                             "without changing your voice or guitar. The untouched originals are kept.");
     cleanButton.onClick = [this] { cleanUp(); };
+    produceButton.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.15f));
+    produceButton.setTooltip ("One click and the AI does the studio work: trims the silence, cleans clicks and hiss, puts your VIP presets on every track "
+                              "(fitted to this recording), sets the levels, masters the song and exports it with a dry copy. Everything stays undoable.");
+    produceButton.onClick = [this] { if (onProduce) onProduce(); };
+    addAndMakeVisible (produceButton);
     restoreButton.setTooltip ("Puts your untouched original recordings back (undo the clean-up).");
     restoreButton.onClick = [this]
     {
@@ -1730,6 +1735,8 @@ void SoundPage::resized()
         stopButton.setVisible (false);
         for (auto* b : { &original, &improved, &mastered }) { b->setBounds (h.removeFromLeft (112).reduced (0, 3)); h.removeFromLeft (4); }
         h.removeFromLeft (10);
+        produceButton.setBounds (h.removeFromLeft (230).reduced (0, 2));
+        h.removeFromLeft (10);
         importButton.setVisible (songMode);
         checkButton.setVisible (! songMode);
         if (songMode) { importButton.setBounds (h.removeFromRight (220).reduced (0, 3)); h.removeFromRight (8); }
@@ -1830,4 +1837,12 @@ void SoundPage::resized()
         browser.setBounds (p);
     }
     overlay.setBounds (getLocalBounds());
+}
+
+void SoundPage::refreshAfterProducer()
+{
+    for (auto* c : cards) c->refresh();
+    rebuildModules();
+    resized();
+    repaint();
 }

@@ -135,6 +135,9 @@ MainComponent::MainComponent()
     updateButton.onClick = [this] { installUpdate(); };
     addChildComponent (updateButton);
     addChildComponent (updateOverlay);
+    addChildComponent (producerOverlay);
+    sound.onProduce = [this] { runProducer (true); };
+    record.onProduce = [this] { runProducer (true); };
     // look for a newer version a few seconds after start
     juce::Timer::callAfterDelay (4000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->checkForUpdate (false); });
 
@@ -276,6 +279,20 @@ void MainComponent::requestQuit (std::function<void()> quit)
     }), true);
 }
 
+void MainComponent::runProducer (bool exportToo)
+{
+    if (producer.isBusy() || engine.getSelectedTake() < 0) return;
+    producerOverlay.setBounds (getLocalBounds());
+    producerOverlay.toFront (false);
+    juce::Component::SafePointer<MainComponent> safe (this);
+    producer.run (exportToo, [safe] (const juce::String&)
+    {
+        if (safe == nullptr) return;
+        safe->engine.setFxBypass (false);
+        safe->sound.refreshAfterProducer();
+    });
+}
+
 void MainComponent::checkForUpdate (bool userAsked)
 {
     if (Updater::thisBuild() == 0) { home.setUpdateStatus ("a test build - it doesn't update itself", false); return; }
@@ -313,6 +330,7 @@ void MainComponent::installUpdate()
     engine.stop();
     engine.saveMix();
     updateOverlay.setBounds (getLocalBounds());
+    updateOverlay.toFront (false);
     updateOverlay.start ("Updating SpasiX", false);
     updateOverlay.setProgress (0.0f, "Downloading the new version... your songs, presets and settings stay exactly where they are.");
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -459,7 +477,8 @@ void MainComponent::timerCallback()
         autoNote.clear();
         if (mode == Mode::Record)
         {
-            if (props().getBoolValue ("autoPreset", true)) sound.autoPickTake();   // also sets the levels
+            if (record.takeHandsFreeDone()) runProducer (true);                  // hands-free: the AI Producer finishes the song
+            else if (props().getBoolValue ("autoPreset", true)) sound.autoPickTake();   // also sets the levels
             else sound.autoLevel (true);                                         // every take starts at the standard level
         }
     }
@@ -641,6 +660,7 @@ void MainComponent::resized()
     h.removeFromRight (162 + 122);
     if (updateButton.isVisible()) { updateButton.setBounds (saveButton.getBounds().translated (-200, 0).withWidth (190)); h.removeFromRight (200); }
     updateOverlay.setBounds (getLocalBounds());
+    producerOverlay.setBounds (getLocalBounds());
     deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
 
     auto t2 = transport.reduced (16, 10);

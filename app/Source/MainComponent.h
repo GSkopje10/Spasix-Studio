@@ -5,6 +5,7 @@
 #include "PoolPage.h"
 #include "Updater.h"
 #include "BusyOverlay.h"
+#include "Producer.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
@@ -141,7 +142,9 @@ private:
     juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" }, updateButton { "Update available" };
     void checkForUpdate (bool userAsked);
     void installUpdate();
-    BusyOverlay updateOverlay;
+    BusyOverlay updateOverlay, producerOverlay;
+    Producer producer { engine, producerOverlay };
+    void runProducer (bool exportToo);
     juce::TextButton recButton { "REC" }, playButton { "Play" }, stopButton { "Stop" };
     juce::Label transportInfo, deviceInfo, nextText, volumeLabel { {}, "VOLUME" };
     juce::Slider volume;

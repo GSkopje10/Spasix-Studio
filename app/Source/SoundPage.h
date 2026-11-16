@@ -28,6 +28,8 @@ public:
     void importSong();
     void showSong (const juce::File& file);
     std::function<void()> onAICheck;     // record mode: the AI coach for the take
+    std::function<void()> onProduce;     // the AI Producer: clean, presets, levels, master, export
+    void refreshAfterProducer();
     std::function<void()> onImported;    // song mode: a song was imported
     std::function<void (const juce::String&)> onAutoPicked;
 
@@ -122,6 +124,7 @@ private:
     void saveProfileAs();
     void profileMenu();   // the AI applies several presets at once: save one version, not one per track
     juce::ToggleButton bleedToggle { "Experimental: remove guitar from vocal mic" };
+    juce::TextButton produceButton { "AI PRODUCER - do it all" };
     juce::TextButton levelButton { "AI: perfect levels" }, bvButton { "AI backing vocals" }, checkButton { "AI check my take" }, importButton { "Import a song or video..." };
 
     juce::Component trackHolder;

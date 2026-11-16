@@ -168,6 +168,11 @@ private:
     Timeline timeline { engine };
     juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Remove from this list" }, newRecording { "+ New recording" }, swapTake { "Swap vocal <-> guitar on this take" };
     juce::TextButton layerButton { "+ Add a part to this take" };
+    // hands-free: REC once, play, walk away - SpasiX stops after the song and the AI Producer finishes it
+    juce::ToggleButton handsFreeToggle { "Hands-free: stop by itself when I stop playing, then the AI produces & exports" };
+    juce::TextButton produceButton { "AI PRODUCER - finish this take" };
+    bool handsFreeHeard = false, handsFreeDone = false;
+    double handsFreeQuietSince = 0;
     // click & tempo
     juce::TextButton tapButton { "Tap tempo" };
     juce::ComboBox signatureBox, countInBars, clickSound;
@@ -188,6 +193,9 @@ public:
     void visibilityChanged() override;
     void checkInputs();
     std::function<void (const juce::File& wholeSong)> onImported;   // after a successful import; the file when it was one finished song
+    std::function<void()> onProduce;                                // the AI Producer on the selected take
+    /** True once after a hands-free take stopped by itself (the main window then runs the AI Producer). */
+    bool takeHandsFreeDone()                                        { const bool d = handsFreeDone; handsFreeDone = false; return d; }
 private:
     void deleteTake();
     juce::ListBox takeList;
