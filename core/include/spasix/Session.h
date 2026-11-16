@@ -42,7 +42,8 @@ enum class RecordingMode
     OneMic,       // One studio mic captures the whole performance (vocal + guitar together).
     QuickSketch,  // Phone / laptop mic, for capturing ideas fast.
     VocalOnly,    // Just the voice (e.g. over a backing / karaoke track)
-    GuitarOnly    // Just the guitar
+    GuitarOnly,   // Just the guitar
+    Band          // Full studio: any instruments, as many tracks as you need (record together, then add parts)
 };
 
 /** One-word sound style that picks a matching preset for every track. */

@@ -98,7 +98,7 @@ private:
     PlacementCoach coach { engine };
     bool detecting = false;
     void swapInputs();
-    juce::TextButton addButton { "+ Add instrument line" }, soundCheckButton { "Sound Check (6 s)" };
+    juce::TextButton addButton { "+ Add track" }, soundCheckButton { "Sound Check (6 s)" };
     juce::TextEditor checkResults, tips;
     juce::Rectangle<int> devicePanel, routingPanel, tipsPanel;
 

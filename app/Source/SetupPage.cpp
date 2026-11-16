@@ -37,9 +37,10 @@ void ModeCard::paint (juce::Graphics& g)
     inner.removeFromTop (6);
     g.setColour (selected ? accent : Theme::text);
     g.setFont (Theme::display (19.0f));
-    const char* title = mode == RecordingMode::SplitRig ? "Vocals + Guitar" : mode == RecordingMode::VocalOnly ? "Vocals only"
+    const char* title = mode == RecordingMode::Band ? "Full studio / band" : mode == RecordingMode::SplitRig ? "Vocals + Guitar" : mode == RecordingMode::VocalOnly ? "Vocals only"
                       : mode == RecordingMode::GuitarOnly ? "Guitar only" : mode == RecordingMode::OneMic ? "One mic for both" : "Quick idea";
-    const char* sub = mode == RecordingMode::SplitRig ? "Vocal mic and guitar on two Scarlett inputs - two clean tracks"
+    const char* sub = mode == RecordingMode::Band ? "Any instruments, as many tracks as you need - record together, then add parts"
+                    : mode == RecordingMode::SplitRig ? "Vocal mic and guitar on two Scarlett inputs - two clean tracks"
                     : mode == RecordingMode::VocalOnly ? "Just your voice (or sing over a backing track)"
                     : mode == RecordingMode::GuitarOnly ? "Just the guitar - add vocals in the next take"
                     : mode == RecordingMode::OneMic ? "Voice and guitar together on one mic"
@@ -191,7 +192,7 @@ static int sessionSignature (const SessionSetup& s)
 
 SetupPage::SetupPage (AudioEngine& e) : engine (e)
 {
-    for (auto m : { RecordingMode::SplitRig, RecordingMode::VocalOnly, RecordingMode::GuitarOnly, RecordingMode::OneMic, RecordingMode::QuickSketch })
+    for (auto m : { RecordingMode::Band, RecordingMode::SplitRig, RecordingMode::VocalOnly, RecordingMode::GuitarOnly, RecordingMode::OneMic, RecordingMode::QuickSketch })
     {
         auto* c = cards.add (new ModeCard (m));
         c->onClick = [this, m] { selectMode (m); };
@@ -505,7 +506,15 @@ void SetupPage::rebuildRows()
             row->input.addItem (juce::String (i + 1) + ": " + inputs[i] + (taken ? "  (in use)" : ""), i + 1);
             row->input.setItemEnabled (i + 1, ! taken);
         }
-        row->input.setSelectedId (tr.inputChannel + 1, juce::dontSendNotification);
+        {
+            bool instTaken = false;
+            for (int o = 0; o < (int) s.tracks.size(); ++o)
+                if (o != t && s.tracks[(size_t) o].inputChannel == AudioEngine::instrumentInput) instTaken = true;
+            row->input.addSeparator();
+            row->input.addItem ("SpasiX instrument (piano, bass, drums...)" + juce::String (instTaken ? "  (in use)" : ""), 5000);
+            row->input.setItemEnabled (5000, ! instTaken);
+        }
+        row->input.setSelectedId (tr.inputChannel == AudioEngine::instrumentInput ? 5000 : tr.inputChannel + 1, juce::dontSendNotification);
 
         std::vector<SourceType> options;
         if (tr.source == SourceType::OneMicCombined)
@@ -534,8 +543,9 @@ void SetupPage::rebuildRows()
         row->remove.setVisible (removable);
     }
 
-    const bool canAdd = s.mode != RecordingMode::OneMic && s.mode != RecordingMode::QuickSketch
-                     && (int) s.tracks.size() < juce::jmin (AudioEngine::maxTracks, juce::jmax (2, inputs.size()));
+    const bool canAdd = s.mode == RecordingMode::Band ? (int) s.tracks.size() < AudioEngine::maxTracks
+                      : s.mode != RecordingMode::OneMic && s.mode != RecordingMode::QuickSketch
+                        && (int) s.tracks.size() < juce::jmin (AudioEngine::maxTracks, juce::jmax (2, inputs.size()));
     addButton.setVisible (canAdd);
 
     bool hasVocal = false, hasRef = false;
@@ -559,7 +569,8 @@ void SetupPage::applyRouting()
     auto s = engine.getSession();
     for (int t = 0; t < rows.size() && t < (int) s.tracks.size(); ++t)
     {
-        s.tracks[(size_t) t].inputChannel = juce::jmax (0, rows[t]->input.getSelectedId() - 1);
+        s.tracks[(size_t) t].inputChannel = rows[t]->input.getSelectedId() == 5000 ? AudioEngine::instrumentInput
+                                                                                   : juce::jmax (0, rows[t]->input.getSelectedId() - 1);
         if (rows[t]->source.getSelectedId() > 0)
         {
             const auto was = s.tracks[(size_t) t].source;
@@ -623,11 +634,21 @@ void SetupPage::addInstrument()
     tr.name = guitars == 0 ? "Guitar" : "Instrument " + std::to_string (s.tracks.size() + 1);
     tr.inputChannel = free;
     tr.source = guitars == 0 ? SourceType::AcousticGuitarDI : SourceType::Generic;
+    // every interface input already has a track: the new one plays a SpasiX instrument (if that's free)
+    bool instrumentUsed = false;
+    for (auto& t : s.tracks) instrumentUsed |= t.inputChannel == AudioEngine::instrumentInput;
+    if (free >= engine.getInputChannelNames().size() && ! instrumentUsed)
+    {
+        tr.inputChannel = AudioEngine::instrumentInput;
+        tr.source = SourceType::Keys;
+        tr.name = "Keys";
+    }
     tr.isBleedReference = ! hasRef && guitars == 0;
     s.tracks.push_back (tr);
 
-    // a vocal plus instrument lines is a Split Rig session
+    // a vocal plus instrument lines is a Split Rig session; more than two tracks is the full studio
     if (s.mode == RecordingMode::VocalOnly) s.mode = RecordingMode::SplitRig;
+    if (s.tracks.size() > 2 && s.mode != RecordingMode::Band) s.mode = RecordingMode::Band;
     engine.setSession (s);
     syncFromEngine();
 }
@@ -784,6 +805,14 @@ juce::String SetupPage::tipsFor (RecordingMode m) const
                    "3.  Singing over a backing / karaoke track? Load it in the Record tab - you'll hear it while you sing and it's mixed into the final song.\n"
                    "4.  Sing 5-10 cm from an SM7B (closer = warmer and bassier).\n"
                    "5.  Press Sound Check and sing your loudest line.";
+        case RecordingMode::Band:
+            return "FULL STUDIO / BAND\n"
+                   "1.  Plug in what you play now - one instrument per input (a Scarlett 2i2 has 2, a 4i4 has 4, bigger interfaces more).\n"
+                   "2.  Press 'Detect my instruments': SpasiX hears what's on each input and makes a track for it. Or set each line by hand below.\n"
+                   "3.  '+ Add track' for more lines - an input, or 'SpasiX instrument' (piano, bass, drums played in SpasiX).\n"
+                   "4.  Record. Then on the Record tab, '+ Add a part to this take' records the next instrument while you hear the others - "
+                   "bass, keys, drums, sax, harmonies, up to " + juce::String (AudioEngine::maxTracks) + " tracks per song.\n"
+                   "5.  Sound tab: every track gets its own presets. AI PRODUCER mixes, masters and exports the whole band.";
         case RecordingMode::GuitarOnly:
             return "GUITAR ONLY\n"
                    "1.  Electric or acoustic with a pickup -> Input 1 with a jack cable, press INST.\n"
@@ -809,7 +838,7 @@ void SetupPage::paint (juce::Graphics& g)
 void SetupPage::resized()
 {
     auto r = getLocalBounds().reduced (16);
-    auto cardsRow = r.removeFromTop (juce::jmin (210, r.getHeight() / 4));
+    auto cardsRow = r.removeFromTop (juce::jmin (190, r.getHeight() / 5));
     const int cw = cardsRow.getWidth() / juce::jmax (1, cards.size());
     for (auto* c : cards) c->setBounds (cardsRow.removeFromLeft (cw));
     r.removeFromTop (10);
@@ -849,24 +878,29 @@ void SetupPage::resized()
     {
         auto p = routingPanel.reduced (20, 14);
         p.removeFromTop (34);
+        // with many tracks the lines get slimmer so the buttons below always fit
+        const int lineH = juce::jlimit (24, 32, (p.getHeight() - 34 - 34 - 34 - 30) / juce::jmax (1, rows.size()) - 4);
         for (auto* row : rows)
         {
-            auto line = p.removeFromTop (32);
+            auto line = p.removeFromTop (lineH);
             row->name.setBounds (line.removeFromLeft (120));
             row->input.setBounds (line.removeFromLeft (230).reduced (4, 2));
             row->source.setBounds (line.removeFromLeft (220).reduced (4, 2));
             row->remove.setBounds (line.removeFromRight (30).reduced (2));
             row->meter->setBounds (line.reduced (8, 10));
-            p.removeFromTop (6);
+            p.removeFromTop (4);
         }
+        p.removeFromTop (4);
         {
-            auto scanRow = p.removeFromTop (34);
-            scanButton.setBounds (scanRow.removeFromLeft (juce::jmin (330, scanRow.getWidth())));
+            // row 1: build the session; row 2: check it
+            auto actions = p.removeFromTop (34);
+            scanButton.setBounds (actions.removeFromLeft (juce::jmin (300, actions.getWidth() / 2)));
+            actions.removeFromLeft (10);
+            if (addButton.isVisible()) addButton.setBounds (actions.removeFromLeft (juce::jmin (200, actions.getWidth())));
             p.removeFromTop (8);
         }
         auto actions = p.removeFromTop (34);
-        if (addButton.isVisible()) { addButton.setBounds (actions.removeFromLeft (200)); actions.removeFromLeft (10); }
-        soundCheckButton.setBounds (actions.removeFromLeft (180));
+        soundCheckButton.setBounds (actions.removeFromLeft (170));
         actions.removeFromLeft (10);
         if (swapButton.isVisible()) { swapButton.setBounds (actions.removeFromLeft (juce::jmin (300, actions.getWidth()))); actions.removeFromLeft (10); }
         if (detectButton.isVisible()) detectButton.setBounds (actions.removeFromLeft (juce::jmin (190, actions.getWidth())));

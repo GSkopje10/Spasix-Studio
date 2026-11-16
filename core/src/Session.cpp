@@ -41,6 +41,7 @@ const char* toString (RecordingMode m)
         case RecordingMode::QuickSketch: return "Quick Sketch";
         case RecordingMode::VocalOnly:   return "Vocal Only";
         case RecordingMode::GuitarOnly:  return "Guitar Only";
+        case RecordingMode::Band:        return "Full Studio";
     }
     return "";
 }
@@ -61,6 +62,9 @@ const char* describe (RecordingMode m)
             return "Just your voice - sing over your own guitar later, or over a backing / karaoke track.";
         case RecordingMode::GuitarOnly:
             return "Just the guitar - lay down the music first, add vocals in the next take.";
+        case RecordingMode::Band:
+            return "The full studio: any instruments on any inputs, as many tracks as you need. Record what's plugged in together, "
+                   "then add more parts on top (bass, keys, drums, harmonies) - each one its own track.";
     }
     return "";
 }
@@ -90,6 +94,11 @@ SessionSetup SessionSetup::defaultsFor (RecordingMode mode, SourceType guitarTyp
             break;
         case RecordingMode::GuitarOnly:
             s.tracks.push_back ({ "Guitar", 0, guitarType, false });
+            s.bleedCancel = false;
+            break;
+        case RecordingMode::Band:
+            s.tracks.push_back ({ "Lead Vocal", vocalIn, SourceType::Vocal, false });
+            s.tracks.push_back ({ "Guitar", guitarIn, guitarType, false });
             s.bleedCancel = false;
             break;
     }

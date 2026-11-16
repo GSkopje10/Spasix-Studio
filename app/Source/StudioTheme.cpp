@@ -75,6 +75,7 @@ namespace Theme
             case spasix::RecordingMode::QuickSketch: return Icon::Phone;
             case spasix::RecordingMode::VocalOnly:   return Icon::Mic;
             case spasix::RecordingMode::GuitarOnly:  return Icon::Guitar;
+            case spasix::RecordingMode::Band:        return Icon::MicAndGuitar;
         }
         return Icon::Mic;
     }
@@ -88,6 +89,7 @@ namespace Theme
             case spasix::RecordingMode::QuickSketch: return cyan;
             case spasix::RecordingMode::VocalOnly:   return magenta;
             case spasix::RecordingMode::GuitarOnly:  return green;
+            case spasix::RecordingMode::Band:        return gold;
         }
         return violet;
     }
