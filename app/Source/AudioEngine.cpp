@@ -3,6 +3,26 @@
 #include "SettingsIO.h"
 #include "spasix/Repair.h"
 
+#if JUCE_WINDOWS
+extern "C" __declspec(dllimport) int __stdcall CreateHardLinkW (const wchar_t*, const wchar_t*, void*);
+#else
+ #include <unistd.h>
+#endif
+
+namespace
+{
+    /** A second name for the same file (no extra disk space) - or a copy where the drive can't do that. */
+    bool linkOrCopy (const juce::File& src, const juce::File& dst)
+    {
+       #if JUCE_WINDOWS
+        if (CreateHardLinkW (dst.getFullPathName().toWideCharPointer(), src.getFullPathName().toWideCharPointer(), nullptr) != 0) return true;
+       #else
+        if (::link (src.getFullPathName().toRawUTF8(), dst.getFullPathName().toRawUTF8()) == 0) return true;
+       #endif
+        return src.copyFileTo (dst);
+    }
+}
+
 using namespace spasix;
 
 namespace
@@ -867,6 +887,7 @@ void AudioEngine::finishRecording()
     takes.add (pendingTake);
     sessionTakes.addIfNotAlreadyThere (pendingTake.number);
     selectTake (takes.size() - 1);
+    syncDryFolder();
     ++finishedTakes;
     finishComputerCapture (takes.size() - 1);
 
@@ -1190,7 +1211,42 @@ void AudioEngine::scanTakesOnDisk()
         t.reports.resize ((size_t) t.trackFiles.size());
         takes.add (t);
     }
+    syncDryFolder();
     sendChangeMessage();
+}
+
+juce::File AudioEngine::getDryFolder() const { return getSongFolder().getChildFile ("Dry Original Recordings"); }
+
+void AudioEngine::syncDryFolder()
+{
+    // every recorded take, exactly as recorded, under one easy folder: "Take 3 - Lead Vocal.wav".
+    // Hard links on NTFS: the same file under a second name, so it costs no extra disk space.
+    std::vector<std::pair<juce::File, juce::File>> todo;
+    juce::Array<int> numbers;
+    const auto dry = getDryFolder();
+    for (int i = 0; i < takes.size(); ++i)
+    {
+        numbers.add (takes[i].number);
+        for (auto& f : dryOriginals (i))
+            if (f.existsAsFile())
+                todo.push_back ({ f, dry.getChildFile ("Take " + juce::String (takes[i].number) + " - " + f.getFileName()) });
+    }
+    juce::Thread::launch ([todo, numbers, dry]
+    {
+        if (! todo.empty()) dry.createDirectory();
+        // takes that were deleted: their dry files go too (a new take may get the same number later)
+        for (auto& f : dry.findChildFiles (juce::File::findFiles, false, "Take *.wav"))
+        {
+            const int n = f.getFileName().fromFirstOccurrenceOf ("Take ", false, false).upToFirstOccurrenceOf (" ", false, false).getIntValue();
+            if (n > 0 && ! numbers.contains (n)) f.deleteFile();
+        }
+        for (auto& [src, dst] : todo)
+        {
+            if (dst.existsAsFile() && dst.getSize() == src.getSize()) continue;
+            dst.deleteFile();
+            linkOrCopy (src, dst);
+        }
+    });
 }
 
 bool AudioEngine::selectTake (int index)

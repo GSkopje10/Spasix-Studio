@@ -47,6 +47,17 @@ public:
         themeBox.setTooltip ("The colours of your studio. SpasiX restarts to switch.");
         themeBox.onChange = [this] { if (onTheme) onTheme (themeBox.getSelectedItemIndex()); };
         addAndMakeVisible (themeBox);
+        versionLabel.setFont (Theme::font (12.5f, true));
+        versionLabel.setColour (juce::Label::textColourId, Theme::textDim);
+        versionLabel.setText ("SpasiX Studio " + Updater::versionText(), juce::dontSendNotification);
+        addAndMakeVisible (versionLabel);
+        updateCheck.setTooltip ("Looks for a newer SpasiX. If there is one, one click installs it - your songs and settings stay.");
+        updateCheck.onClick = [this]
+        {
+            auto& action = updateReady ? onInstallUpdate : onCheckUpdates;
+            if (action) action();
+        };
+        addAndMakeVisible (updateCheck);
         startTimerHz (30);
     }
     void paint (juce::Graphics&) override;
@@ -56,12 +67,23 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     std::function<void (int choice)> onChoose;   // 0 record, 1 sing over a song, 2 import, 3 the Pool
     std::function<void (int theme)> onTheme;
+    std::function<void()> onCheckUpdates, onInstallUpdate;
+    /** Shown next to the version: "up to date", "checking...", or a newer version ready (the button then installs it). */
+    void setUpdateStatus (const juce::String& status, bool newerReady, const juce::String& newTag = {})
+    {
+        updateReady = newerReady;
+        versionLabel.setText ("SpasiX Studio " + Updater::versionText() + (status.isNotEmpty() ? "   -   " + status : juce::String()), juce::dontSendNotification);
+        updateCheck.setButtonText (newerReady ? "Update to " + newTag : juce::String ("Check for updates"));
+        updateCheck.setColour (juce::TextButton::buttonColourId, newerReady ? Theme::goldDeep : Theme::bg1);
+    }
 
 private:
     void timerCallback() override { t += 1.0f / 30.0f; repaint(); }
     juce::Rectangle<float> cards[3];
     juce::TextButton poolButton { "My songs, takes & exports  (Pool)" };
-    juce::Label themeLabel { {}, "STUDIO LOOK" };
+    juce::Label themeLabel { {}, "STUDIO LOOK" }, versionLabel;
+    juce::TextButton updateCheck { "Check for updates" };
+    bool updateReady = false;
     juce::ComboBox themeBox;
     int hover = -1;
     float t = 0;

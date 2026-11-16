@@ -215,6 +215,7 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     showFile.onClick = [this]
     {
         if (fileSel >= 0 && fileSel < (int) files.size()) files[(size_t) fileSel].file.revealToUser();
+        else if (! showExports && engine.getDryFolder().isDirectory()) engine.getDryFolder().startAsProcess();
         else (engine.getSongFolder().getChildFile ("Exports")).revealToUser();
     };
 

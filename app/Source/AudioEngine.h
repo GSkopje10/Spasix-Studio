@@ -317,6 +317,10 @@ public:
     void restoreOriginals (int takeIndex);
     /** The dry recordings of a take, as recorded (the backed-up originals if the take was cleaned). */
     juce::Array<juce::File> dryOriginals (int takeIndex) const;
+    /** The song's "Dry Original Recordings" folder: every recorded take exactly as recorded ("Take 3 - Lead Vocal.wav"),
+        kept apart from the Exports so you always know which files are untouched. Filled automatically. */
+    juce::File getDryFolder() const;
+    void syncDryFolder();
 
     /** Same take, same sound, same choice already exported? (the Export button greys out) */
     bool alreadyExported (int takeIndex, const ExportOptions& options) const;

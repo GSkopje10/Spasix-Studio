@@ -19,13 +19,20 @@ namespace Updater
        #endif
     }
 
+    /** "v0.3.31" - the same name as on the Releases page; "test build" for a local build. */
+    inline juce::String versionText() { return thisBuild() > 0 ? "v0.3." + juce::String (thisBuild()) : juce::String ("test build"); }
+
     struct Release { int build = 0; juce::String tag, zipUrl, notes; };
 
     /** Blocking: call from a background thread. */
     inline Release latest()
     {
         Release r;
-        const auto text = juce::URL (releasesApi).readEntireTextStream (false);
+        // GitHub's API refuses requests without a User-Agent
+        auto stream = juce::URL (releasesApi).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                                                     .withExtraHeaders ("User-Agent: SpasiX-Studio\r\nAccept: application/vnd.github+json")
+                                                                     .withConnectionTimeoutMs (15000));
+        const auto text = stream != nullptr ? stream->readEntireStreamAsString() : juce::String();
         const auto json = juce::JSON::parse (text);
         if (! json.isObject()) return r;
         r.tag = json["tag_name"].toString();

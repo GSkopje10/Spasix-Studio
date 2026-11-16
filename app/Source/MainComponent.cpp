@@ -103,6 +103,8 @@ MainComponent::MainComponent()
         }
     };
     sound.onAICheck = [this] { openCoach(); };
+    home.onCheckUpdates = [this] { checkForUpdate (true); };
+    home.onInstallUpdate = [this] { installUpdate(); };
     home.onTheme = [this] (int t)
     {
         props().setValue ("theme", t);
@@ -276,7 +278,8 @@ void MainComponent::requestQuit (std::function<void()> quit)
 
 void MainComponent::checkForUpdate (bool userAsked)
 {
-    if (Updater::thisBuild() == 0) return;   // a local build
+    if (Updater::thisBuild() == 0) { home.setUpdateStatus ("a test build - it doesn't update itself", false); return; }
+    home.setUpdateStatus ("checking for updates...", false);
     juce::Component::SafePointer<MainComponent> safe (this);
     juce::Thread::launch ([safe, userAsked]
     {
@@ -284,9 +287,12 @@ void MainComponent::checkForUpdate (bool userAsked)
         juce::MessageManager::callAsync ([safe, r, userAsked]
         {
             if (safe == nullptr) return;
+            if (r.build == 0) safe->home.setUpdateStatus ("couldn't reach GitHub - check the internet and try again", false);
+            else if (! Updater::isNewer (r)) safe->home.setUpdateStatus ("up to date (newest is " + r.tag + ")", false);
+            else safe->home.setUpdateStatus (r.tag + " is out!", true, r.tag);
             if (! Updater::isNewer (r))
             {
-                if (userAsked) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "SpasiX is up to date", "You have the newest version.");
+                if (userAsked && r.build > 0) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "SpasiX is up to date", "You have the newest version.");
                 return;
             }
             safe->updateButton.setButtonText ("Update to " + r.tag);
@@ -579,7 +585,10 @@ void MainComponent::paint (juce::Graphics& g)
     g.drawText ("SpasiX", logo.removeFromLeft (124), juce::Justification::centredLeft);
     g.setColour (Theme::text);
     g.setFont (Theme::display (14.0f));
-    g.drawText ("STUDIO", logo, juce::Justification::centredLeft);
+    g.drawText ("STUDIO", logo.removeFromLeft (74), juce::Justification::centredLeft);
+    g.setColour (Theme::textDim);
+    g.setFont (Theme::font (12.0f, true));
+    g.drawText (Updater::versionText(), logo, juce::Justification::centredLeft);
 
     // live "on air" dot when recording
     if (engine.getState() == AudioEngine::State::Recording)
@@ -668,6 +677,8 @@ void HomeScreen::resized()
     poolButton.setBounds (juce::Rectangle<int> (0, (int) row.getBottom() + 36, 420, 48).withCentre ({ getWidth() / 2, (int) row.getBottom() + 60 }));
     themeBox.setBounds (getWidth() - 260, getHeight() - 56, 220, 32);
     themeLabel.setBounds (themeBox.getBounds().translated (-130, 0).withWidth (122));
+    updateCheck.setBounds (40, getHeight() - 56, 200, 32);
+    versionLabel.setBounds (updateCheck.getRight() + 12, getHeight() - 56, juce::jmax (100, themeLabel.getX() - updateCheck.getRight() - 24), 32);
 }
 
 void HomeScreen::paint (juce::Graphics& g)
