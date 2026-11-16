@@ -1,0 +1,133 @@
+// Headless test of the audio engine: records, layers a part over a take, plays it back - no sound card needed.
+#include <JuceHeader.h>
+#include "AudioEngine.h"
+
+#include <cmath>
+#include <cstdio>
+
+static int failures = 0;
+#define CHECK(c) do { if (! (c)) { std::printf ("  FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+namespace
+{
+    constexpr double fs = 48000.0;
+    constexpr int block = 512;
+
+    /** Level of one frequency in a buffer (dB, Goertzel). */
+    double toneDb (const float* x, int n, double hz)
+    {
+        const double w = 2.0 * juce::MathConstants<double>::pi * hz / fs, c = 2.0 * std::cos (w);
+        double s1 = 0, s2 = 0;
+        for (int i = 0; i < n; ++i) { const double s0 = x[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+        const double p = s1 * s1 + s2 * s2 - c * s1 * s2;
+        return 10.0 * std::log10 (p / ((double) n * (double) n / 4.0) + 1e-20);
+    }
+
+    /** Runs the engine for `seconds`, feeding a sine on each input (0 Hz = silence); returns the left output. */
+    std::vector<float> run (AudioEngine& e, double seconds, std::vector<double> hz)
+    {
+        const int inputs = (int) hz.size();
+        std::vector<std::vector<float>> in ((size_t) inputs, std::vector<float> (block));
+        std::vector<float> L (block), R (block), out;
+        long long n = 0;
+        const long long total = (long long) (seconds * fs);
+        while (n < total)
+        {
+            for (int c = 0; c < inputs; ++c)
+                for (int i = 0; i < block; ++i)
+                    in[(size_t) c][(size_t) i] = hz[(size_t) c] > 0 ? 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * hz[(size_t) c] * (double) (n + i) / fs) : 0.0f;
+            std::vector<const float*> ip; for (auto& v : in) ip.push_back (v.data());
+            float* op[2] = { L.data(), R.data() };
+            e.testProcess (ip.data(), inputs, op, 2, block);
+            out.insert (out.end(), L.begin(), L.end());
+            n += block;
+            juce::Thread::sleep (0);
+        }
+        return out;
+    }
+
+    void pumpMessages() { juce::MessageManager::getInstance()->runDispatchLoopUntil (300); }
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juce;
+    const juce::String song = "SpasiX Engine Test";
+    {
+        AudioEngine e;
+        e.setSongName (song);
+        e.getSongFolder().deleteRecursively();
+        e.setSongName (song);
+        e.testPrepare (fs, block, 3);
+
+        spasix::SessionSetup s = spasix::SessionSetup::defaultsFor (spasix::RecordingMode::SplitRig);
+        s.tracks.resize (2);
+        s.tracks[0].name = "Lead Vocal"; s.tracks[0].inputChannel = 0; s.tracks[0].source = spasix::SourceType::Vocal;
+        s.tracks[1].name = "Guitar";     s.tracks[1].inputChannel = 1; s.tracks[1].source = spasix::SourceType::AcousticGuitarDI;
+        s.bpm = 0;
+        e.setSession (s);
+        e.setMonitoring (false);
+
+        std::printf ("[1] record a take: vocal 440 Hz, guitar 220 Hz\n");
+        CHECK (e.startRecording());
+        run (e, 2.0, { 440.0, 220.0, 0.0 });
+        e.stop();
+        pumpMessages();
+        CHECK (e.getTakes().size() == 1);
+        CHECK (e.getTakes()[0].trackFiles.size() == 2);
+        CHECK (e.getLoadedTrackCount() == 2);
+
+        std::printf ("[2] add a bass part (110 Hz on input 3) to that take while it plays\n");
+        auto bassSession = e.getSession();
+        spasix::TrackSetup bass; bass.name = "Bass"; bass.inputChannel = 2; bass.source = spasix::SourceType::Bass;
+        bassSession.tracks = { bass };
+        e.setSession (bassSession, true);
+        e.setLayerMode (true);
+        CHECK (e.startRecording());
+        CHECK (e.isLayering());
+        auto heard = run (e, 2.0, { 0.0, 0.0, 110.0 });
+        e.stop();
+        pumpMessages();
+        const int n = (int) heard.size();
+        const double v = toneDb (heard.data() + n / 4, n / 2, 440.0), g = toneDb (heard.data() + n / 4, n / 2, 220.0);
+        std::printf ("    while layering you hear the take: vocal %.1f dB, guitar %.1f dB\n", v, g);
+        CHECK (v > -40.0 && g > -40.0);
+        CHECK (e.getTakes().size() == 1);
+        const auto& t = e.getTakes()[0];
+        CHECK (t.trackFiles.size() == 3);
+        CHECK (t.trackFiles.size() == 3 && t.trackFiles[2].getFileName() == "Bass.wav");
+        CHECK (t.sources.size() == 3 && t.sources[2] == (int) spasix::SourceType::Bass);
+        CHECK (e.getLoadedTrackCount() == 3);
+
+        std::printf ("[3] play the take: all three parts come out\n");
+        e.setLayerMode (false);
+        e.startPlayback();
+        auto play = run (e, 1.5, { 0.0, 0.0, 0.0 });
+        e.stop();
+        const int m = (int) play.size();
+        const double pv = toneDb (play.data() + m / 4, m / 2, 440.0), pg = toneDb (play.data() + m / 4, m / 2, 220.0), pb = toneDb (play.data() + m / 4, m / 2, 110.0);
+        std::printf ("    playback: vocal %.1f dB, guitar %.1f dB, bass %.1f dB\n", pv, pg, pb);
+        CHECK (pv > -40.0 && pg > -40.0 && pb > -40.0);
+
+        std::printf ("[4] a second layer gets its own file name\n");
+        e.setLayerMode (true);
+        CHECK (e.startRecording());
+        run (e, 1.0, { 0.0, 0.0, 165.0 });
+        e.stop();
+        pumpMessages();
+        CHECK (e.getTakes()[0].trackFiles.size() == 4);
+        CHECK (e.getTakes()[0].trackFiles.size() == 4 && e.getTakes()[0].trackFiles[3].getFileName() == "Bass 2.wav");
+
+        std::printf ("[5] the order survives a rescan from disk\n");
+        e.scanTakesOnDisk();
+        CHECK (e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 4);
+        if (e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 4)
+        {
+            CHECK (e.getTakes()[0].trackFiles[0].getFileName() == "Lead Vocal.wav");
+            CHECK (e.getTakes()[0].trackFiles[2].getFileName() == "Bass.wav");
+        }
+        e.getSongFolder().deleteRecursively();
+    }
+    std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);
+    return failures == 0 ? 0 : 1;
+}

@@ -95,7 +95,13 @@ namespace
             case SourceType::AcousticGuitarDI:  { const float v[6] = { 0.04f, 0.35f, 0.30f, 0.20f, 0.07f, 0.04f }; std::copy (v, v + 6, t); return true; }
             case SourceType::AcousticGuitarMic: { const float v[6] = { 0.05f, 0.38f, 0.27f, 0.19f, 0.07f, 0.04f }; std::copy (v, v + 6, t); return true; }
             case SourceType::OneMicCombined:    { const float v[6] = { 0.03f, 0.36f, 0.32f, 0.19f, 0.07f, 0.03f }; std::copy (v, v + 6, t); return true; }
+            case SourceType::BackingVocal:      { const float v[6] = { 0.01f, 0.30f, 0.36f, 0.22f, 0.08f, 0.03f }; std::copy (v, v + 6, t); return true; }
             case SourceType::ElectricGuitarDI:  // raw DI tone is shaped by the amp sim, not judged
+            case SourceType::ElectricGuitarMic:
+            case SourceType::Bass:
+            case SourceType::Drums:
+            case SourceType::Keys:
+            case SourceType::Horns:
             case SourceType::Generic:           return false;
         }
         return false;

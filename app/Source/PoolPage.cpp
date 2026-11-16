@@ -289,7 +289,7 @@ void PoolPage::addTakeToCompare()
     compareRender (sel, t.trackFiles.isEmpty() ? juce::String ("Imported song") : "Take " + juce::String (t.number) + " - " + engine.describeCurrentSound(), std::nullopt);
 }
 
-void PoolPage::compareRender (int sel, const juce::String& name, std::optional<std::array<spasix::ChannelSettings, 4>> trackSettings)
+void PoolPage::compareRender (int sel, const juce::String& name, std::optional<std::array<spasix::ChannelSettings, AudioEngine::maxTracks>> trackSettings)
 {
     if (sel < 0 || sel >= engine.getTakes().size() || busy) return;
     const int slot = freeSlot();

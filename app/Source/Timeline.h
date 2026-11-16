@@ -36,6 +36,7 @@ private:
         int track = -1, stem = -1;   // which engine item this lane shows
         bool mute = false, solo = false;
         int fx = -1;                 // -1 not shown, 0 dry, 1 effects on
+        int live = -1;               // >= 0: a new part being added - shows that input live
     };
 
     void timerCallback() override;

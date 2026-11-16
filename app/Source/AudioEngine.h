@@ -79,7 +79,7 @@ class AudioEngine : private juce::AudioIODeviceCallback,
                     public juce::ChangeBroadcaster
 {
 public:
-    static constexpr int maxTracks = 4;   // one vocal mic + up to three instrument lines
+    static constexpr int maxTracks = 16;   // per song: vocals, guitars, bass, drums, keys... (each REC adds up to 8 inputs)
 
     enum class State { Stopped, CountIn, Recording, Playing, SoundCheck, Calibrating };
 
@@ -133,7 +133,8 @@ public:
     static juce::String describeInputDevice (const juce::String& name);
 
     // ------------------------------------------------ session
-    void setSession (const spasix::SessionSetup& s);
+    /** keepTrackSettings: the effects on the song's tracks stay as they are (used when the inputs change for layering). */
+    void setSession (const spasix::SessionSetup& s, bool keepTrackSettings = false);
     const spasix::SessionSetup& getSession() const { return session; }
     void setSongName (const juce::String& name);
     juce::String getSongName() const { return songName; }
@@ -256,6 +257,14 @@ public:
     static spasix::ChannelSettings backingVocalSettings (float gainDb, float pan);
 
     bool startRecording();
+    /** Layering: the next REC adds its tracks to the selected take (you hear that take while you play) instead of
+        starting a new take - bass over the guitar, harmonies over the lead, drums over all of it. */
+    void setLayerMode (bool on)               { layerMode = on; sendChangeMessage(); }
+    bool isLayerMode() const                  { return layerMode.load(); }
+    /** True while the REC running right now is adding parts to an existing take. */
+    bool isLayering() const                   { return overdubTake >= 0; }
+    /** How many tracks the selected take has (recorded parts, not AI parts / stems). */
+    int getLoadedTrackCount() const           { return loadedTracks; }
     void startPlayback();
     void stop();
     /** Playback stops where it is; Play carries on from there. */
@@ -286,6 +295,7 @@ public:
     void deselectTake();
     /** The Record tab shows what you recorded in this session; older takes live in the Pool. */
     bool isSessionTake (int index) const      { return index >= 0 && index < takes.size() && sessionTakes.contains (takes[index].number); }
+    void addToSession (int index)             { if (index >= 0 && index < takes.size()) sessionTakes.addIfNotAlreadyThere (takes[index].number); sendChangeMessage(); }
     void removeFromSession (int index)        { if (index >= 0 && index < takes.size()) sessionTakes.removeFirstMatchingValue (takes[index].number); if (index == selectedTake) deselectTake(); sendChangeMessage(); }
     const juce::AudioBuffer<float>* getLoadedTrack (int track) const;
     void scanTakesOnDisk();
@@ -294,7 +304,7 @@ public:
     /** raw: no effects, no AI balance, no bleed cleaning - the recording as it is (volumes / pan / mute kept).
         onlyTrack >= 0: just that recorded track (no AI parts, no backing). */
     juce::AudioBuffer<float> renderMix (int takeIndex, std::function<bool (float)> progress = {},
-                                       const std::array<spasix::ChannelSettings, 4>* trackSettings = nullptr,
+                                       const std::array<spasix::ChannelSettings, maxTracks>* trackSettings = nullptr,
                                        bool raw = false, int onlyTrack = -1);
 
     /** What to export and as what. */
@@ -334,7 +344,7 @@ public:
     void renameVersion (const Version& v, const juce::String& name);
     void setVersionFavourite (const Version& v, bool fav);
     juce::String describeCurrentSound() const;                           // "Soul Ballad Vocal + Warm Acoustic Body"
-    std::array<spasix::ChannelSettings, 4> settingsOfVersion (const Version& v) const;
+    std::array<spasix::ChannelSettings, maxTracks> settingsOfVersion (const Version& v) const;
 
     /** Renders, masters and writes WAV + FLAC files into <song>/Exports. */
     struct ExportResult { bool ok = false; juce::String message; juce::File wav, flac; spasix::MasterResult master; juce::Array<juce::File> files; bool mastered = false; };
@@ -354,6 +364,22 @@ public:
 
     /** Recent input peaks for the scrolling live waveform (newest last). */
     void getInputHistory (int track, std::vector<float>& out) const;
+
+   #if SPASIX_ENGINE_TEST
+    /** Headless engine tests: no sound card, the test feeds the callback itself. */
+    void testPrepare (double fs, int block, int inputs)
+    {
+        const juce::ScopedLock sl (lock);
+        sampleRate = fs; blockSize = block;
+        activeInputs.clear();
+        for (int i = 0; i < inputs; ++i) activeInputs.push_back (i);
+        prepareProcessors();
+    }
+    void testProcess (const float* const* in, int numIn, float* const* out, int numOut, int n)
+    {
+        audioDeviceIOCallbackWithContext (in, numIn, out, numOut, n, {});
+    }
+   #endif
 
 private:
     void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
@@ -410,7 +436,10 @@ private:
     spasix::MasterSettings masterSettings;
     spasix::MomentaryLoudness meterLufs;
 
-    juce::AudioBuffer<float> scratch, mixBuffer;
+    juce::AudioBuffer<float> scratch, mixBuffer, inputBuf;   // scratch: what goes through the strips; inputBuf: the live inputs
+    std::atomic<bool> layerMode { false };
+    int overdubTake = -1, overdubBase = 0;   // layering: the take and its first new track
+    int loadedTracks = 0;
 
     std::atomic<State> state { State::Stopped };
     std::atomic<bool> monitorOn { false }, monitorFx { false }, clickOn { false }, countInOn { true }, masterPreview { false };

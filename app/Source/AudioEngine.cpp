@@ -11,6 +11,15 @@ extern "C" __declspec(dllimport) int __stdcall CreateHardLinkW (const wchar_t*, 
 
 namespace
 {
+    /** A track before you add anything: what the mic heard, no filter, no compressor. */
+    spasix::ChannelSettings cleanSettings()
+    {
+        spasix::ChannelSettings c;
+        c.hpfOn = false;
+        c.compOn = false;
+        return c;
+    }
+
     /** A second name for the same file (no extra disk space) - or a copy where the drive can't do that. */
     bool linkOrCopy (const juce::File& src, const juce::File& dst)
     {
@@ -52,7 +61,7 @@ AudioEngine::AudioEngine()
 
     session = SessionSetup::defaultsFor (RecordingMode::SplitRig);
     for (int t = 0; t < maxTracks; ++t)
-        settings[(size_t) t] = t < (int) session.tracks.size() ? defaultSettingsFor (session.tracks[(size_t) t].source) : ChannelSettings();
+        settings[(size_t) t] = t < (int) session.tracks.size() ? defaultSettingsFor (session.tracks[(size_t) t].source) : cleanSettings();
 
     const auto err = deviceManager.initialiseWithDefaultDevices (2, 2);
     if (err.isNotEmpty()) { DBG ("Audio init: " << err); }
@@ -555,6 +564,7 @@ void AudioEngine::prepareProcessors()
     master.setSettings (masterSettings);
     meterLufs.prepare (sampleRate);
     scratch.setSize (maxTracks, maxBlock, false, true, true);
+    inputBuf.setSize (maxTracks, maxBlock, false, true, true);
     mixBuffer.setSize (2, maxBlock, false, true, true);
 }
 
@@ -567,7 +577,7 @@ int AudioEngine::activeIndexFor (int physical) const
 
 // ============================================================== session
 
-void AudioEngine::setSession (const SessionSetup& s)
+void AudioEngine::setSession (const SessionSetup& s, bool keepTrackSettings)
 {
     const juce::ScopedLock sl (lock);
     const bool modeChanged = s.mode != session.mode || s.tracks.size() != session.tracks.size();
@@ -580,7 +590,7 @@ void AudioEngine::setSession (const SessionSetup& s)
     for (int t = 0; t < maxTracks && t < (int) session.tracks.size(); ++t)
     {
         const bool sourceChanged = (size_t) t >= oldSources.size() || oldSources[(size_t) t] != session.tracks[(size_t) t].source;
-        if (modeChanged || sourceChanged)
+        if ((modeChanged || sourceChanged) && ! keepTrackSettings)
         {
             // recordings start clean: what the mic heard, no effects until you add them
             ChannelSettings clean;
@@ -755,10 +765,30 @@ bool AudioEngine::startRecording()
 
     const juce::ScopedLock sl (lock);
     auto folder = getSongFolder();
+
+    // layering onto the selected take: its tracks keep playing, the new parts go into its folder
+    overdubTake = -1;
+    overdubBase = 0;
+    if (layerMode.load() && selectedTake >= 0 && selectedTake < takes.size() && ! takes[selectedTake].trackFiles.isEmpty()
+        && takes[selectedTake].trackFiles.size() + (int) session.tracks.size() <= maxTracks)
+    {
+        overdubTake = selectedTake;
+        overdubBase = takes[selectedTake].trackFiles.size();
+    }
+
     int number = 1;
-    while (folder.getChildFile ("Take " + juce::String (number)).exists()) ++number;
-    auto takeFolder = folder.getChildFile ("Take " + juce::String (number));
-    if (! takeFolder.createDirectory()) return false;
+    juce::File takeFolder;
+    if (overdubTake >= 0)
+    {
+        number = takes[overdubTake].number;
+        takeFolder = takes[overdubTake].folder;
+    }
+    else
+    {
+        while (folder.getChildFile ("Take " + juce::String (number)).exists()) ++number;
+        takeFolder = folder.getChildFile ("Take " + juce::String (number));
+        if (! takeFolder.createDirectory()) return false;
+    }
 
     pendingTake = Take();
     pendingTake.number = number;
@@ -774,6 +804,9 @@ bool AudioEngine::startRecording()
         if (t >= (int) session.tracks.size()) continue;
         const auto& tr = session.tracks[(size_t) t];
         auto file = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name)) + ".wav");
+        if (overdubTake >= 0)   // never over an existing part: "Bass.wav", "Bass 2.wav"...
+            for (int k = 2; file.exists(); ++k)
+                file = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name) + " " + juce::String (k)) + ".wav");
         auto writer = makeWriter (wav, file, sampleRate, 1, 24);
         if (writer == nullptr) return false;
         writers[(size_t) t] = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 1 << 17);
@@ -786,7 +819,20 @@ bool AudioEngine::startRecording()
     for (auto& tr : session.tracks) pendingTake.sources.add ((int) tr.source);
     pendingTake.backing = backingFile;
     pendingTake.backingGainDb = session.backingGainDb;
-    writeTakeMeta (pendingTake);
+    if (overdubTake < 0) writeTakeMeta (pendingTake);
+    else
+    {
+        // the new parts start clean on their own strips, after the take's existing tracks
+        for (int k = 0; k < (int) session.tracks.size() && overdubBase + k < maxTracks; ++k)
+        {
+            ChannelSettings clean;
+            clean.hpfOn = false;
+            clean.compOn = false;
+            settings[(size_t) (overdubBase + k)] = clean;
+            strips[(size_t) (overdubBase + k)].setSettings (clean);
+            strips[(size_t) (overdubBase + k)].reset();
+        }
+    }
 
     // karaoke over YouTube: the computer's sound is recorded next to the mic
     recordStartWallMs = 0.0;
@@ -802,6 +848,7 @@ bool AudioEngine::startRecording()
     recordedSamples = 0;
     clickPhaseSample = 0;
     bleed.reset();
+    balancer.reset();
     for (auto& s : strips) s.reset();
 
     // what you hear comes out after the output latency and your performance reaches us after the
@@ -876,6 +923,34 @@ void AudioEngine::finishRecording()
     }
     pendingTake.lengthSec = (double) recordedSamples.load() / sampleRate;
     position = 0;
+
+    if (overdubTake >= 0)
+    {
+        // layering: the new parts join the take (a very short press keeps nothing)
+        const int ti = overdubTake;
+        overdubTake = -1;
+        computerCapture.stop();
+        if (ti >= takes.size()) return;
+        if (pendingTake.lengthSec < 0.5)
+        {
+            for (auto& f : pendingTake.trackFiles) f.deleteFile();
+            return;
+        }
+        auto t = takes[ti];
+        for (int k = 0; k < pendingTake.trackFiles.size(); ++k)
+        {
+            t.trackNames.add (pendingTake.trackFiles[k].getFileNameWithoutExtension());
+            t.trackFiles.add (pendingTake.trackFiles[k]);
+            t.sources.add (k < pendingTake.sources.size() ? pendingTake.sources[k] : (int) SourceType::Generic);
+        }
+        t.lengthSec = juce::jmax (t.lengthSec, pendingTake.lengthSec);
+        writeTakeMeta (t);
+        const int number = t.number;
+        scanTakesOnDisk();
+        for (int i = 0; i < takes.size(); ++i) if (takes[i].number == number) { selectTake (i); break; }
+        ++finishedTakes;
+        return;
+    }
 
     if (pendingTake.lengthSec < 0.5)
     {
@@ -989,6 +1064,8 @@ void AudioEngine::deleteTrack (int takeIndex, int track)
     if (track < 0 || track >= t.trackFiles.size()) return;
     if (t.trackFiles.size() == 1 && t.stems.empty()) { t.folder.deleteRecursively(); scanTakesOnDisk(); if (takes.size() > 0) selectTake (takes.size() - 1); return; }
     t.trackFiles[track].deleteFile();
+    t.trackFiles.remove (track);
+    if (track < t.trackNames.size()) t.trackNames.remove (track);
     if (track < t.sources.size()) t.sources.remove (track);
     writeTakeMeta (t);
     scanTakesOnDisk();
@@ -1118,6 +1195,7 @@ void AudioEngine::deselectTake()
     {
         const juce::ScopedLock sl (lock);
         for (auto& b : loaded) b.setSize (0, 0);
+        loadedTracks = 0;
         loadedStems.clear();
         selectedTake = -1;
         position = 0;
@@ -1189,9 +1267,14 @@ void AudioEngine::scanTakesOnDisk()
 
         auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav");
         files.sort();
-        // keep the session's track order (vocal, guitar, ...) so each file meets its own chain
+        // keep the take's own track order (vocal, guitar, bass...) so each file meets its own kind and chain
         juce::Array<juce::File> ordered;
-        for (auto& tr : session.tracks)
+        if (auto* order = meta["tracks"].getArray())
+            for (auto& v : *order)
+                for (auto& f : files)
+                    if (f.getFileName() == v.toString() && ! ordered.contains (f)) ordered.add (f);
+        if (ordered.isEmpty())
+          for (auto& tr : session.tracks)
             for (auto& f : files)
                 if (f.getFileNameWithoutExtension() == juce::File::createLegalFileName (juce::String (tr.name)) && ! ordered.contains (f))
                     ordered.add (f);
@@ -1278,6 +1361,7 @@ bool AudioEngine::selectTake (int index)
 
     const juce::ScopedLock sl (lock);
     for (int i = 0; i < maxTracks; ++i) loaded[(size_t) i] = std::move (fresh[(size_t) i]);
+    loadedTracks = juce::jmin (maxTracks, t.trackFiles.size());
     loadedLength = juce::jmax (len, (long long) backing.getNumSamples());
     for (auto& st : loadedStems) loadedLength = juce::jmax (loadedLength, (long long) st->buffer.getNumSamples());
     selectedTake = index;
@@ -1378,9 +1462,9 @@ std::vector<AudioEngine::Version> AudioEngine::getVersions (int takeIndex) const
     return out;
 }
 
-std::array<ChannelSettings, 4> AudioEngine::settingsOfVersion (const Version& v) const
+std::array<ChannelSettings, AudioEngine::maxTracks> AudioEngine::settingsOfVersion (const Version& v) const
 {
-    std::array<ChannelSettings, 4> out;
+    std::array<ChannelSettings, maxTracks> out;
     for (auto& s : out) { s.hpfOn = false; s.compOn = false; }   // the original: clean
     if (v.original) { for (int t = 0; t < 4; ++t) { out[(size_t) t].faderDb = settings[(size_t) t].faderDb; } return out; }
     const auto o = juce::JSON::parse (v.file);
@@ -1433,7 +1517,7 @@ std::array<int, AudioEngine::maxTracks> AudioEngine::rolesFor (const Take& t) co
     return roles;
 }
 
-juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress, const std::array<ChannelSettings, 4>* trackSettings,
+juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress, const std::array<ChannelSettings, maxTracks>* trackSettings,
                                                 bool raw, int onlyTrack)
 {
     juce::AudioBuffer<float> out;
@@ -2067,6 +2151,9 @@ void AudioEngine::writeTakeMeta (const Take& t)
     juce::Array<juce::var> srcs;
     for (int v : t.sources) srcs.add (v);
     meta->setProperty ("sources", srcs);
+    juce::Array<juce::var> order;   // the tracks' order, so each file keeps its kind and its chain
+    for (auto& f : t.trackFiles) order.add (f.getFileName());
+    meta->setProperty ("tracks", order);
     meta->setProperty ("backing", t.backing.getFullPathName());
     meta->setProperty ("backingGainDb", t.backingGainDb);
     meta->setProperty ("video", t.video.getFullPathName());
@@ -2270,10 +2357,15 @@ void AudioEngine::loadMix()
         // the bleed cleaner adapts all the time and could make songs swing between warm and thin: off once more for every song
         if (! o.hasProperty ("bleedOptIn2")) session.bleedCancel = false;
         balanceOn = o.hasProperty ("balance") ? (bool) o["balance"] : true;
+        for (auto& st : settings) st = cleanSettings();   // tracks the song never saved start clean
         if (auto* arr = o["tracks"].getArray())
             for (int i = 0; i < juce::jmin (maxTracks, arr->size()); ++i)
             {
                 settings[(size_t) i] = SettingsIO::channelFromVar (arr->getReference (i));
+                // a slot older versions saved without ever using it (the plain default) starts clean too
+                if (i >= (int) session.tracks.size()
+                    && juce::JSON::toString (SettingsIO::toVar (settings[(size_t) i])) == juce::JSON::toString (SettingsIO::toVar (ChannelSettings())))
+                    settings[(size_t) i] = cleanSettings();
                 // older versions put an automatic chain on every new track; if it's still exactly that, start clean
                 if (! o.hasProperty ("cleanDefaults") && i < (int) session.tracks.size())
                 {
@@ -2293,9 +2385,12 @@ void AudioEngine::loadMix()
                         settings[(size_t) i] = clean;
                     }
                 }
-                strips[(size_t) i].setSettings (settings[(size_t) i]);
-                strips[(size_t) i].setBpm (session.bpm);
             }
+        for (int i = 0; i < maxTracks; ++i)
+        {
+            strips[(size_t) i].setSettings (settings[(size_t) i]);
+            strips[(size_t) i].setBpm (session.bpm);
+        }
         masterSettings = SettingsIO::masterFromVar (o["master"]);
         master.setSettings (masterSettings);
     }
@@ -2359,12 +2454,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     float* mixR = mixBuffer.getWritePointer (1);
 
     const auto st = state.load();
-    const int numTracks = juce::jmin (maxTracks, (int) session.tracks.size());
+    const int numTracks = juce::jmin (maxTracks, (int) session.tracks.size());   // live inputs
+    if (numSamples > inputBuf.getNumSamples()) return;
 
     // ---- gather the live inputs for each track
     for (int t = 0; t < maxTracks; ++t)
     {
-        float* dst = scratch.getWritePointer (t);
+        float* dst = inputBuf.getWritePointer (t);
         juce::FloatVectorOperations::clear (dst, numSamples);
         if (t >= numTracks) continue;
         const int idx = activeIndexFor (session.tracks[(size_t) t].inputChannel);
@@ -2433,7 +2529,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             for (int t = 0; t < numTracks; ++t)
                 if (writers[(size_t) t] != nullptr)
                 {
-                    const float* chans[1] = { scratch.getReadPointer (t) + skip };
+                    const float* chans[1] = { inputBuf.getReadPointer (t) + skip };
                     writers[(size_t) t]->write (chans, numSamples - skip);
                 }
         recordedSamples += numSamples - skip;
@@ -2446,7 +2542,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         const long long fill = checkFill.load();
         const int n = (int) juce::jmin ((long long) numSamples, checkTarget - fill);
         for (int t = 0; t < numTracks; ++t)
-            std::copy (scratch.getReadPointer (t), scratch.getReadPointer (t) + n, checkBuffers[(size_t) t].begin() + fill);
+            std::copy (inputBuf.getReadPointer (t), inputBuf.getReadPointer (t) + n, checkBuffers[(size_t) t].begin() + fill);
         checkFill = fill + n;
         if (checkFill.load() >= checkTarget)
         {
@@ -2486,38 +2582,55 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     }
 
     // ---- choose what goes through the strips: playback or live monitoring
-    const bool playing = st == State::Playing;
+    // layering: the take's own tracks play while the new parts record (the record branch already moved the position)
+    const bool layering = st == State::Recording && overdubTake >= 0;
+    const bool playing = st == State::Playing || layering;
+    int numStrips = numTracks;
     if (playing)
     {
-        const long long pos = position.load();
+        const long long pos = layering ? position.load() - numSamples : position.load();
         for (int t = 0; t < maxTracks; ++t)
         {
             float* dst = scratch.getWritePointer (t);
             juce::FloatVectorOperations::clear (dst, numSamples);
             const auto& b = loaded[(size_t) t];
             const int avail = (int) juce::jlimit (0LL, (long long) numSamples, (long long) b.getNumSamples() - pos);
-            if (avail > 0) juce::FloatVectorOperations::copy (dst, b.getReadPointer (0) + pos, avail);
+            if (avail > 0 && pos >= 0) juce::FloatVectorOperations::copy (dst, b.getReadPointer (0) + pos, avail);
         }
-        if (clickOn) writeClick (mixL, mixR, numSamples, pos);
-        addBacking (mixL, mixR, numSamples, pos);
-        position += numSamples;
-        if (position.load() >= loadedLength + (long long) (sampleRate * 2.0))
+        numStrips = juce::jmin (maxTracks, loadedTracks);
+        if (layering)
         {
-            state = State::Stopped;
-            position = 0;
-            juce::MessageManager::callAsync ([this] { sendChangeMessage(); });
+            // hear yourself next to the take: the new parts go through their own (clean) strips
+            for (int k = 0; k < numTracks && overdubBase + k < maxTracks; ++k)
+                if (monitorOn) juce::FloatVectorOperations::copy (scratch.getWritePointer (overdubBase + k), inputBuf.getReadPointer (k), numSamples);
+            numStrips = juce::jmin (maxTracks, overdubBase + numTracks);
+        }
+        else
+        {
+            if (clickOn) writeClick (mixL, mixR, numSamples, pos);
+            addBacking (mixL, mixR, numSamples, pos);
+            position += numSamples;
+            if (position.load() >= loadedLength + (long long) (sampleRate * 2.0))
+            {
+                state = State::Stopped;
+                position = 0;
+                juce::MessageManager::callAsync ([this] { sendChangeMessage(); });
+            }
         }
     }
 
     const bool live = ! playing && monitorOn;
+    if (live)
+        for (int t = 0; t < numTracks; ++t)
+            juce::FloatVectorOperations::copy (scratch.getWritePointer (t), inputBuf.getReadPointer (t), numSamples);
     if (playing || live)
     {
         // Split Rig: subtract guitar bleed from the vocal mic using the guitar line as reference
-        if (session.bleedCancel && numTracks >= 2 && (playing || monitorFx) && ! fxBypass.load())
+        if (session.bleedCancel && numStrips >= 2 && (playing || monitorFx) && ! fxBypass.load())
         {
             // playback follows the take's own tracks; live monitoring follows the setup
             int ref = -1, mic = -1;
-            for (int t = 0; t < numTracks; ++t)
+            for (int t = 0; t < numStrips; ++t)
             {
                 const int role = playing ? liveRoles[(size_t) t]
                                : session.tracks[(size_t) t].source == SourceType::Vocal ? (int) Balancer::Vocal
@@ -2542,10 +2655,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         }
 
         bool anySolo = false;
-        for (int t = 0; t < numTracks; ++t) anySolo |= trackSolo[(size_t) t].load();
+        for (int t = 0; t < numStrips; ++t) anySolo |= trackSolo[(size_t) t].load();
         for (auto& ls : loadedStems) anySolo |= ls->info.solo;
 
-        for (int t = 0; t < numTracks; ++t)
+        for (int t = 0; t < numStrips; ++t)
         {
             if (anySolo && ! trackSolo[(size_t) t].load()) continue;
             if (playing || monitorFx)

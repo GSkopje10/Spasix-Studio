@@ -188,13 +188,22 @@ namespace PresetLibrary
                 case SourceType::OneMicCombined:    return "Voice + guitar (one mic)";
                 case SourceType::AcousticGuitarMic: return "Acoustic guitar (mic)";
                 case SourceType::AcousticGuitarDI:  return "Acoustic guitar (pickup / DI)";
+                case SourceType::BackingVocal:      return "Backing vocals";
+                case SourceType::ElectricGuitarDI:  return "Electric guitar (DI)";
+                case SourceType::ElectricGuitarMic: return "Electric guitar (amp mic)";
+                case SourceType::Bass:              return "Bass";
+                case SourceType::Drums:             return "Drums / percussion";
+                case SourceType::Keys:              return "Keys / piano / synth";
+                case SourceType::Horns:             return "Sax / horns";
+                case SourceType::PhoneOrLaptopMic:
+                case SourceType::Generic:
                 default:                            return "SpasiX";
             }
         };
         // the track's own kind first, then its neighbour (mic <-> pickup, vocal <-> one mic)
         auto rank = [&] (SourceType s) { return s == source ? 0 : 1; };
 
-        std::vector<std::pair<int, Entry>> mineList, spasixList, signature;
+        std::vector<std::pair<int, Entry>> mineList, spasixList, signature, vip;
         std::vector<Entry> song, cubase;
         for (auto& p : presetLibrary())
         {
@@ -202,6 +211,7 @@ namespace PresetLibrary
             const bool mine = ! p.family.empty();
             const bool sig = juce::String (p.name).startsWith ("Signature");
             Entry e { juce::String (p.name), sig ? juce::String ("Your signature") : mine ? juce::String (p.family) : familyOf (p.source), juce::String (p.description), p.settings, false };
+            if (e.name.startsWith ("VIP ")) { e.group = "VIP - built from your own recordings"; vip.push_back ({ rank (p.source), e }); continue; }
             (sig ? signature : mine ? mineList : spasixList).push_back ({ rank (p.source), e });
         }
         auto sorted = [] (std::vector<std::pair<int, Entry>>& v)
@@ -226,6 +236,7 @@ namespace PresetLibrary
         if (forSong || acceptsImportedChains (source)) for (auto& e : imported()) cubase.push_back (e);
 
         std::vector<Entry> out;
+        for (auto& e : sorted (vip)) out.push_back (e);   // the presets made from your dry takes come first
         for (auto& e : sorted (signature)) out.push_back (e);
         for (auto& e : sorted (mineList)) out.push_back (e);
         for (auto* v : { &song, &spasix, &cubase }) out.insert (out.end(), v->begin(), v->end());

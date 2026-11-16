@@ -374,6 +374,54 @@ namespace
                            Builder().hpf (100).gate (-50, 8).eq (0, -2.0f, 2.0f, 1.5f).comp (-22, 3.0f, 12, 140, 4)
                                     .warmth (0.2f).reverb (0.15f, 0.55f, 0.5f, 20)));
 
+        // ---------------- Backing vocals ----------------
+        v.push_back (make ("Soft Harmony", "Harmonies that sit behind the lead: thinner low end, airy, a little further back.", S::BackingVocal,
+                           Builder().hpf (150).freqs (160, 350, 3500, 11000).eq (-2.0f, -2.5f, 0.5f, 3.0f).deEss (6500, -34, 8)
+                                    .comp (-24, 4.0f, 6, 90, 4).reverb (0.30f, 0.75f, 0.55f, 30).fader (-6)));
+        v.push_back (make ("Stacked Harmony", "Tight, bright doubles and stacks for big choruses.", S::BackingVocal,
+                           Builder().hpf (180).freqs (160, 380, 3200, 10000).eq (-3.0f, -3.0f, 1.5f, 3.5f).deEss (6500, -34, 9)
+                                    .comp (-26, 5.0f, 4, 80, 5).extras (0.0f, 0.35f).reverb (0.22f, 0.6f, 0.5f, 20).fader (-7)));
+
+        // ---------------- Electric guitar through an amp, mic in front ----------------
+        v.push_back (make ("Amp Clean Mic", "A mic'd clean amp: clear, round, a touch of room.", S::ElectricGuitarMic,
+                           Builder().hpf (80).freqs (120, 400, 2500, 9000).eq (0, -2.0f, 1.5f, 0.5f).comp (-20, 2.5f, 15, 150, 2)
+                                    .reverb (0.12f, 0.5f, 0.5f, 15).fader (-3)));
+        v.push_back (make ("Amp Crunch Mic", "A driven amp that sits under the vocal: tight lows, focused mids.", S::ElectricGuitarMic,
+                           Builder().hpf (100).freqs (120, 450, 2200, 8000).eq (-1.0f, -2.5f, 1.0f, -1.0f).comp (-18, 2.0f, 10, 120, 1)
+                                    .reverb (0.08f, 0.4f, 0.5f, 10).fader (-4)));
+
+        // ---------------- Bass ----------------
+        v.push_back (make ("Bass Warm Round", "Round, warm and steady: holds the song up without getting in the vocal's way.", S::Bass,
+                           Builder().hpf (35).freqs (90, 250, 900, 4000).eq (2.0f, -3.0f, 1.0f, -3.0f).comp (-22, 4.0f, 20, 120, 4)
+                                    .warmth (0.25f).fader (-3)));
+        v.push_back (make ("Bass Grit", "Bass with bite: growl in the mids so it's heard on phones too.", S::Bass,
+                           Builder().hpf (40).freqs (80, 250, 1100, 4000).eq (1.5f, -2.0f, 3.0f, 0.0f).comp (-24, 5.0f, 10, 100, 5)
+                                    .warmth (0.5f).fader (-4)));
+
+        // ---------------- Drums / percussion ----------------
+        v.push_back (make ("Drums Natural Room", "A real kit in a nice room: kick and snare clear, cymbals smooth.", S::Drums,
+                           Builder().hpf (35).freqs (70, 400, 4000, 11000).eq (1.5f, -2.5f, 1.0f, 1.5f).comp (-18, 3.0f, 20, 150, 3)
+                                    .reverb (0.12f, 0.45f, 0.5f, 5).fader (-4)));
+        v.push_back (make ("Drums Punchy", "Tight, punchy kit for pop and rock: fat kick, cracking snare.", S::Drums,
+                           Builder().hpf (40).freqs (60, 450, 3500, 10000).eq (3.0f, -4.0f, 2.0f, 2.0f).comp (-22, 4.0f, 8, 80, 5)
+                                    .warmth (0.2f).reverb (0.08f, 0.35f, 0.5f, 5).fader (-4)));
+
+        // ---------------- Keys / piano / synth ----------------
+        v.push_back (make ("Keys Warm Piano", "A warm piano that leaves room for the voice.", S::Keys,
+                           Builder().hpf (50).freqs (120, 350, 2500, 10000).eq (0.5f, -2.5f, 0.5f, 1.0f).comp (-20, 2.0f, 20, 180, 2)
+                                    .reverb (0.20f, 0.65f, 0.55f, 25).fader (-4)));
+        v.push_back (make ("Keys Bright Pop", "Bright, present keys and synths for upbeat songs.", S::Keys,
+                           Builder().hpf (70).freqs (120, 400, 3000, 11000).eq (-0.5f, -3.0f, 2.0f, 2.5f).comp (-20, 3.0f, 10, 120, 3)
+                                    .delay (0.06f, 375, 0.2f).reverb (0.15f, 0.55f, 0.5f, 20).fader (-5)));
+
+        // ---------------- Sax / horns ----------------
+        v.push_back (make ("Sax Smoky Ballad", "A warm, breathy sax in a dark hall - for slow songs.", S::Horns,
+                           Builder().hpf (90).freqs (180, 500, 2500, 9000).eq (1.0f, -2.0f, 0.5f, -1.0f).deEss (5500, -30, 5)
+                                    .comp (-20, 3.0f, 15, 150, 3).warmth (0.2f).reverb (0.28f, 0.8f, 0.6f, 40).fader (-4)));
+        v.push_back (make ("Horns Bright", "Punchy, bright horns that cut through the band.", S::Horns,
+                           Builder().hpf (110).freqs (200, 500, 3000, 10000).eq (-0.5f, -2.0f, 2.0f, 1.5f).deEss (5500, -30, 5)
+                                    .comp (-22, 4.0f, 8, 100, 4).reverb (0.15f, 0.5f, 0.5f, 20).fader (-5)));
+
         // ---------------- Anything else ----------------
         v.push_back (make ("Clean Track", "Neutral starting point for any instrument.", S::Generic,
                            Builder().hpf (40).comp (-18, 2.0f, 15, 150, 1)));
@@ -509,6 +557,24 @@ const Preset* presetForStyle (SourceType source, SoundStyle style)
             break;
         case S::PhoneOrLaptopMic:
             name = style == St::LoFi || style == St::Acoustic ? "Voice Memo Polish" : "Sketch Cleanup";
+            break;
+        case S::BackingVocal:
+            name = style == St::Rock ? "Stacked Harmony" : "Soft Harmony";
+            break;
+        case S::ElectricGuitarMic:
+            name = style == St::Rock ? "Amp Crunch Mic" : "Amp Clean Mic";
+            break;
+        case S::Bass:
+            name = style == St::Rock ? "Bass Grit" : "Bass Warm Round";
+            break;
+        case S::Drums:
+            name = style == St::Rock || style == St::Pop ? "Drums Punchy" : "Drums Natural Room";
+            break;
+        case S::Keys:
+            name = style == St::Ballad || style == St::Acoustic ? "Keys Warm Piano" : "Keys Bright Pop";
+            break;
+        case S::Horns:
+            name = style == St::Ballad ? "Sax Smoky Ballad" : "Horns Bright";
             break;
         case S::Generic:
             break;

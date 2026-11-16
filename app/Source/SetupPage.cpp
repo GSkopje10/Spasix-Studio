@@ -481,13 +481,14 @@ void SetupPage::rebuildRows()
         row->input.setSelectedId (tr.inputChannel + 1, juce::dontSendNotification);
 
         std::vector<SourceType> options;
-        if (tr.source == SourceType::Vocal || tr.source == SourceType::PhoneOrLaptopMic)
-            options = { SourceType::Vocal, SourceType::PhoneOrLaptopMic };
-        else if (tr.source == SourceType::OneMicCombined)
+        if (tr.source == SourceType::OneMicCombined)
             options = { SourceType::OneMicCombined, SourceType::Vocal, SourceType::AcousticGuitarMic };
+        else if (tr.source == SourceType::PhoneOrLaptopMic)
+            options = { SourceType::PhoneOrLaptopMic, SourceType::Vocal };
         else
-            options = { SourceType::AcousticGuitarDI, SourceType::ElectricGuitarDI, SourceType::AcousticGuitarMic, SourceType::Generic };
-        for (auto o : options) row->source.addItem (o == SourceType::Generic ? "Keys / other instrument" : toString (o), (int) o + 1);
+            for (auto o : spasix::allSourceTypes)   // any instrument on any input: vocals, guitars, bass, keys, drums, sax...
+                if (o != SourceType::OneMicCombined && o != SourceType::PhoneOrLaptopMic) options.push_back (o);
+        for (auto o : options) row->source.addItem (o == SourceType::Generic ? "Other instrument" : toString (o), (int) o + 1);
         row->source.setSelectedId ((int) tr.source + 1, juce::dontSendNotification);
 
         row->input.onChange = [this] { applyRouting(); };
@@ -533,7 +534,25 @@ void SetupPage::applyRouting()
     {
         s.tracks[(size_t) t].inputChannel = juce::jmax (0, rows[t]->input.getSelectedId() - 1);
         if (rows[t]->source.getSelectedId() > 0)
-            s.tracks[(size_t) t].source = (SourceType) (rows[t]->source.getSelectedId() - 1);
+        {
+            const auto was = s.tracks[(size_t) t].source;
+            const auto now = (SourceType) (rows[t]->source.getSelectedId() - 1);
+            s.tracks[(size_t) t].source = now;
+            // a track still named after its old kind takes the new kind's name ("Instrument 3" -> "Bass")
+            auto& name = s.tracks[(size_t) t].name;
+            const juce::String n (name);
+            if (was != now && (n == juce::String (toString (was)) || n.startsWith ("Instrument") || n == "Guitar" || n == "Lead Vocal" || n == "Vocal"
+                               || n == "Bass" || n == "Drums" || n == "Keys" || n == "Sax" || n == "Backing Vocal" || n == "Electric Guitar"))
+            {
+                const char* nice = now == SourceType::Vocal ? "Lead Vocal" : now == SourceType::BackingVocal ? "Backing Vocal"
+                                 : now == SourceType::Bass ? "Bass" : now == SourceType::Drums ? "Drums" : now == SourceType::Keys ? "Keys"
+                                 : now == SourceType::Horns ? "Sax" : now == SourceType::ElectricGuitarDI || now == SourceType::ElectricGuitarMic ? "Electric Guitar"
+                                 : isGuitar (now) ? "Guitar" : "Instrument";
+                bool taken = false;
+                for (int o = 0; o < (int) s.tracks.size(); ++o) if (o != t && s.tracks[(size_t) o].name == nice) taken = true;
+                name = taken ? std::string (nice) + " " + std::to_string (t + 1) : std::string (nice);
+            }
+        }
     }
     s.bleedCancel = bleedToggle.getToggleState();
     shownSignature = sessionSignature (s);

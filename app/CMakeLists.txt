@@ -80,3 +80,16 @@ target_link_libraries (SpasiXStudio
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# Headless engine test (local only): cmake -DSPASIX_ENGINE_TEST=ON
+option (SPASIX_ENGINE_TEST "Build the headless audio engine test" OFF)
+if (SPASIX_ENGINE_TEST)
+    juce_add_console_app (SpasiXEngineTest PRODUCT_NAME "SpasiX Engine Test")
+    juce_generate_juce_header (SpasiXEngineTest)
+    target_sources (SpasiXEngineTest PRIVATE
+        ../tests/EngineTest.cpp Source/AudioEngine.cpp Source/VideoTools.cpp Source/OutputBridge.cpp Source/SystemCapture.cpp)
+    target_include_directories (SpasiXEngineTest PRIVATE Source)
+    target_compile_definitions (SpasiXEngineTest PRIVATE SPASIX_ENGINE_TEST=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
+    target_link_libraries (SpasiXEngineTest PRIVATE spasix_core juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats
+                           PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()

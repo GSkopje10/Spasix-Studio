@@ -13,9 +13,15 @@ namespace
             case S::AcousticGuitarDI:
             case S::AcousticGuitarMic:  return Theme::gold;
             case S::ElectricGuitarDI:   return Theme::amber;
+            case S::ElectricGuitarMic:  return Theme::amber;
             case S::OneMicCombined:     return Theme::cyan;
             case S::PhoneOrLaptopMic:   return Theme::textDim;
-            default:                    return Theme::green;
+            case S::BackingVocal:       return Theme::magenta;
+            case S::Bass:               return Theme::green;
+            case S::Drums:              return Theme::red;
+            case S::Keys:               return Theme::cyan.withRotatedHue (0.08f);
+            case S::Horns:              return Theme::gold.brighter (0.4f);
+            case S::Generic:            return Theme::green.withRotatedHue (0.1f);
         }
     }
 
@@ -155,9 +161,10 @@ std::vector<Timeline::Row> Timeline::buildRows() const
     int sel = engine.getSelectedTake();
     const bool songTake = sel >= 0 && sel < engine.getTakes().size() && engine.getTakes()[sel].trackFiles.isEmpty();
     if (recordingsOnly && songTake) sel = -1;
-    if (sessionOnly && ! engine.isSessionTake (sel)) sel = -1;   // the Record tab: this session's recordings only
-    const bool showTake = sel >= 0 && sel < engine.getTakes().size() && engine.getState() != AudioEngine::State::Recording
-                          && engine.getState() != AudioEngine::State::CountIn;
+    if (sessionOnly && ! engine.isSessionTake (sel) && ! engine.isLayerMode()) sel = -1;   // the Record tab: this session's recordings only
+    const bool recordingNow = engine.getState() == AudioEngine::State::Recording || engine.getState() == AudioEngine::State::CountIn;
+    const bool layeringView = engine.isLayerMode() && sel >= 0;
+    const bool showTake = sel >= 0 && sel < engine.getTakes().size() && (! recordingNow || layeringView);
     const int numTracks = showTake ? engine.getTakes()[sel].trackFiles.size() : (int) s.tracks.size();
     for (int t = 0; t < numTracks && t < AudioEngine::maxTracks; ++t)
     {
@@ -194,6 +201,17 @@ std::vector<Timeline::Row> Timeline::buildRows() const
         r.solo = engine.getTrackSolo (t);
         out.push_back (r);
     }
+    // adding a part: the new part's lane, live, under the take's tracks
+    if (layeringView && showTake && ! songsOnly)
+        for (int k = 0; k < (int) s.tracks.size() && k < AudioEngine::maxTracks; ++k)
+        {
+            Row r;
+            r.name = "+ " + juce::String (s.tracks[(size_t) k].name);
+            r.sub = recordingNow ? juce::String ("recording...") : juce::String ("new part - press REC");
+            r.colour = roleColour (s.tracks[(size_t) k].source);
+            r.live = k;
+            out.push_back (r);
+        }
     const auto stems = (recordingsOnly && songTake) || (sessionOnly && sel < 0) ? std::vector<Stem> {} : engine.getStems();
     for (int i = 0; i < (int) stems.size(); ++i)
     {
@@ -213,7 +231,8 @@ std::vector<Timeline::Row> Timeline::buildRows() const
 double Timeline::lengthSec() const
 {
     const double len = engine.getLengthSec();
-    if (engine.getState() == AudioEngine::State::Recording) return juce::jmax (30.0, engine.getPositionSec() * 1.15);
+    if (engine.getState() == AudioEngine::State::Recording)
+        return engine.isLayering() ? juce::jmax (len, engine.getPositionSec() * 1.05, 10.0) : juce::jmax (30.0, engine.getPositionSec() * 1.15);
     return juce::jmax (len, 10.0);
 }
 
@@ -355,10 +374,13 @@ void Timeline::paint (juce::Graphics& g)
             g.drawText (r.fx == 1 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f ")) + r.sub : r.sub, text, juce::Justification::topLeft, true);
         }
 
-        // M / S toggles
+        // M / S toggles (not on a part that is still being added)
+        if (r.live >= 0) buttons = {};
         auto mBox = buttons.removeFromLeft (24).withSizeKeepingCentre (22, 18);
         buttons.removeFromLeft (4);
         auto sBox = buttons.removeFromLeft (24).withSizeKeepingCentre (22, 18);
+        if (r.live < 0)
+        {
         g.setColour (r.mute ? Theme::amber : Theme::line);
         g.fillRoundedRectangle (mBox, 4.0f);
         g.setColour (r.solo ? Theme::green : Theme::line);
@@ -368,7 +390,8 @@ void Timeline::paint (juce::Graphics& g)
         g.drawText ("M", mBox, juce::Justification::centred);
         g.setColour (r.solo ? Theme::bg0 : Theme::text);
         g.drawText ("S", sBox, juce::Justification::centred);
-        if (! compact && (r.track < 0 || engine.getLoadedTrack (r.track) != nullptr))
+        }
+        if (! compact && r.live < 0 && (r.track < 0 || engine.getLoadedTrack (r.track) != nullptr))
         {
             buttons.removeFromLeft (4);
             auto xBox = buttons.removeFromLeft (24).withSizeKeepingCentre (22, 18);
@@ -380,12 +403,13 @@ void Timeline::paint (juce::Graphics& g)
 
         g.setColour (Theme::bg1);
         g.fillRect (row);
-        const bool liveInput = r.track >= 0 && (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn
-                                                || engine.getLoadedTrack (r.track) == nullptr);
+        const bool liveInput = r.live >= 0
+                            || (r.track >= 0 && ! engine.isLayerMode() && (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn
+                                                                           || engine.getLoadedTrack (r.track) == nullptr));
         if (liveInput)
         {
             // recording: scrolling input level
-            engine.getInputHistory (r.track, hist);
+            engine.getInputHistory (r.live >= 0 ? r.live : r.track, hist);
             const float mid = row.getCentreY(), half = row.getHeight() * 0.45f;
             const float dx = row.getWidth() / (float) hist.size();
             juce::Path p;
@@ -466,6 +490,7 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     const int i = (int) ((e.position.y - laneArea.getY()) / juce::jmax (1.0f, rowH));
     if (i < 0 || i >= (int) rows.size()) return;
     const auto& r = rows[(size_t) i];
+    if (r.live >= 0) return;   // the part being added has nothing to mute / delete yet
     const float localX = e.position.x;
     const float buttonsLeft = headerW - 4 - 8 - 80;
     const bool onMute = localX >= buttonsLeft && localX < buttonsLeft + 26;
@@ -493,7 +518,7 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     else
     {
         auto stems = engine.getStems();
-        if (r.stem < (int) stems.size())
+        if (r.stem >= 0 && r.stem < (int) stems.size())
         {
             auto s = stems[(size_t) r.stem];
             if (onMute) s.mute = ! s.mute; else s.solo = ! s.solo;

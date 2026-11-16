@@ -14,15 +14,22 @@ const char* toString (SourceType t)
         case SourceType::OneMicCombined:    return "Vocal + Guitar (One Mic)";
         case SourceType::PhoneOrLaptopMic:  return "Phone / Laptop Mic";
         case SourceType::Generic:           return "Instrument";
+        case SourceType::Bass:              return "Bass";
+        case SourceType::Drums:             return "Drums / Percussion";
+        case SourceType::Keys:              return "Keys / Piano / Synth";
+        case SourceType::Horns:             return "Sax / Horns";
+        case SourceType::BackingVocal:      return "Backing Vocal";
+        case SourceType::ElectricGuitarMic: return "Electric Guitar (Amp Mic)";
     }
     return "Instrument";
 }
 
-bool isVocal (SourceType t)  { return t == SourceType::Vocal; }
+bool isVocal (SourceType t)  { return t == SourceType::Vocal || t == SourceType::BackingVocal; }
 
 bool isGuitar (SourceType t)
 {
-    return t == SourceType::ElectricGuitarDI || t == SourceType::AcousticGuitarDI || t == SourceType::AcousticGuitarMic;
+    return t == SourceType::ElectricGuitarDI || t == SourceType::AcousticGuitarDI || t == SourceType::AcousticGuitarMic
+        || t == SourceType::ElectricGuitarMic;
 }
 
 const char* toString (RecordingMode m)

@@ -15,8 +15,21 @@ enum class SourceType
     AcousticGuitarMic,  // acoustic guitar captured with a microphone
     OneMicCombined,     // vocals + guitar captured together through one mic
     PhoneOrLaptopMic,   // quick sketch through a built-in mic
-    Generic
+    Generic,            // any other instrument
+    // added for multi-instrument sessions (new values go at the end: takes store them as numbers)
+    Bass,               // bass guitar (DI or amp mic) or synth bass
+    Drums,              // drum kit / percussion (overheads, a kick mic, a cajon)
+    Keys,               // piano, keyboard, synth (line in or SpasiX's own instruments)
+    Horns,              // sax, trumpet, any wind or brass on a mic
+    BackingVocal,       // harmonies and doubles behind the lead
+    ElectricGuitarMic   // electric guitar amp with a mic in front
 };
+
+/** Every kind of track, in the order a menu shows them. */
+inline constexpr SourceType allSourceTypes[] = {
+    SourceType::Vocal, SourceType::BackingVocal, SourceType::AcousticGuitarDI, SourceType::AcousticGuitarMic,
+    SourceType::ElectricGuitarDI, SourceType::ElectricGuitarMic, SourceType::Bass, SourceType::Keys,
+    SourceType::Drums, SourceType::Horns, SourceType::OneMicCombined, SourceType::PhoneOrLaptopMic, SourceType::Generic };
 
 const char* toString (SourceType t);
 bool isVocal (SourceType t);

@@ -244,6 +244,11 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
             "Done - the vocal and guitar tracks are the right way round now.\nFrom now on SpasiX records your vocal from input " + juce::String (vocalIn + 1) + ".");
     };
     addAndMakeVisible (swapTake);
+    layerButton.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.35f));
+    layerButton.setTooltip ("Record another instrument or a harmony ON this take: you hear everything already recorded while you play, "
+                            "and the new part becomes a new track of the same song (bass, keys, drums, sax, backing vocals...).");
+    layerButton.onClick = [this] { if (engine.isLayerMode()) stopLayering(); else startLayering(); };
+    addAndMakeVisible (layerButton);
     addAndMakeVisible (importButton);
     addAndMakeVisible (deleteButton);
 
@@ -352,6 +357,7 @@ void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
     backingVolume.setVisible (engine.hasBackingTrack());
     backingVolume.setValue (engine.getBackingGainDb(), juce::dontSendNotification);
     takeList.updateContent();
+    if (engine.isLayerMode() && engine.getSelectedTake() < 0 && engine.getState() == AudioEngine::State::Stopped) stopLayering();
     resized();   // the swap button shows only for takes with a vocal and a guitar
     {
         const auto rows = recordedTakes();
@@ -497,9 +503,13 @@ void RecordPage::timerCallback()
     juce::Colour c = Theme::textDim;
     switch (st)
     {
-        case AudioEngine::State::Stopped:    s = engine.getSelectedTake() >= 0 ? "TAKE " + juce::String (engine.getTakes()[engine.getSelectedTake()].number) + " LOADED" : "READY"; break;
+        case AudioEngine::State::Stopped:
+            if (engine.isLayerMode() && engine.getSelectedTake() >= 0 && ! engine.getSession().tracks.empty())
+            { s = "ADDING " + juce::String (engine.getSession().tracks[0].name).toUpperCase() + " TO TAKE " + juce::String (engine.getTakes()[engine.getSelectedTake()].number) + " - press REC"; c = Theme::gold; }
+            else s = engine.getSelectedTake() >= 0 ? "TAKE " + juce::String (engine.getTakes()[engine.getSelectedTake()].number) + " LOADED" : "READY";
+            break;
         case AudioEngine::State::CountIn:    s = "COUNT-IN"; c = Theme::amber; break;
-        case AudioEngine::State::Recording:  s = engine.isCapturingComputerNow() ? (engine.getComputerLevel() > 0.003f ? "RECORDING  +  YOUTUBE SOUND" : "RECORDING  -  press play on YouTube") : "RECORDING"; c = Theme::red; break;
+        case AudioEngine::State::Recording:  s = engine.isLayering() ? "RECORDING " + juce::String (engine.getSession().tracks.empty() ? "" : engine.getSession().tracks[0].name).toUpperCase() + "  over the take" : engine.isCapturingComputerNow() ? (engine.getComputerLevel() > 0.003f ? "RECORDING  +  YOUTUBE SOUND" : "RECORDING  -  press play on YouTube") : "RECORDING"; c = Theme::red; break;
         case AudioEngine::State::Playing:    s = "PLAYING"; c = Theme::green; break;
         case AudioEngine::State::SoundCheck: s = "SOUND CHECK"; c = Theme::cyan; break;
         case AudioEngine::State::Calibrating: s = "HEADPHONE TEST"; c = Theme::cyan; break;
@@ -649,7 +659,81 @@ void RecordPage::resized()
         swapTake.setVisible (both);
         if (both) { swapTake.setBounds (tp.removeFromBottom (34)); tp.removeFromBottom (8); }
     }
+    {
+        const int sel = engine.getSelectedTake();
+        const bool canLayer = engine.isLayerMode() || (sel >= 0 && sel < engine.getTakes().size() && ! engine.getTakes()[sel].trackFiles.isEmpty());
+        layerButton.setVisible (canLayer);
+        layerButton.setButtonText (engine.isLayerMode() ? "Done adding parts" : "+ Add a part to this take");
+        if (canLayer) { layerButton.setBounds (tp.removeFromBottom (40)); tp.removeFromBottom (8); }
+    }
     importButton.setBounds (tp.removeFromBottom (34));
     tp.removeFromBottom (8);
     takeList.setBounds (tp);
+}
+
+void RecordPage::startLayering()
+{
+    const int sel = engine.getSelectedTake();
+    if (sel < 0 || sel >= engine.getTakes().size() || engine.getTakes()[sel].trackFiles.isEmpty()) return;
+    if (engine.getTakes()[sel].trackFiles.size() >= AudioEngine::maxTracks)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "This take is full",
+                                                "A take holds up to " + juce::String (AudioEngine::maxTracks) + " tracks.");
+        return;
+    }
+    auto* w = new juce::AlertWindow ("Add a part to Take " + juce::String (engine.getTakes()[sel].number),
+                                     "You'll hear everything already recorded while you play. The new part becomes its own track.",
+                                     juce::MessageBoxIconType::NoIcon);
+    juce::StringArray kinds;
+    std::vector<spasix::SourceType> kindList;
+    for (auto o : spasix::allSourceTypes)
+        if (o != spasix::SourceType::OneMicCombined && o != spasix::SourceType::PhoneOrLaptopMic)
+        {
+            kinds.add (o == spasix::SourceType::Generic ? "Other instrument" : spasix::toString (o));
+            kindList.push_back (o);
+        }
+    w->addComboBox ("kind", kinds, "What are you recording?");
+    auto inputs = engine.getInputChannelNames();
+    juce::StringArray inputNames;
+    for (int i = 0; i < inputs.size(); ++i) inputNames.add ("Input " + juce::String (i + 1) + ":  " + inputs[i]);
+    if (inputNames.isEmpty()) inputNames.add ("Input 1");
+    w->addComboBox ("input", inputNames, "Plugged into");
+    w->addTextEditor ("name", "", "Track name (optional):");
+    w->addButton ("Ready to record", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    // a sensible start: the second input (the first usually holds the vocal mic)
+    if (auto* c = w->getComboBoxComponent ("input")) c->setSelectedItemIndex (juce::jmin (1, inputNames.size() - 1), juce::dontSendNotification);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, kindList] (int r)
+    {
+        if (r != 1) return;
+        const auto kind = kindList[(size_t) juce::jlimit (0, (int) kindList.size() - 1, w->getComboBoxComponent ("kind")->getSelectedItemIndex())];
+        const int input = juce::jmax (0, w->getComboBoxComponent ("input")->getSelectedItemIndex());
+        auto name = w->getTextEditorContents ("name").trim();
+        if (name.isEmpty())
+            name = kind == spasix::SourceType::Vocal ? "Lead Vocal" : kind == spasix::SourceType::BackingVocal ? "Backing Vocal"
+                 : kind == spasix::SourceType::Bass ? "Bass" : kind == spasix::SourceType::Drums ? "Drums" : kind == spasix::SourceType::Keys ? "Keys"
+                 : kind == spasix::SourceType::Horns ? "Sax" : kind == spasix::SourceType::ElectricGuitarDI || kind == spasix::SourceType::ElectricGuitarMic ? "Electric Guitar"
+                 : spasix::isGuitar (kind) ? "Guitar 2" : "Instrument";
+        if (! sessionBeforeLayer) sessionBeforeLayer = engine.getSession();
+        auto s = engine.getSession();
+        spasix::TrackSetup tr;
+        tr.name = name.toStdString();
+        tr.inputChannel = input;
+        tr.source = kind;
+        s.tracks = { tr };
+        s.bleedCancel = false;
+        engine.setSession (s, true);   // the song's effects stay on its tracks
+        engine.addToSession (engine.getSelectedTake());
+        engine.setLayerMode (true);
+        stateLabel.setText ("ADDING " + name.toUpperCase() + " - press REC", juce::dontSendNotification);
+        resized();
+    }), true);
+}
+
+void RecordPage::stopLayering()
+{
+    engine.setLayerMode (false);
+    if (sessionBeforeLayer) engine.setSession (*sessionBeforeLayer, true);
+    sessionBeforeLayer.reset();
+    resized();
 }

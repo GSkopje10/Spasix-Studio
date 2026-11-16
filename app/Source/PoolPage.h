@@ -52,7 +52,7 @@ private:
     void playFile (const juce::File&);
     void timerCallback() override;
     void addTakeToCompare();
-    void compareRender (int takeIndex, const juce::String& name, std::optional<std::array<spasix::ChannelSettings, 4>> trackSettings);
+    void compareRender (int takeIndex, const juce::String& name, std::optional<std::array<spasix::ChannelSettings, AudioEngine::maxTracks>> trackSettings);
     void refreshVersions();
     void loadSelectedVersion();
     void renameSelectedVersion();
