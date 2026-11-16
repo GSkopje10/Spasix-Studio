@@ -844,7 +844,24 @@ bool AudioEngine::startRecording()
         if (err.isNotEmpty()) { captureNote = "The computer's sound isn't being recorded: " + err; captureRaw = juce::File(); }
     }
 
-    position = 0;
+    // punch in: a layered part can start where the playhead is (the file gets silence up to there, so it stays in sync)
+    recordStart = 0;
+    if (overdubTake >= 0 && punchFromPlayhead.load())
+        recordStart = juce::jlimit (0LL, juce::jmax (0LL, loadedLength - (long long) sampleRate), position.load());
+    if (recordStart > 0)
+    {
+        juce::AudioBuffer<float> zeros (1, 8192);
+        zeros.clear();
+        for (int t = 0; t < maxTracks; ++t)
+            if (writers[(size_t) t] != nullptr)
+                for (long long done = 0; done < recordStart; done += 8192)
+                {
+                    const float* chans[1] = { zeros.getReadPointer (0) };
+                    const int n = (int) juce::jmin ((long long) 8192, recordStart - done);
+                    while (! writers[(size_t) t]->write (chans, n)) juce::Thread::sleep (1);
+                }
+    }
+    position = recordStart;
     recordedSamples = 0;
     clickPhaseSample = 0;
     bleed.reset();
@@ -865,7 +882,7 @@ bool AudioEngine::startRecording()
 
     if (countInOn && session.bpm > 0)
     {
-        countInTotal = (long long) (session.beatsPerBar * 60.0 / session.bpm * sampleRate);
+        countInTotal = (long long) (countInBars.load() * session.beatsPerBar * 60.0 / session.bpm * sampleRate);
         countInSamples = countInTotal;
         state = State::CountIn;
     }
@@ -921,7 +938,7 @@ void AudioEngine::finishRecording()
         const juce::ScopedLock sl (lock);
         for (auto& w : writers) w.reset();   // flushes and closes the files
     }
-    pendingTake.lengthSec = (double) recordedSamples.load() / sampleRate;
+    pendingTake.lengthSec = (double) (recordStart + recordedSamples.load()) / sampleRate;
     position = 0;
 
     if (overdubTake >= 0)
@@ -2421,20 +2438,42 @@ void AudioEngine::writeClick (float* l, float* r, int n, long long startSample)
 {
     if (session.bpm <= 0) return;
     const double beatLen = 60.0 / session.bpm * sampleRate;
-    const int clickLen = (int) (0.03 * sampleRate);
+    const int clickLen = (int) (0.04 * sampleRate);
+    const float gain = clickGain.load();
+    const int kind = clickSound.load();
     for (int i = 0; i < n; ++i)
     {
         const long long s = startSample + i;
         const long long beat = (long long) std::floor ((double) s / beatLen);
         const double into = (double) s - (double) beat * beatLen;
-        if (into < clickLen)
+        if (into >= clickLen) continue;
+        const long long bar = juce::jmax (1, session.beatsPerBar);
+        const bool downbeat = ((beat % bar) + bar) % bar == 0;
+        const double t = into / sampleRate;
+        float v = 0.0f;
+        switch (kind)
         {
-            const bool downbeat = beat % juce::jmax (1, session.beatsPerBar) == 0;
-            const double hz = downbeat ? 1600.0 : 1100.0;
-            const float env = (float) std::exp (-into / (0.006 * sampleRate));
-            const float v = 0.25f * env * (float) std::sin (2.0 * juce::MathConstants<double>::pi * hz * into / sampleRate);
-            l[i] += v; if (r != nullptr) r[i] += v;
+            case 0:   // beep
+                v = 0.25f * (float) std::exp (-t / 0.006) * (float) std::sin (2.0 * juce::MathConstants<double>::pi * (downbeat ? 1600.0 : 1100.0) * t);
+                break;
+            case 1:   // wood block: two inharmonic partials, very short
+            {
+                const double f = downbeat ? 1250.0 : 900.0;
+                v = 0.32f * (float) std::exp (-t / 0.012)
+                    * (float) (0.7 * std::sin (2.0 * juce::MathConstants<double>::pi * f * t) + 0.3 * std::sin (2.0 * juce::MathConstants<double>::pi * f * 2.76 * t));
+                break;
+            }
+            case 2:   // hi-hat: bright noise burst, downbeat a little longer
+                v = (downbeat ? 0.22f : 0.16f) * (float) std::exp (-t / (downbeat ? 0.02 : 0.01)) * (clickNoise.nextFloat() * 2.0f - 1.0f)
+                    * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 7000.0 * t + 1.0);
+                break;
+            default:  // rim / side-stick: a knock with a woody body
+                v = 0.3f * (float) std::exp (-t / 0.008)
+                    * (float) (0.6 * std::sin (2.0 * juce::MathConstants<double>::pi * (downbeat ? 520.0 : 430.0) * t) + 0.4 * (clickNoise.nextFloat() * 2.0 - 1.0) * std::exp (-t / 0.002));
+                break;
         }
+        v *= gain;
+        l[i] += v; if (r != nullptr) r[i] += v;
     }
 }
 
@@ -2515,16 +2554,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     // ---- record (dry, unprocessed: all processing stays non-destructive)
     if (st == State::CountIn)
     {
-        writeClick (mixL, mixR, numSamples, countInTotal - countInSamples.load());
+        writeClick (mixL, mixR, numSamples, recordStart - countInSamples.load());   // on the song's own beat grid
         countInSamples -= numSamples;
         if (countInSamples.load() <= 0) state = State::Recording;
     }
     else if (st == State::Recording)
     {
         const long long pos = position.load();
-        if (pos == 0) recordStartWallMs = lastCallbackMs.load();   // the moment the take's sample 0 was played out
+        if (pos == recordStart) recordStartWallMs = lastCallbackMs.load();   // the moment the take's first sample was played out
         // latency compensation: drop the first recordSkip samples of the input
-        const int skip = (int) juce::jlimit (0LL, (long long) numSamples, recordSkip - pos);
+        const int skip = (int) juce::jlimit (0LL, (long long) numSamples, recordSkip - (pos - recordStart));
         if (skip < numSamples)
             for (int t = 0; t < numTracks; ++t)
                 if (writers[(size_t) t] != nullptr)

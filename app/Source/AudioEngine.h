@@ -157,6 +157,17 @@ public:
     void setMonitorFx (bool on)         { monitorFx = on; }
     void setClick (bool on)             { clickOn = on; }
     void setCountIn (bool on)           { countInOn = on; }
+    /** Count-in length before REC: 1 or 2 bars. */
+    void setCountInBars (int bars)      { countInBars = juce::jlimit (1, 2, bars); }
+    int  getCountInBars() const         { return countInBars.load(); }
+    /** The click: volume in dB and its sound (0 beep, 1 wood block, 2 hi-hat, 3 rim / side-stick). */
+    void setClickVolumeDb (float db)    { clickGain = juce::Decibels::decibelsToGain (juce::jlimit (-40.0f, 6.0f, db)); }
+    float getClickVolumeDb() const      { return juce::Decibels::gainToDecibels (clickGain.load()); }
+    void setClickSound (int kind)       { clickSound = juce::jlimit (0, 3, kind); }
+    int  getClickSound() const          { return clickSound.load(); }
+    /** Layering: start the new part where the playhead is (punch in) instead of at the top of the song. */
+    void setPunchFromPlayhead (bool on) { punchFromPlayhead = on; }
+    bool isPunchFromPlayhead() const    { return punchFromPlayhead.load(); }
     void setMasterPreview (bool on)     { masterPreview = on; if (on) updatePreviewLoudness(); }
     /** Works out (in the background) the same loudness push the export applies, so the mastered preview is as loud as the file. */
     void updatePreviewLoudness();
@@ -446,6 +457,11 @@ private:
     std::atomic<long long> position { 0 }, countInSamples { 0 };
     long long countInTotal = 0;
     long long recordSkip = 0;                       // round-trip latency compensation
+    long long recordStart = 0;                      // layering from the playhead: the new part starts here on the timeline
+    std::atomic<int> countInBars { 1 }, clickSound { 1 };
+    std::atomic<float> clickGain { 1.0f };
+    std::atomic<bool> punchFromPlayhead { false };
+    juce::Random clickNoise;
     std::atomic<float> measuredLatencyMs { -1.0f }, testResultMs { -1.0f };
     std::atomic<double> lastCallbackMs { 0.0 };
     long long testInterval = 0, testStart = 0;

@@ -159,7 +159,7 @@ private:
     juce::Label songLabel { {}, "SONG" };
     juce::TextEditor songName;
     Knob bpm { "Tempo", 40, 220, 90, " bpm", 1 };
-    juce::ToggleButton clickToggle { "Click" }, countInToggle { "1-bar count-in" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Hear reverb while recording (stays dry)" },
+    juce::ToggleButton clickToggle { "Click (metronome)" }, countInToggle { "Count-in before REC" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Hear reverb while recording (stays dry)" },
                        autoPresetToggle { "AI adds the best preset after each take" },
                        captureToggle { "Also record YouTube / the computer's sound (karaoke)" };
     RecordButton recButton;
@@ -168,6 +168,13 @@ private:
     Timeline timeline { engine };
     juce::TextButton importButton { "Import audio / video..." }, deleteButton { "Remove from this list" }, newRecording { "+ New recording" }, swapTake { "Swap vocal <-> guitar on this take" };
     juce::TextButton layerButton { "+ Add a part to this take" };
+    // click & tempo
+    juce::TextButton tapButton { "Tap tempo" };
+    juce::ComboBox signatureBox, countInBars, clickSound;
+    juce::Slider clickVolume;
+    juce::Label clickLabel { {}, "CLICK & TEMPO" };
+    juce::ToggleButton punchToggle { "Start the new part where the playhead is (punch in)" };
+    std::vector<double> taps;
     std::optional<spasix::SessionSetup> sessionBeforeLayer;
     void startLayering();
     void stopLayering();

@@ -148,6 +148,60 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     clickToggle.onClick = [this] { engine.setClick (clickToggle.getToggleState()); pushTempo(); };
     countInToggle.setToggleState (engine.isCountInOn(), juce::dontSendNotification);
     countInToggle.onClick = [this] { engine.setCountIn (countInToggle.getToggleState()); };
+
+    // ---- click & tempo
+    clickLabel.setFont (Theme::font (11.0f, true));
+    clickLabel.setColour (juce::Label::textColourId, Theme::textDim);
+    tapButton.setTooltip ("Tap along with the song (4 taps or more): SpasiX sets the tempo and switches the click on.");
+    tapButton.onClick = [this]
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (! taps.empty() && now - taps.back() > 2000.0) taps.clear();   // a pause starts a new count
+        taps.push_back (now);
+        if (taps.size() > 8) taps.erase (taps.begin());
+        if (taps.size() >= 3)
+        {
+            const double avg = (taps.back() - taps.front()) / (double) (taps.size() - 1);
+            const double tempo = juce::jlimit (40.0, 220.0, 60000.0 / avg);
+            bpm.slider.setValue (std::round (tempo), juce::dontSendNotification);
+            if (! clickToggle.getToggleState()) { clickToggle.setToggleState (true, juce::dontSendNotification); engine.setClick (true); }
+            pushTempo();
+        }
+        tapButton.setButtonText (taps.size() < 3 ? "Tap... (" + juce::String ((int) taps.size()) + ")" : juce::String (juce::roundToInt (bpm.slider.getValue())) + " bpm - tap again");
+    };
+    signatureBox.addItem ("4/4 time", 4);
+    signatureBox.addItem ("3/4 time (waltz)", 3);
+    signatureBox.addItem ("6/8 time", 6);
+    signatureBox.addItem ("2/4 time", 2);
+    signatureBox.setSelectedId (juce::jlimit (2, 6, engine.getSession().beatsPerBar), juce::dontSendNotification);
+    signatureBox.onChange = [this]
+    {
+        auto s = engine.getSession();
+        s.beatsPerBar = signatureBox.getSelectedId();
+        engine.setSession (s, true);
+    };
+    countInBars.addItem ("1 bar count-in", 1);
+    countInBars.addItem ("2 bars count-in", 2);
+    countInBars.setSelectedId (engine.getCountInBars(), juce::dontSendNotification);
+    countInBars.onChange = [this] { engine.setCountInBars (countInBars.getSelectedId()); };
+    clickSound.addItem ("Click: wood block", 2);
+    clickSound.addItem ("Click: beep", 1);
+    clickSound.addItem ("Click: hi-hat", 3);
+    clickSound.addItem ("Click: rim knock", 4);
+    clickSound.setSelectedId (engine.getClickSound() + 1, juce::dontSendNotification);
+    clickSound.onChange = [this] { engine.setClickSound (clickSound.getSelectedId() - 1); };
+    clickVolume.setSliderStyle (juce::Slider::LinearHorizontal);
+    clickVolume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 18);
+    clickVolume.setRange (-30.0, 6.0, 0.5);
+    clickVolume.setTextValueSuffix (" dB");
+    clickVolume.setValue (engine.getClickVolumeDb(), juce::dontSendNotification);
+    clickVolume.setTooltip ("How loud the click is in your headphones. It is never recorded.");
+    clickVolume.onValueChange = [this] { engine.setClickVolumeDb ((float) clickVolume.getValue()); };
+    punchToggle.setTooltip ("Only fixing the second verse? Click where it starts on the arrange, then REC: the count-in plays and the new part starts right there, in sync.");
+    punchToggle.onClick = [this] { engine.setPunchFromPlayhead (punchToggle.getToggleState()); };
+    for (auto* c : std::initializer_list<juce::Component*> { &tapButton, &signatureBox, &countInBars, &clickSound, &clickVolume, &clickLabel })
+        addAndMakeVisible (c);
+    addChildComponent (punchToggle);
     monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
     monitorToggle.onClick = [this]
     {
@@ -634,6 +688,23 @@ void RecordPage::resized()
         timeLabel.setBounds (right.removeFromTop (60));
         stateLabel.setBounds (right.removeFromTop (24));
         right.removeFromTop (10);
+        {
+            // click & tempo, under the clock
+            auto ct = right.withSizeKeepingCentre (juce::jmin (520, right.getWidth()), right.getHeight());
+            clickLabel.setBounds (ct.removeFromTop (16));
+            auto r1 = ct.removeFromTop (30);
+            const int w = (r1.getWidth() - 16) / 3;
+            tapButton.setBounds (r1.removeFromLeft (w)); r1.removeFromLeft (8);
+            signatureBox.setBounds (r1.removeFromLeft (w)); r1.removeFromLeft (8);
+            countInBars.setBounds (r1);
+            ct.removeFromTop (6);
+            auto r2 = ct.removeFromTop (28);
+            clickSound.setBounds (r2.removeFromLeft (w)); r2.removeFromLeft (8);
+            clickVolume.setBounds (r2);
+            ct.removeFromTop (6);
+            punchToggle.setVisible (engine.isLayerMode());
+            punchToggle.setBounds (ct.removeFromTop (26));
+        }
         playButton.setVisible (false);   // Play / Pause / Stop live in the bar at the bottom, the same on every tab
         stopButton.setVisible (false);
     }

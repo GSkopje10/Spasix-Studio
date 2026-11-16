@@ -126,6 +126,56 @@ int main()
             CHECK (e.getTakes()[0].trackFiles[0].getFileName() == "Lead Vocal.wav");
             CHECK (e.getTakes()[0].trackFiles[2].getFileName() == "Bass.wav");
         }
+        std::printf ("[6] punch in: a part started at the playhead (1.0 s) stays in sync\n");
+        {
+            auto ks = e.getSession();
+            spasix::TrackSetup keys; keys.name = "Keys"; keys.inputChannel = 2; keys.source = spasix::SourceType::Keys;
+            ks.tracks = { keys };
+            e.setSession (ks, true);
+            e.selectTake (0);   // the rescan above cleared the selection
+            e.setLayerMode (true);
+            e.setPunchFromPlayhead (true);
+            e.setPositionSec (1.0);
+            CHECK (e.startRecording());
+            run (e, 0.6, { 0.0, 0.0, 330.0 });
+            e.stop();
+            pumpMessages();
+            const auto& tk = e.getTakes()[0];
+            CHECK (tk.trackFiles.size() == 5);
+            if (tk.trackFiles.size() == 5)
+            {
+                juce::AudioFormatManager fm; fm.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (tk.trackFiles[4]) };
+                CHECK (rd != nullptr);
+                if (rd != nullptr)
+                {
+                    juce::AudioBuffer<float> b (1, (int) rd->lengthInSamples);
+                    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, false);
+                    const float before = b.getMagnitude (0, 0, (int) (0.95 * fs));
+                    const float after = b.getMagnitude (0, (int) (1.05 * fs), (int) (0.3 * fs));
+                    std::printf ("    file %.2f s long; before 1 s: %.4f, after: %.3f\n", (double) rd->lengthInSamples / fs, before, after);
+                    CHECK (before < 0.001f && after > 0.2f);
+                }
+            }
+            e.setPunchFromPlayhead (false);
+        }
+
+        std::printf ("[7] a 2-bar count-in at 120 bpm lasts 4 seconds before recording starts\n");
+        {
+            auto cs = e.getSession();
+            cs.bpm = 120.0; cs.beatsPerBar = 4;
+            e.setSession (cs, true);
+            e.setLayerMode (false);
+            e.setCountIn (true);
+            e.setCountInBars (2);
+            CHECK (e.startRecording());
+            run (e, 3.9, { 0.0, 0.0, 0.0 });
+            CHECK (e.getState() == AudioEngine::State::CountIn);
+            run (e, 0.3, { 0.0, 0.0, 0.0 });
+            CHECK (e.getState() == AudioEngine::State::Recording);
+            e.stop();
+            pumpMessages();
+        }
         e.getSongFolder().deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);
