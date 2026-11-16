@@ -4,6 +4,7 @@
 #include "SettingsIO.h"
 #include "MixSummary.h"
 #include "Styles.h"
+#include "KnobHelp.h"
 #include "spasix/SongPolish.h"
 
 using namespace spasix;
@@ -90,6 +91,9 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
         addAndMakeVisible (k);
     }
 
+    for (auto* k : { &glue, &warmth, &bright, &lowEnd, &width, &ceiling, &loudness })
+        k->slider.setTooltip (KnobHelp::forMaster (k == &glue ? "Glue" : k == &warmth ? "Tape" : k == &bright ? "Bright" : k == &lowEnd ? "Low"
+                                                   : k == &width ? "Width" : k == &ceiling ? "Ceiling" : "Loudness"));
     for (auto* k : { &glue, &warmth, &bright, &lowEnd, &width })
     {
         k->onChange = [this] (double) { push(); };
@@ -222,6 +226,7 @@ juce::File MasterPage::templateFolder() const
 void MasterPage::fillTemplates()
 {
     templateBox.clear (juce::dontSendNotification);
+    templateBox.addItem ("AI master - no style, the AI decides from your song", 998);
     templateBox.addSectionHeading ("The finish of the whole song (master style)");
     for (int i = 0; i < Styles::masterTemplateCount; ++i) templateBox.addItem (Styles::masterTemplates[i].name, 1 + i);
     const auto mine = templateFolder().findChildFiles (juce::File::findFiles, false, "*.json");
@@ -237,6 +242,7 @@ void MasterPage::fillTemplates()
 void MasterPage::applyTemplate (int id)
 {
     if (id <= 0) return;
+    if (id == 998) { aiMaster(); return; }   // back to the AI's own master
     if (id == 999)
     {
         auto* w = new juce::AlertWindow ("Save as my template", "Name your master (e.g. 'My acoustic EP').", juce::MessageBoxIconType::NoIcon);
@@ -272,8 +278,10 @@ void MasterPage::applyTemplate (int id)
     engine.setMasterSettings (s);
     syncKnobs();
     if (! engine.isMasterPreview()) preview.setToggleState (true, juce::sendNotification);   // hear it straight away
-    result.setText ("TEMPLATE: " + templateBox.getText() + "\n\nPress Play to hear it mastered. Fine-tune any knob - "
-                    "then Export. Switch 'Hear the mastering' off and on to compare.", juce::dontSendNotification);
+    result.setText ("MASTER STYLE: " + templateBox.getText() + "\n\n"
+                    "It replaced the previous master settings of the WHOLE song (the knobs on the left moved). "
+                    "The presets on your vocal and guitar did not change.\n"
+                    "Press Play to hear it. Don't like it? Pick 'AI master' at the top of the list, or another style.", juce::dontSendNotification);
 }
 
 void MasterPage::aiMaster()

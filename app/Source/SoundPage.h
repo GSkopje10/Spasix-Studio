@@ -140,6 +140,10 @@ private:
     juce::Component moduleHolder;
     juce::Viewport moduleView;
     juce::OwnedArray<ModuleCard> moduleCards;
+    // one tab per effect of the chain: the open one shows its whole panel, nothing to scroll
+    juce::OwnedArray<juce::TextButton> moduleTabs;
+    int shownModule = 0;
+    juce::Rectangle<int> moduleTabArea;
     juce::TextButton addEffect { "+ Add effect" }, clearRack { "Remove all effects" }, saveVersion { "Save as version..." };
 
     juce::ListBox browser;

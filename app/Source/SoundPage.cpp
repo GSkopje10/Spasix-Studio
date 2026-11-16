@@ -1,4 +1,5 @@
 #include "SoundPage.h"
+#include "KnobHelp.h"
 #include "MixSummary.h"
 #include "SettingsIO.h"
 
@@ -364,6 +365,7 @@ public:
         for (auto& d : defsFor (m))
         {
             auto* k = knobs.add (new Knob (d.caption, d.min, d.max, d.get (value), d.suffix, d.step));
+            k->slider.setTooltip (KnobHelp::forEffect (m.type, d.caption));   // what it does to your song, with an example
             if (d.skewMid > 0) k->slider.setSkewFactorFromMidPoint (d.skewMid);
             k->setValueSilently (d.get (value));
             const auto setter = d.set;
@@ -525,7 +527,7 @@ private:
 SoundPage::SoundPage (AudioEngine& e) : engine (e)
 {
     timeline.setEditable (true);
-    timeline.setLaneHeightRange (40.0f, 80.0f);   // compact here: the tracks and effects below need the room
+    timeline.setLaneHeightRange (30.0f, 70.0f);   // compact here: the tracks and effects below need the room
     playButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     playButton.onClick = [this] { engine.startPlayback(); };
     stopButton.onClick = [this] { engine.stop(); };
@@ -651,7 +653,7 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     trackView.setViewedComponent (&trackHolder, false);
     trackView.setScrollBarsShown (true, false);
     moduleView.setViewedComponent (&moduleHolder, false);
-    moduleView.setScrollBarsShown (true, false);   // effects wrap into rows - never sideways
+    moduleView.setScrollBarsShown (false, false);   // one effect at a time, always whole
     addEffect.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     addEffect.onClick = [this] { addEffectMenu(); };
     saveVersion.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.55f));
@@ -1023,23 +1025,46 @@ void SoundPage::rebuildModules()
             }));
         moduleHolder.addAndMakeVisible (card);
     }
+    // the effect tabs: "1  Mic clean-up EQ", "2  Leveler"... in the order the signal passes them
+    moduleTabs.clear();
+    shownModule = juce::jlimit (0, juce::jmax (0, (int) rack.size() - 1), shownModule);
+    for (int i = 0; i < (int) rack.size(); ++i)
+    {
+        auto* b = moduleTabs.add (new juce::TextButton (juce::String (i + 1) + "   " + moduleTitle (rack[(size_t) i]) + (rack[(size_t) i].bypass ? "  (off)" : "")));
+        b->setTooltip ("Show this effect's controls");
+        b->setWantsKeyboardFocus (false);
+        b->onClick = [this, i] { shownModule = i; layoutModules(); };
+        addAndMakeVisible (b);
+    }
     layoutModules();
 }
 
 void SoundPage::layoutModules()
 {
-    // every effect visible: they flow left to right and wrap onto the next row (knobs shrink a little when needed)
-    const int viewW = juce::jmax (300, moduleView.getWidth() - moduleView.getScrollBarThickness() - 2);
-    const int rowH = 150;
-    int x = 0, y = 0;
-    for (auto* c : moduleCards)
+    // the open effect fills the whole area: every knob and its value visible, nothing to scroll
+    const int viewW = juce::jmax (300, moduleView.getWidth()), viewH = juce::jmax (110, moduleView.getHeight());
+    for (int i = 0; i < moduleCards.size(); ++i)
     {
-        const int w = juce::jmin (viewW, juce::jmax (220, c->preferredWidth() * 80 / 86));
-        if (x > 0 && x + w > viewW) { x = 0; y += rowH + 8; }
-        c->setBounds (x, y, w, rowH);
-        x += w + 8;
+        auto* c = moduleCards[i];
+        c->setVisible (i == shownModule);
+        c->setBounds (0, 0, juce::jmin (viewW, juce::jmax (420, c->preferredWidth() + 40)), viewH);
     }
-    moduleHolder.setSize (viewW, juce::jmax (moduleView.getHeight(), y + rowH));
+    moduleHolder.setSize (viewW, viewH);
+    // the tabs, one per effect
+    auto area = moduleTabArea;
+    const int n = moduleTabs.size();
+    const int w = n > 0 ? juce::jmin (210, (area.getWidth() - 6 * (n - 1)) / n) : 0;
+    const auto rack = selected.valid() ? rackOf (selected) : std::vector<ModuleSettings> {};
+    for (int i = 0; i < n; ++i)
+    {
+        auto* b = moduleTabs[i];
+        const bool on = i == shownModule;
+        const auto col = i < (int) rack.size() ? moduleColour (rack[(size_t) i].type) : Theme::violet;
+        b->setColour (juce::TextButton::buttonColourId, on ? col.darker (0.15f) : Theme::bg1);
+        b->setColour (juce::TextButton::textColourOffId, on ? Theme::textOn (col) : Theme::text);
+        b->setBounds (area.removeFromLeft (w));
+        area.removeFromLeft (6);
+    }
 }
 
 void SoundPage::addEffectMenu()
@@ -1856,10 +1881,10 @@ void SoundPage::resized()
     // the page fits the screen: a compact arrange, every track as a row, the effects with room for their knobs
     const int lanes = juce::jmax (1, (int) trackList().size());
     const int total = r.getHeight();
-    timeline.setBounds (r.removeFromTop (juce::jlimit (120, juce::jmax (120, total * 24 / 100), 34 + 24 + lanes * 46 + 8)));
+    timeline.setBounds (r.removeFromTop (juce::jlimit (96, juce::jmax (96, total * 20 / 100), 34 + 24 + lanes * 34 + 8)));
     r.removeFromTop (8);
     const int tracksWant = 50 + lanes * 66;
-    rackPanel = r.removeFromBottom (juce::jmax (juce::jmin (360, r.getHeight() - 110), r.getHeight() - tracksWant)).withTrimmedTop (4);
+    rackPanel = r.removeFromBottom (juce::jlimit (juce::jmin (380, r.getHeight() - 120), r.getHeight() - 120, r.getHeight() - tracksWant)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
     summaryPanel = {};
     summary.setVisible (false);       // the tracks show their presets themselves
@@ -1905,7 +1930,9 @@ void SoundPage::resized()
             suggestLabel.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 4)));
             for (auto& b : suggestButtons) if (b.isVisible()) { b.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 3 + 40)).reduced (2, 2)); sr.removeFromLeft (4); }
         }
-        p.removeFromTop (4);
+        p.removeFromTop (6);
+        moduleTabArea = p.removeFromTop (32);
+        p.removeFromTop (6);
         moduleView.setBounds (p);
         layoutModules();
     }

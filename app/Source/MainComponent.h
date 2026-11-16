@@ -198,6 +198,7 @@ private:
     std::array<juce::Component*, 6> pages {};
     HomeScreen home;
 
+    juce::TooltipWindow tooltipWindow { this, 450 };   // hover any button or knob for a short explanation
     std::unique_ptr<GuideOverlay> guide;
     juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" }, updateButton { "Update available" };
     void checkForUpdate (bool userAsked);
