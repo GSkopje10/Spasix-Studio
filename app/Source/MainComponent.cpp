@@ -231,6 +231,9 @@ MainComponent::MainComponent()
     record.onGoToSetup = [this] { goTo (&setup); };
     // look for a newer version a few seconds after start
     juce::Timer::callAfterDelay (4000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->checkForUpdate (false); });
+    // after an update: what's new, once
+    if (props().getIntValue ("whatsNewSeen", 0) != SPASIX_BUILD_NUMBER && SPASIX_BUILD_NUMBER != 0)
+        juce::Timer::callAfterDelay (1500, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->showWhatsNew(); });
 
     recButton.setTooltip ("Record (R)");
     toStartButton.setTooltip ("Back to the start of the song (Home key)");
@@ -373,6 +376,24 @@ void MainComponent::requestQuit (std::function<void()> quit)
     }), true);
 }
 
+void MainComponent::showWhatsNew()
+{
+    props().setValue ("whatsNewSeen", SPASIX_BUILD_NUMBER);
+    props().saveIfNeeded();
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "What's new in SpasiX - and how to use it",
+        "1.  STEP 1 - STYLE: pick the sound of your song once (Warm Ballad, Soul Power...). The AI uses it on every take and for the master.\n\n"
+        "2.  RECORD: 'Studio sound in my headphones' - you hear yourself with a studio sound while you sing; the recording stays dry.\n"
+        "     No interface? Choose 'Laptop mic' in Setup (one track). 'My vocal mic' in Setup shows how to set your mic up.\n\n"
+        "3.  After each take the AI produces it by itself: cuts fixed, guitar out of the vocal mic, preset, levels, master.\n\n"
+        "4.  MIX - two separate worlds at the top of Effects:\n"
+        "     SPASIX PRESETS & EFFECTS: presets (hover one to see what it's best for), VIP effects, modern touches, one tab per effect.\n"
+        "     PRO PLUGINS: your FabFilter / Ozone / Waves. 'Find my plugins', '+ Add plugin', 'Put in the right order'.\n"
+        "     Switch 'SpasiX sound' / 'Plugin sound' while it plays to compare.\n\n"
+        "5.  New reverb (SpasiX Hall): smoother and richer - new knobs Distance, Bass decay, Movement. Hover any knob for what it does.\n\n"
+        "6.  MASTER & EXPORT: exports never overwrite earlier ones ('... (2)'). 'Master plugins' for Ozone / Pro-L.\n\n"
+        "Space = play / pause,  B = dry / produced,  F1 = all shortcuts,  F2 = this window again.");
+}
+
 void MainComponent::showShortcuts()
 {
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Keyboard shortcuts",
@@ -393,7 +414,8 @@ void MainComponent::showShortcuts()
         "Shift + wheel  -  move along the song;  Ctrl + wheel  -  zoom in / out\n\n"
         "SONG\n"
         "Ctrl + S  -  save\n"
-        "F1  -  this list");
+        "F1  -  this list\n"
+        "F2  -  what's new and how to use it");
 }
 
 void MainComponent::globalFocusChanged (juce::Component* focused)
@@ -599,6 +621,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     }
     if (k == juce::KeyPress::homeKey) { engine.setPositionSec (0.0); return true; }
     if (k == juce::KeyPress::F1Key) { showShortcuts(); return true; }
+    if (k == juce::KeyPress::F2Key) { showWhatsNew(); return true; }
     if ((k.getTextCharacter() == 'r' || k.getTextCharacter() == 'R') && recButton.isVisible()) { recButton.triggerClick(); return true; }
     if (k.getTextCharacter() == 'b' || k.getTextCharacter() == 'B') { fxButton.triggerClick(); return true; }
     if (k == juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0)) { saveProject(); return true; }
