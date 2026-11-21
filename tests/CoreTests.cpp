@@ -1050,6 +1050,77 @@ int main()
         CHECK (rep.voiceChangeDb > -3.0f);   // includes the guitar that was under the voice (-8.8 dB here)
     });
 
+    test ("SpasiX Hall reverb: same level as before, smooth and dense, decay follows Size", []
+    {
+        auto irOf = [] (auto& rv, float size, float dark, double secs)
+        {
+            ReverbParams rp; rp.roomSize = size; rp.damping = dark; rp.preDelayMs = 0; rp.lowCutHz = 20; rp.highCutHz = 20000;
+            rv.prepare (fs); rv.setParams (rp);
+            const int n = (int) (fs * secs);
+            std::vector<float> in ((size_t) n, 0.0f), l ((size_t) n, 0.0f), r ((size_t) n, 0.0f);
+            in[0] = 1.0f;
+            rv.process (in.data(), l.data(), r.data(), n);
+            return std::make_pair (l, r);
+        };
+        auto energy = [] (const std::vector<float>& x, int a, int b) { double e = 0; for (int i = a; i < b && i < (int) x.size(); ++i) e += (double) x[(size_t) i] * x[(size_t) i]; return e; };
+        // 1. level: a sung-like noise burst through both, wet energy within 3 dB
+        {
+            std::mt19937 rng (5); std::normal_distribution<float> nd (0.0f, 0.2f);
+            const int n = (int) (fs * 3);
+            std::vector<float> in ((size_t) n, 0.0f);
+            for (int i = 0; i < (int) (fs * 1.0); ++i) in[(size_t) i] = nd (rng);
+            auto run = [&] (auto& rv)
+            {
+                ReverbParams rp; rp.roomSize = 0.62f; rp.damping = 0.5f; rv.prepare (fs); rv.setParams (rp);
+                std::vector<float> l ((size_t) n, 0.0f), r ((size_t) n, 0.0f);
+                rv.process (in.data(), l.data(), r.data(), n);
+                double e = 0; for (int i = 0; i < n; ++i) e += (double) l[(size_t) i] * l[(size_t) i] + (double) r[(size_t) i] * r[(size_t) i];
+                return 10.0 * std::log10 (e + 1e-20);
+            };
+            ClassicReverb oldR; Reverb newR;
+            const double a = run (oldR), b = run (newR);
+            std::printf ("    wet level: classic %.1f dB, SpasiX Hall %.1f dB\n", a, b);
+            CHECK (std::abs (a - b) < 3.0);
+        }
+        // 2. decay time follows Size (RT60 from the energy decay curve)
+        auto rt60 = [&] (float size)
+        {
+            Reverb rv; auto [l, r] = irOf (rv, size, 0.3f, 8.0);
+            const int n = (int) l.size();
+            std::vector<double> edc ((size_t) n);
+            double acc = 0; for (int i = n; i-- > 0;) { acc += (double) l[(size_t) i] * l[(size_t) i] + (double) r[(size_t) i] * r[(size_t) i]; edc[(size_t) i] = acc; }
+            int t5 = 0, t25 = 0;
+            for (int i = 0; i < n; ++i) { const double db = 10.0 * std::log10 (edc[(size_t) i] / edc[0] + 1e-30); if (! t5 && db < -5) t5 = i; if (! t25 && db < -25) { t25 = i; break; } }
+            return t25 > t5 ? 3.0 * (t25 - t5) / fs : 0.0;
+        };
+        const double small = rt60 (0.3f), big = rt60 (0.8f);
+        std::printf ("    decay: size 30%% -> %.2f s, size 80%% -> %.2f s\n", small, big);
+        CHECK (small > 0.4 && small < 2.5);
+        CHECK (big > small * 1.5);
+        // 3. smooth: the echo density after 100 ms - the tail has no gaps (most 1 ms windows carry energy)
+        {
+            Reverb rv; auto [l, r] = irOf (rv, 0.7f, 0.3f, 1.0);
+            int filled = 0, total = 0;
+            const int w = (int) (fs * 0.001);
+            for (int a = (int) (fs * 0.1); a + w < (int) (fs * 0.4); a += w)
+            {
+                ++total;
+                if (energy (l, a, a + w) > 1e-10) ++filled;
+            }
+            std::printf ("    density: %d of %d 1-ms windows filled\n", filled, total);
+            CHECK (filled >= total * 95 / 100);
+        }
+        // 4. stable: a long loud input never blows up
+        {
+            Reverb rv; ReverbParams rp; rp.roomSize = 1.0f; rp.damping = 0.0f; rv.prepare (fs); rv.setParams (rp);
+            std::vector<float> in ((size_t) fs * 4, 0.9f), l (in.size(), 0.0f), r (in.size(), 0.0f);
+            rv.process (in.data(), l.data(), r.data(), (int) in.size());
+            float pk = 0; for (auto v : l) pk = std::max (pk, std::abs (v));
+            std::printf ("    largest output at full size, DC in: %.2f\n", pk);
+            CHECK (std::isfinite (pk) && pk < 20.0f);
+        }
+    });
+
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

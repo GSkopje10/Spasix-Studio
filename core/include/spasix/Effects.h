@@ -122,9 +122,8 @@ struct ReverbParams
     float highCutHz  = 9000.0f;
 };
 
-/** Stereo algorithmic reverb (Schroeder/Moorer "Freeverb" topology) with pre-delay and tone filters.
-    Output is 100% wet so it can be used as a send. */
-class Reverb
+/** The original Schroeder/Moorer ("Freeverb") reverb - kept for comparisons. */
+class ClassicReverb
 {
 public:
     void prepare (double sampleRate)
@@ -242,6 +241,169 @@ private:
     Biquad lowCut, highCut;
     int preWrite = 0, preDelaySamples = 0;
     float wet1 = 0.5f, wet2 = 0.0f;
+};
+
+/** SpasiX Hall: the premium reverb. A 16-line feedback delay network (the design behind high-end studio reverbs):
+      - 4 diffusers smear the voice into a dense, smooth wash (no "metallic" ringing, no flutter on consonants),
+      - 16 delay lines of prime lengths, mixed by a Householder matrix: every echo feeds every other one,
+      - slowly moving delay times (chorused tail) so long notes bloom instead of ringing at one pitch,
+      - frequency-dependent decay: the highs fade faster than the body, like a real hall (Darkness),
+      - a few early reflections give the size of the room before the tail arrives.
+    Same controls as before (size, darkness, width, pre-delay, low / high cut), so every preset just sounds better.
+    Output is 100% wet, mono in -> stereo added into outL / outR. */
+class Reverb
+{
+public:
+    void prepare (double sampleRate)
+    {
+        fs = sampleRate;
+        const double sc = fs / 48000.0;
+        static constexpr int lens[N] = { 1009, 1123, 1237, 1361, 1489, 1601, 1733, 1867, 1999, 2131, 2267, 2399, 2539, 2677, 2819, 2953 };
+        for (int i = 0; i < N; ++i)
+        {
+            baseLen[(size_t) i] = (float) (lens[i] * sc);
+            line[(size_t) i].assign ((size_t) (lens[i] * sc * 1.03 + 16), 0.0f);
+            lfoPhase[(size_t) i] = (float) i * 0.39f;
+        }
+        static constexpr int diff[4] = { 142, 107, 379, 277 };
+        for (int i = 0; i < 4; ++i) diffuser[(size_t) i].init ((int) (diff[i] * sc));
+        static constexpr int erTaps[6] = { 389, 701, 1033, 1361, 1789, 2251 };   // early reflections (ms-ish spread)
+        for (int i = 0; i < 6; ++i) erTap[(size_t) i] = (int) (erTaps[i] * sc);
+        er.assign ((size_t) (2400 * sc + 4), 0.0f);
+        preDelay.assign ((size_t) (0.25 * fs) + 2, 0.0f);
+        setParams (p);
+        reset();
+    }
+
+    void reset()
+    {
+        for (auto& l : line) std::fill (l.begin(), l.end(), 0.0f);
+        for (auto& d : diffuser) d.clear();
+        std::fill (er.begin(), er.end(), 0.0f);
+        std::fill (preDelay.begin(), preDelay.end(), 0.0f);
+        damp.fill (0.0f);
+        lowCut.reset(); highCut.reset();
+        preWrite = 0; erWrite = 0; writePos = 0;
+    }
+
+    void setParams (const ReverbParams& np)
+    {
+        p = np;
+        // the same decay feel as the classic reverb at the same Size (presets keep their character)
+        const double fb = 0.7 + 0.28 * std::clamp ((double) p.roomSize, 0.0, 1.0);
+        rt60 = std::clamp (-3.0 * 0.0312 / std::log10 (fb), 0.25, 9.0);
+        for (int i = 0; i < N; ++i)
+            gain[(size_t) i] = (float) std::pow (10.0, -3.0 * baseLen[(size_t) i] / (rt60 * fs));
+        // Darkness: how much faster the highs die than the body
+        dampCoef = 0.05f + 0.6f * std::clamp (p.damping, 0.0f, 1.0f);
+        lowCut.setCoeffs (BiquadCoeffs::highPass (fs, p.lowCutHz, 0.707));
+        highCut.setCoeffs (BiquadCoeffs::lowPass (fs, p.highCutHz, 0.707));
+        if (! preDelay.empty())
+            preDelaySamples = std::clamp ((int) (p.preDelayMs * 0.001 * fs), 0, (int) preDelay.size() - 1);
+        width = std::clamp (p.width, 0.0f, 1.0f);
+    }
+
+    void process (const float* in, float* outL, float* outR, int n) noexcept
+    {
+        if (preDelay.empty() || line[0].empty()) return;
+        const int pdLen = (int) preDelay.size(), erLen = (int) er.size();
+        const float lfoStep = (float) (2.0 * 3.14159265358979 * 0.31 / fs);
+        const float depth = (float) (fs * 0.0011);   // ~1 ms of movement
+        for (int i = 0; i < n; ++i)
+        {
+            preDelay[(size_t) preWrite] = in[i];
+            int rp = preWrite - preDelaySamples;
+            if (rp < 0) rp += pdLen;
+            if (++preWrite >= pdLen) preWrite = 0;
+            float x = highCut.process (lowCut.process (preDelay[(size_t) rp]));
+
+            // early reflections
+            er[(size_t) erWrite] = x;
+            float erL = 0, erR = 0;
+            for (int t = 0; t < 6; ++t)
+            {
+                int q = erWrite - erTap[(size_t) t];
+                if (q < 0) q += erLen;
+                const float v = er[(size_t) q] * (0.55f - 0.07f * (float) t);
+                ((t & 1) ? erR : erL) += v;
+            }
+            if (++erWrite >= erLen) erWrite = 0;
+
+            // diffusion
+            for (auto& d : diffuser) x = d.process (x);
+
+            // read every line (the moving ones with a fractional tap)
+            std::array<float, N> o {};
+            for (int k = 0; k < N; ++k)
+            {
+                auto& L = line[(size_t) k];
+                const int len = (int) L.size();
+                float delay = baseLen[(size_t) k];
+                if (k % 4 == 0)
+                {
+                    lfoPhase[(size_t) k] += lfoStep * (1.0f + 0.13f * (float) k);
+                    if (lfoPhase[(size_t) k] > 6.2831853f) lfoPhase[(size_t) k] -= 6.2831853f;
+                    delay += depth * std::sin (lfoPhase[(size_t) k]);
+                }
+                float rpos = (float) writePos - delay;
+                while (rpos < 0) rpos += (float) len;
+                const int i0 = (int) rpos % len, i1 = (i0 + 1) % len;
+                const float fr = rpos - std::floor (rpos);
+                o[(size_t) k] = L[(size_t) i0] + (L[(size_t) i1] - L[(size_t) i0]) * fr;
+            }
+            // Householder mix: y_k = o_k - 2/N * sum(o)
+            float sum = 0;
+            for (auto v : o) sum += v;
+            const float h = sum * (2.0f / (float) N);
+            float wl = 0, wr = 0;
+            for (int k = 0; k < N; ++k)
+            {
+                float y = o[(size_t) k] - h;
+                // frequency-dependent decay (one-pole low-pass in the loop)
+                damp[(size_t) k] += (y - damp[(size_t) k]) * (1.0f - dampCoef);
+                y = damp[(size_t) k] * gain[(size_t) k];
+                auto& L = line[(size_t) k];
+                L[(size_t) (writePos % (int) L.size())] = y + x * inGain[(size_t) k];
+                (k < N / 2 ? wl : wr) += o[(size_t) k] * ((k & 1) ? -1.0f : 1.0f);
+            }
+            ++writePos;
+            if (writePos >= (1 << 30)) writePos = 0;
+
+            const float l = (wl + erL * 0.6f) * outScale, r = (wr + erR * 0.6f) * outScale;
+            const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * width;
+            outL[i] += mid + side;
+            outR[i] += mid - side;
+        }
+    }
+
+private:
+    static constexpr int N = 16;
+    struct Diffuser
+    {
+        std::vector<float> buf; int idx = 0;
+        void init (int size) { buf.assign ((size_t) std::max (size, 1), 0.0f); idx = 0; }
+        void clear()         { std::fill (buf.begin(), buf.end(), 0.0f); }
+        float process (float x) noexcept
+        {
+            const float b = buf[(size_t) idx];
+            const float v = x + b * 0.62f;
+            buf[(size_t) idx] = std::abs (v) < 1.0e-15f ? 0.0f : v;
+            if (++idx >= (int) buf.size()) idx = 0;
+            return b - v * 0.62f;
+        }
+    };
+    ReverbParams p;
+    double fs = 48000.0, rt60 = 2.0;
+    std::array<std::vector<float>, N> line;
+    std::array<float, N> baseLen {}, gain {}, damp {}, lfoPhase {};
+    static constexpr std::array<float, N> inGain { 1,-1,1,-1, 1,1,-1,-1, 1,-1,-1,1, -1,1,1,-1 };
+    std::array<Diffuser, 4> diffuser;
+    std::array<int, 6> erTap {};
+    std::vector<float> er, preDelay;
+    Biquad lowCut, highCut;
+    float dampCoef = 0.3f, width = 1.0f;
+    static constexpr float outScale = 0.0475f;   // matched to the classic reverb's level (see CoreTests)
+    int preWrite = 0, preDelaySamples = 0, erWrite = 0, writePos = 0;
 };
 
 /** Look-ahead peak limiter that guarantees the output never exceeds the ceiling.
