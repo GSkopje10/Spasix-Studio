@@ -12,6 +12,7 @@
     and drag any file out to the desktop, Cubase or WhatsApp. */
 class PoolPage : public juce::Component,
                  public juce::DragAndDropContainer,
+                 public juce::FileDragAndDropTarget,
                  private juce::ChangeListener,
                  private juce::Timer
 {
@@ -19,10 +20,30 @@ public:
     explicit PoolPage (AudioEngine&);
     ~PoolPage() override;
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
-    void visibilityChanged() override { if (isVisible()) refreshAll(); }
+    void visibilityChanged() override
+    {
+        if (! isVisible()) return;
+        refreshAll();
+        // tests only: import a path without the Windows file window
+        static bool testImported = false;
+        if (const auto t = juce::SystemStats::getEnvironmentVariable ("SPASIX_TEST_IMPORT", {}); t.isNotEmpty() && ! testImported)
+        {
+            testImported = true;
+            juce::Array<juce::File> files;
+            for (auto& p : juce::StringArray::fromTokens (t, "|", "")) files.add (juce::File (p));
+            importFiles (files);
+        }
+    }
 
     std::function<void()> onOpenTake;   // "Open in Sound"
+
+    // drop files / folders / zips from Windows straight onto the Pool
+    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    void filesDropped (const juce::StringArray& paths, int, int) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override { dropHover = false; repaint(); }
 
     bool shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails&, juce::StringArray& files, bool& canMove) override;
 
@@ -49,6 +70,13 @@ private:
     void renameSong();
     void deleteSong();
     void deleteTake();
+    void chooseImport();
+    void importFiles (juce::Array<juce::File> picked);
+    void importAs (const juce::Array<juce::File>& audio, int kind, const juce::StringArray& roles);
+    int copyOldTakes (const juce::Array<juce::File>& takeDirs);
+    juce::TextButton importButton { "+ Import files, folders or zips..." };
+    std::unique_ptr<juce::FileChooser> importChooser;
+    bool dropHover = false;
     void playFile (const juce::File&);
     void timerCallback() override;
     void addTakeToCompare();
@@ -96,5 +124,6 @@ private:
     juce::Slider compareSeek;
     juce::ToggleButton levelMatch { "Same loudness (fair comparison)" };
     juce::Label compareInfo;
+    juce::TextButton compareToggle { "Compare versions (A / B / C / D)" };
     bool busy = false;
 };

@@ -461,6 +461,8 @@ void MainComponent::showWhatsNew()
         "3.  After each take the AI produces it by itself: cuts fixed, guitar out of the vocal mic, preset, levels, master.\n\n"
         "     If SpasiX ever closes by itself: next start it offers 'Pick up where I was' (same song, take, tab, position)\n"
         "     and rescues a recording that was cut off. A crash report is saved for Claude to fix it.\n\n"
+        "     POOL: '+ Import files, folders or zips' (or drag files onto it) - dry recordings named 'Take 3 - Lead Vocal'\n"
+        "     are rebuilt into their takes. Delete any take or song - your exports are always kept.\n\n"
         "4.  MIX - two separate worlds at the top of Effects:\n"
         "     SPASIX PRESETS & EFFECTS: presets (hover one to see what it's best for), VIP effects, modern touches, one tab per effect.\n"
         "     PRO PLUGINS: your FabFilter / Ozone / Waves. 'Find my plugins', '+ Add plugin', 'Put in the right order'.\n"

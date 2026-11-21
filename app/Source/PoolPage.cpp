@@ -1,6 +1,7 @@
 #include "PoolPage.h"
 #include "ExportPlace.h"
 #include "VideoTools.h"
+#include <map>
 
 namespace
 {
@@ -157,6 +158,10 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
 
     newSongButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     newSongButton.onClick = [this] { newSong(); };
+    importButton.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.35f));
+    importButton.setTooltip ("Bring recordings into this song: WAV / MP3 / video files, a whole folder, a .zip (e.g. the masters Claude sent you), or an old song folder with its takes.\nYou can also drag files from Windows straight onto the Pool.");
+    importButton.onClick = [this] { chooseImport(); };
+    addAndMakeVisible (importButton);
     openSong.onClick = [this]
     {
         const int r = songList.getSelectedRow();
@@ -222,8 +227,13 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     hint.setFont (Theme::font (13.0f));
     hint.setColour (juce::Label::textColourId, Theme::textDim);
     hint.setJustificationType (juce::Justification::centredLeft);
-    hint.setText ("Every REC makes a NEW take - earlier takes are never overwritten. Double-click a take to open it, "
-                  "double-click a file to play it, drag a file out to your desktop, Cubase or WhatsApp.", juce::dontSendNotification);
+    hint.setText ("Pick a song (1), then a take (2) - you see the sounds you tried on it (3) and its files (4).   "
+                  "Your exports are always safe: deleting a take or a song never deletes an exported file.", juce::dontSendNotification);
+    compareToggle.setClickingTogglesState (true);
+    compareToggle.setColour (juce::TextButton::buttonColourId, Theme::cyan.darker (0.6f));
+    compareToggle.setTooltip ("Play up to 4 versions (takes, sounds or files) at the same moment and loudness, and switch between them.");
+    compareToggle.onClick = [this] { compareToggle.setButtonText (compareToggle.getToggleState() ? "Hide compare" : "Compare versions (A / B / C / D)"); resized(); repaint(); };
+    addAndMakeVisible (compareToggle);
 
     for (auto* c : std::initializer_list<juce::Component*> { &songList, &takeList, &fileList, &newSongButton, &openSong, &renameSongButton, &deleteSongButton,
                                                              &playTake, &openTake, &deleteTakeButton, &takeFolder, &playFileButton, &showFile, &hint })
@@ -274,6 +284,7 @@ int PoolPage::freeSlot() const
 
 void PoolPage::addFileToCompare()
 {
+    if (! compareToggle.getToggleState()) { compareToggle.setToggleState (true, juce::dontSendNotification); compareToggle.setButtonText ("Hide compare"); resized(); repaint(); }
     if (fileSel < 0 || fileSel >= (int) files.size()) { compareInfo.setText ("Click a file on the right first.", juce::dontSendNotification); return; }
     const auto f = files[(size_t) fileSel].file;
     const int slot = freeSlot();
@@ -291,6 +302,7 @@ void PoolPage::addTakeToCompare()
 
 void PoolPage::compareRender (int sel, const juce::String& name, std::optional<std::array<spasix::ChannelSettings, AudioEngine::maxTracks>> trackSettings)
 {
+    if (! compareToggle.getToggleState()) { compareToggle.setToggleState (true, juce::dontSendNotification); compareToggle.setButtonText ("Hide compare"); resized(); repaint(); }
     if (sel < 0 || sel >= engine.getTakes().size() || busy) return;
     const int slot = freeSlot();
     busy = true;
@@ -378,6 +390,7 @@ void PoolPage::refreshAll()
     takeList.repaint();
     refreshVersions();
     refreshFiles();
+    repaint();   // panel titles show the open song
 }
 
 void PoolPage::refreshVersions()
@@ -422,6 +435,7 @@ void PoolPage::renameSelectedVersion()
 void PoolPage::refreshSongs()
 {
     songs = root().findChildFiles (juce::File::findDirectories, false);
+    songs.removeIf ([] (const juce::File& f) { const auto n = f.getFileName(); return n == "Crash reports" || n == "Kept exports" || n.startsWithChar ('.'); });
     std::sort (songs.begin(), songs.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
     songTakeCounts.clear();
     for (auto& f : songs) songTakeCounts.add (f.getNumberOfChildFiles (juce::File::findDirectories, "Take *"));
@@ -444,7 +458,7 @@ void PoolPage::refreshFiles()
             const bool cleaned = engine.hasOriginalsBackup (sel);
             for (auto& f : engine.dryOriginals (sel)) files.push_back ({ f, "Dry original" });
             if (cleaned) for (auto& f : t.trackFiles) files.push_back ({ f, "Cleaned" });
-            for (auto& st : t.stems) if (st.file.existsAsFile()) files.push_back ({ st.file, st.group == "vocals" ? juce::String ("AI vocal") : juce::String ("Backing") });
+            for (auto& st : t.stems) if (st.file.existsAsFile()) files.push_back ({ st.file, st.group == "vocals" ? juce::String ("AI vocal") : st.group == "song" ? juce::String ("Song") : juce::String ("Backing") });
         }
     }
     if (showExports)
@@ -632,13 +646,31 @@ void PoolPage::deleteSong()
     const int r = songList.getSelectedRow();
     if (r < 0 || r >= songs.size()) return;
     const auto f = songs[r];
-    if (f.getFileName() == engine.getSongName())
+    const bool isOpen = f.getFileName() == engine.getSongName();
+    Theme::confirm ("Delete '" + f.getFileName() + "'?", "Its takes and recordings will be removed from your computer.\nYour exports are KEPT: they move to Documents > SpasiX Studio > Kept exports."
+                    + juce::String (isOpen ? "\n\nIt's the open song: SpasiX opens your other song (or a new empty one) first." : ""),
+                    "Delete", [this, f, isOpen]
     {
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Delete song", "This song is open. Open or create another song first, then delete this one.");
-        return;
-    }
-    Theme::confirm ("Delete '" + f.getFileName() + "'?", "Every take, AI part and export of this song will be removed from your computer. This can't be undone.",
-                    "Delete", [this, f] { f.deleteRecursively(); refreshAll(); });
+        if (isOpen)
+        {
+            engine.stop();
+            engine.consumeMixDirty();   // nothing to save for a song that is going away
+            juce::String other;
+            for (auto& s : songs) if (s != f) { other = s.getFileName(); break; }
+            if (other.isEmpty()) { other = "New song"; root().getChildFile (other).createDirectory(); }
+            engine.setSongName (other);
+        }
+        // the exports stay: they move to "Kept exports" before the song goes
+        if (auto ex = f.getChildFile ("Exports"); ex.isDirectory() && ex.getNumberOfChildFiles (juce::File::findFiles, "*") + ex.getNumberOfChildFiles (juce::File::findDirectories, "*") > 0)
+        {
+            auto kept = root().getChildFile ("Kept exports").getChildFile (f.getFileName());
+            for (int n = 2; kept.exists(); ++n) kept = root().getChildFile ("Kept exports").getChildFile (f.getFileName() + " (" + juce::String (n) + ")");
+            kept.getParentDirectory().createDirectory();
+            if (! ex.moveFileTo (kept) && ! ex.copyDirectoryTo (kept)) return;   // never lose an export
+        }
+        f.deleteRecursively();
+        refreshAll();
+    });
 }
 
 void PoolPage::deleteTake()
@@ -646,7 +678,7 @@ void PoolPage::deleteTake()
     const int sel = engine.getSelectedTake();
     if (sel < 0 || sel >= engine.getTakes().size()) return;
     const auto t = engine.getTakes()[sel];
-    Theme::confirm ("Delete Take " + juce::String (t.number) + "?", "The recording, its AI parts and analysis will be removed from your computer. This can't be undone.",
+    Theme::confirm ("Delete Take " + juce::String (t.number) + "?", "The recording of this take will be removed from your computer. This can't be undone.\nAnything you already exported stays safe in Exports.",
                     "Delete", [this, folder = t.folder]
     {
         engine.stop();
@@ -666,22 +698,288 @@ bool PoolPage::shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarg
     return true;
 }
 
+// ============================================================== import
+
+namespace
+{
+    bool isAudioOrVideo (const juce::File& f)
+    {
+        return f.hasFileExtension ("wav;mp3;flac;aif;aiff;ogg;m4a;wma") || VideoTools::isVideo (f);
+    }
+
+    juce::File importTemp()
+    {
+        return juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("SpasiX import");
+    }
+
+    /** Unzips into a fresh temp folder; returns the audio / video inside (and remembers old take folders). */
+    void unzipInto (const juce::File& zip, juce::Array<juce::File>& audio, juce::Array<juce::File>& takeDirs)
+    {
+        juce::ZipFile z (zip);
+        auto dest = importTemp().getChildFile (zip.getFileNameWithoutExtension() + " " + juce::String (juce::Random::getSystemRandom().nextInt (99999)));
+        dest.createDirectory();
+        z.uncompressTo (dest, true);
+        for (auto& d : dest.findChildFiles (juce::File::findDirectories, true, "Take *")) takeDirs.add (d);
+        if (takeDirs.isEmpty())
+            for (auto& f : dest.findChildFiles (juce::File::findFiles, true)) if (isAudioOrVideo (f) && ! f.getFileName().startsWith ("._")) audio.add (f);
+    }
+
+    juce::String guessRole (const juce::File& f)
+    {
+        const auto n = f.getFileNameWithoutExtension().toLowerCase();
+        const bool vocal = n.contains ("vox") || n.contains ("vocal") || n.contains ("voice") || n.contains ("lead");
+        const bool guitar = n.contains ("gtr") || n.contains ("guitar");
+        if (n.contains ("master") || n.contains ("production") || (vocal && guitar)) return "Full song (stereo)";
+        if (vocal) return "Lead Vocal";
+        if (guitar) return "Guitar";
+        if (n.contains ("mix") || n.contains ("song")) return "Full song (stereo)";
+        if (n.contains ("beat") || n.contains ("instrumental") || n.contains ("backing") || n.contains ("karaoke")) return "Backing / beat";
+        return "Instrument";
+    }
+
+    /** "My Song - Take 3 - Lead Vocal.wav" -> 3 (0 when the name has no take number). */
+    int takeNumberIn (const juce::File& f)
+    {
+        const auto n = f.getFileNameWithoutExtension().toLowerCase();
+        for (int i = n.indexOf ("take"); i >= 0; i = n.indexOf (i + 1, "take"))
+        {
+            int k = i + 4;
+            while (k < n.length() && (n[k] == ' ' || n[k] == '_' || n[k] == '-' || n[k] == '#')) ++k;
+            if (k < n.length() && juce::CharacterFunctions::isDigit (n[k])) return n.substring (k).getIntValue();
+        }
+        return 0;
+    }
+}
+
+void PoolPage::chooseImport()
+{
+    importChooser = std::make_unique<juce::FileChooser> ("Import into '" + engine.getSongName() + "' - audio, video, a folder or a .zip",
+                                                         juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Downloads"),
+                                                         "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a;*.wma;*.zip;" + VideoTools::videoWildcard());
+    juce::Component::SafePointer<PoolPage> safe (this);
+    importChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                    | juce::FileBrowserComponent::canSelectDirectories | juce::FileBrowserComponent::canSelectMultipleItems,
+                                [safe] (const juce::FileChooser& fc)
+    {
+        if (safe != nullptr && ! fc.getResults().isEmpty()) safe->importFiles (fc.getResults());
+    });
+}
+
+void PoolPage::filesDropped (const juce::StringArray& paths, int, int)
+{
+    dropHover = false;
+    repaint();
+    juce::Array<juce::File> picked;
+    for (auto& p : paths) picked.add (juce::File (p));
+    importFiles (picked);
+}
+
+void PoolPage::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropHover) return;
+    auto r = getLocalBounds().reduced (8).toFloat();
+    g.setColour (Theme::bg0.withAlpha (0.75f));
+    g.fillRoundedRectangle (r, 14.0f);
+    g.setColour (Theme::gold);
+    g.drawRoundedRectangle (r.reduced (2), 14.0f, 3.0f);
+    g.setFont (Theme::font (30.0f, true));
+    g.drawText ("Drop here to import into '" + engine.getSongName() + "'", r, juce::Justification::centred);
+}
+
+void PoolPage::importFiles (juce::Array<juce::File> picked)
+{
+    juce::Array<juce::File> audio, takeDirs;
+    juce::StringArray problems;
+    for (auto f : picked)
+    {
+        // Windows lets you click INTO a .zip in the file window - that file doesn't really exist: open the zip itself
+        if (! f.exists())
+        {
+            auto path = f.getFullPathName();
+            const int z = path.toLowerCase().indexOf (".zip");
+            if (z > 0 && juce::File (path.substring (0, z + 4)).existsAsFile()) f = juce::File (path.substring (0, z + 4));
+            else { problems.add (f.getFileName() + " - not found"); continue; }
+        }
+        if (f.isDirectory())
+        {
+            auto takes = f.findChildFiles (juce::File::findDirectories, false, "Take *");
+            if (f.getFileName().startsWith ("Take ")) takes.add (f);
+            if (! takes.isEmpty()) { takeDirs.addArray (takes); continue; }    // an old song folder: bring its takes
+            for (auto& c : f.findChildFiles (juce::File::findFiles, true))
+                if (c.hasFileExtension ("zip")) unzipInto (c, audio, takeDirs);
+                else if (isAudioOrVideo (c)) audio.add (c);
+        }
+        else if (f.hasFileExtension ("zip")) unzipInto (f, audio, takeDirs);
+        else if (isAudioOrVideo (f)) audio.add (f);
+        else problems.add (f.getFileName() + " - not a sound or video file");
+    }
+
+    juce::String done;
+    if (! takeDirs.isEmpty())
+    {
+        const int n = copyOldTakes (takeDirs);
+        done << n << (n == 1 ? " take" : " takes") << " brought in with their dry tracks.\n";
+    }
+    if (audio.isEmpty())
+    {
+        refreshAll();
+        if (done.isEmpty()) done = "Nothing to import was found." + juce::String (problems.isEmpty() ? "" : "\n\n" + problems.joinIntoString ("\n"));
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Import", done);
+        return;
+    }
+    audio.sort();
+    while (audio.size() > 16) audio.removeLast();
+
+    // what are these files? one question, sensible answers already picked
+    int masters = 0;
+    for (auto& f : audio) if (guessRole (f).startsWith ("Full song")) ++masters;
+    std::map<int, int> perTake;
+    for (auto& f : audio) if (const int n = takeNumberIn (f); n > 0) ++perTake[n];
+    const bool severalTakes = perTake.size() >= 2;
+    const juce::StringArray kinds { "Dry recordings of ONE performance - one new take, each file its own track",
+                                    "Finished songs / masters - each file becomes its own take (play, compare, re-master)",
+                                    "Finished songs / masters - just keep them in this song's Exports",
+                                    "Dry recordings of SEVERAL takes - rebuilt take by take from the names (Take 2, Take 3...)" };
+    auto* w = new juce::AlertWindow ("Import " + juce::String (audio.size()) + (audio.size() == 1 ? " file" : " files") + " into '" + engine.getSongName() + "'",
+                                     "What are these files? (SpasiX already guessed from the names.)\n\n"
+                                     + [&audio] { juce::StringArray n; for (int i = 0; i < juce::jmin (8, audio.size()); ++i) n.add (audio[i].getFileName()); return n.joinIntoString ("\n"); }()
+                                     + (audio.size() > 8 ? "\n..." : ""),
+                                     juce::MessageBoxIconType::QuestionIcon);
+    w->addComboBox ("kind", kinds, "These files are:");
+    if (auto* cb = w->getComboBoxComponent ("kind")) cb->setSelectedItemIndex (severalTakes && masters * 2 < audio.size() ? 3 : masters * 2 >= audio.size() ? 1 : 0);
+    const juce::StringArray roleNames { "Lead Vocal", "Guitar", "Instrument", "Backing / beat", "Full song (stereo)" };
+    const int nRoles = juce::jmin (8, audio.size());
+    for (int i = 0; i < nRoles; ++i)
+    {
+        w->addComboBox ("r" + juce::String (i), roleNames, "Track: " + audio[i].getFileName());
+        if (auto* cb = w->getComboBoxComponent ("r" + juce::String (i)))
+        {
+            auto role = guessRole (audio[i]);
+            cb->setSelectedItemIndex (juce::jmax (0, roleNames.indexOf (role)));
+        }
+    }
+    w->addButton ("Import", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<PoolPage> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, audio, nRoles] (int r)
+    {
+        if (safe == nullptr || r != 1) return;
+        const int kind = w->getComboBoxComponent ("kind") != nullptr ? w->getComboBoxComponent ("kind")->getSelectedItemIndex() : 0;
+        juce::StringArray roles;
+        for (int i = 0; i < audio.size(); ++i)
+        {
+            auto* cb = i < nRoles ? w->getComboBoxComponent ("r" + juce::String (i)) : nullptr;
+            roles.add (cb != nullptr ? cb->getText() : juce::String ("Instrument"));
+        }
+        safe->importAs (audio, kind, roles);
+    }), true);
+}
+
+void PoolPage::importAs (const juce::Array<juce::File>& audio, int kind, const juce::StringArray& roles)
+{
+    engine.stop();
+    juce::MouseCursor::showWaitCursor();
+    juce::StringArray errors;
+    juce::String what;
+    if (kind == 0)
+    {
+        // one performance: the tracks must not be "Full song" or they won't get their own presets
+        juce::StringArray rr (roles);
+        if (audio.size() > 1) for (auto& s : rr) if (s.startsWith ("Full song")) s = "Instrument";
+        if (auto err = engine.importAudioAsTake (audio, rr); err.isNotEmpty()) errors.add (err);
+        else what = "1 new take with " + juce::String (audio.size()) + (audio.size() == 1 ? " track." : " tracks.");
+    }
+    else if (kind == 1)
+    {
+        int ok = 0;
+        for (auto& f : audio)
+            if (auto err = engine.importAudioAsTake ({ f }, { "Full song (stereo)" }); err.isNotEmpty()) errors.add (err); else ++ok;
+        what = juce::String (ok) + (ok == 1 ? " new take" : " new takes") + " - one per song.";
+    }
+    else if (kind == 3)
+    {
+        std::map<int, juce::Array<juce::File>> groups;
+        for (auto& f : audio) groups[takeNumberIn (f)].add (f);
+        juce::StringArray made;
+        for (auto& [n, list] : groups)
+        {
+            juce::StringArray rr;
+            for (auto& f : list) { auto g = guessRole (f); rr.add (list.size() > 1 && g.startsWith ("Full song") ? juce::String ("Instrument") : g); }
+            if (auto err = engine.importAudioAsTake (list, rr, n); err.isNotEmpty()) { errors.add (err); continue; }
+            const int sel = engine.getSelectedTake();
+            const int now = sel >= 0 && sel < engine.getTakes().size() ? engine.getTakes()[sel].number : 0;
+            made.add ((n > 0 ? "Take " + juce::String (n) : juce::String ("Files without a take number")) + "  ->  Take " + juce::String (now)
+                      + "  (" + juce::String (list.size()) + (list.size() == 1 ? " track)" : " tracks)"));
+        }
+        what = juce::String (made.size()) + (made.size() == 1 ? " take" : " takes") + " rebuilt:\n" + made.joinIntoString ("\n");
+    }
+    else
+    {
+        auto dir = engine.getSongFolder().getChildFile ("Exports").getChildFile ("Imported");
+        dir.createDirectory();
+        int ok = 0;
+        for (auto& f : audio)
+        {
+            auto dest = dir.getChildFile (f.getFileName());
+            for (int n = 2; dest.exists(); ++n) dest = dir.getChildFile (f.getFileNameWithoutExtension() + " (" + juce::String (n) + ")" + f.getFileExtension());   // never overwrite
+            if (f.copyFileTo (dest)) ++ok; else errors.add ("Could not copy " + f.getFileName());
+        }
+        what = juce::String (ok) + (ok == 1 ? " file" : " files") + " in Exports > Imported.";
+        showExports = true;
+        exportsTab.setToggleState (true, juce::dontSendNotification);
+        dryTab.setToggleState (false, juce::dontSendNotification);
+    }
+    juce::MouseCursor::hideWaitCursor();
+    importTemp().deleteRecursively();
+    refreshAll();
+    juce::String msg = what.isNotEmpty() ? "Imported: " + what : juce::String();
+    if (! errors.isEmpty()) msg << (msg.isEmpty() ? "" : "\n\n") << "Problems:\n" << errors.joinIntoString ("\n");
+    juce::AlertWindow::showMessageBoxAsync (errors.isEmpty() ? juce::MessageBoxIconType::InfoIcon : juce::MessageBoxIconType::WarningIcon, "Import", msg);
+}
+
+int PoolPage::copyOldTakes (const juce::Array<juce::File>& takeDirs)
+{
+    engine.stop();
+    auto song = engine.getSongFolder();
+    song.createDirectory();
+    int copied = 0;
+    for (auto& d : takeDirs)
+    {
+        if (d.getParentDirectory() == song) continue;   // already in this song
+        if (d.findChildFiles (juce::File::findFiles, true, "*.wav").isEmpty()) continue;
+        int number = 1;
+        while (song.getChildFile ("Take " + juce::String (number)).exists()) ++number;
+        if (d.copyDirectoryTo (song.getChildFile ("Take " + juce::String (number)))) ++copied;
+    }
+    engine.scanTakesOnDisk();
+    return copied;
+}
+
 void PoolPage::paint (juce::Graphics& g)
 {
-    Theme::drawPanel (g, songPanel.toFloat(), "Songs", Theme::violet);
-    Theme::drawPanel (g, takePanel.toFloat(), "Takes of '" + engine.getSongName() + "'", Theme::magenta);
-    Theme::drawPanel (g, versionPanel.toFloat(), "Versions of this take - every sound you tried", Theme::green);
-    Theme::drawPanel (g, filePanel.toFloat(), "Files - play here, or drag out", Theme::gold);
-    Theme::drawPanel (g, comparePanel.toFloat(), "Compare versions - same moment, same loudness", Theme::cyan);
+    Theme::drawPanel (g, songPanel.toFloat(), "1   Songs", Theme::violet);
+    Theme::drawPanel (g, takePanel.toFloat(), "2   Takes of '" + engine.getSongName() + "'", Theme::magenta);
+    Theme::drawPanel (g, versionPanel.toFloat(), "3   Sounds you tried on this take", Theme::green);
+    Theme::drawPanel (g, filePanel.toFloat(), "4   Files - play, or drag out", Theme::gold);
+    if (compareToggle.getToggleState()) Theme::drawPanel (g, comparePanel.toFloat(), "Compare versions - same moment, same loudness", Theme::cyan);
 }
 
 void PoolPage::resized()
 {
     auto r = getLocalBounds().reduced (16, 10);
-    hint.setBounds (r.removeFromTop (28));
+    {
+        auto top = r.removeFromTop (32);
+        compareToggle.setBounds (top.removeFromRight (280).reduced (0, 1));
+        top.removeFromRight (10);
+        hint.setBounds (top);
+    }
     r.removeFromTop (6);
-    comparePanel = r.removeFromBottom (170);
-    r.removeFromBottom (10);
+    const bool showCompare = compareToggle.getToggleState();
+    for (auto* c : std::initializer_list<juce::Component*> { &addTake, &addFile, &comparePlay, &compareStop, &compareSeek, &levelMatch, &compareInfo })
+        c->setVisible (showCompare);
+    for (int i = 0; i < AudioEngine::compareSlots; ++i) { slotButtons[(size_t) i].setVisible (showCompare); slotClear[(size_t) i].setVisible (showCompare); }
+    comparePanel = showCompare ? r.removeFromBottom (170) : juce::Rectangle<int>();
+    if (showCompare) r.removeFromBottom (10);
     {
         auto p = comparePanel.reduced (14, 10).withTrimmedTop (30);
         auto top = p.removeFromTop (34);
@@ -721,6 +1019,12 @@ void PoolPage::resized()
     };
     layout (songPanel, songList, { &newSongButton, &openSong, &renameSongButton, &deleteSongButton });
     layout (takePanel, takeList, { &playTake, &openTake, &exportDry, &deleteTakeButton });
+    {
+        auto lb = takeList.getBounds();
+        importButton.setBounds (lb.removeFromTop (36));
+        lb.removeFromTop (8);
+        takeList.setBounds (lb);
+    }
     takeFolder.setVisible (false);
     {
         // tabs: the dry recordings | the exports; a player under the list

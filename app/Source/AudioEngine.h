@@ -258,7 +258,7 @@ public:
 
     // ------------------------------------------------ import / persistence
     /** Creates a take from audio files; roles: "Lead Vocal", "Guitar", "Instrument", "Backing / beat". */
-    juce::String importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles);
+    juce::String importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles, int preferNumber = 0);
     void saveMix();                  // Save: writes the song (mix.json) - like Cubase's Save
     void loadMix();                  // opens the song; picks up unsaved changes left by a crash
     void autosaveMix();              // every couple of seconds: a safety copy, the song isn't "saved" yet

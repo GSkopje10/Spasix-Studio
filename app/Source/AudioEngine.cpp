@@ -2618,13 +2618,13 @@ void AudioEngine::setFxBypass (bool b)
 
 // ============================================================== import + song persistence
 
-juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles)
+juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles, int preferNumber)
 {
     if (files.isEmpty()) return "No files chosen.";
     if (state != State::Stopped) stop();
 
     auto folder = getSongFolder();
-    int number = 1;
+    int number = preferNumber > 0 && ! folder.getChildFile ("Take " + juce::String (preferNumber)).exists() ? preferNumber : 1;   // keep its own number when free
     while (folder.getChildFile ("Take " + juce::String (number)).exists()) ++number;
     auto takeFolder = folder.getChildFile ("Take " + juce::String (number));
     if (! takeFolder.createDirectory()) return "Could not create " + takeFolder.getFullPathName();
