@@ -301,6 +301,60 @@ int main()
             CHECK (e.getState() == AudioEngine::State::Stopped);
             e.undoEdit();
         }
+        std::printf ("[14] a VST3 plugin (test gain, set to silence) on a track: plugin sound changes the export, SpasiX sound doesn't\n");
+        {
+            const auto vst = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".vst3").getChildFile ("Test Gain.vst3");
+            if (! vst.exists()) std::printf ("    (skipped - no test plugin installed)\n");
+            else
+            {
+                juce::OwnedArray<juce::PluginDescription> found;
+                for (int f = 0; f < e.getPluginFormats().getNumFormats(); ++f)
+                    e.getPluginFormats().getFormat (f)->findAllTypesForFile (found, vst.getFullPathName());
+                CHECK (found.size() == 1);
+                if (found.size() == 1)
+                {
+                    e.selectTake (0);
+                    pumpMessages();
+                    auto peakOf = [&] { auto m = e.renderMix (0, {}, nullptr, false, 0, true); return m.getMagnitude (0, m.getNumSamples()); };   // the vocal alone
+                    const float before = peakOf();
+                    CHECK (e.addPlugin (0, *found[0]).isEmpty());
+                    auto* p = e.getPlugin (0, 0);
+                    CHECK (p != nullptr);
+                    if (p != nullptr && ! p->getParameters().isEmpty()) p->getParameters()[0]->setValueNotifyingHost (0.0f);   // gain 0 = silence
+                    if (p != nullptr) std::printf ("    plugin: %s, %d params, in %d out %d, param0 %.2f\n", p->getName().toRawUTF8(), p->getParameters().size(),
+                                                   p->getTotalNumInputChannels(), p->getTotalNumOutputChannels(), p->getParameters().isEmpty() ? -1.0f : p->getParameters()[0]->getValue());
+                    if (p != nullptr)
+                    {
+                        // straight through the plugin: 0.5 in, what comes out?
+                        p->prepareToPlay (fs, 512);
+                        juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m;
+                        for (int k = 0; k < 4; ++k) { for (int c = 0; c < 2; ++c) for (int i = 0; i < 512; ++i) b.setSample (c, i, 0.5f); p->processBlock (b, m); }
+                        std::printf ("    direct: 0.5 in -> %.3f out (param0 %.2f)\n", b.getMagnitude (0, 0, 512), p->getParameters()[0]->getValue());
+                    }
+                    e.setPluginSound (false);
+                    const float spasixSound = peakOf();
+                    e.setPluginSound (true);
+                    const float pluginSound = peakOf();
+                    std::printf ("    peak before %.3f, SpasiX sound %.3f, plugin sound (vocal through the plugin at 0) %.3f\n", before, spasixSound, pluginSound);
+                    CHECK (std::abs (spasixSound - before) < 0.01f);
+                    CHECK (pluginSound < before * 0.95f);
+                    // the plugin and its setting are saved with the song and come back
+                    e.saveMix();
+                    e.removePlugin (0, 0);
+                    CHECK (e.getNumPlugins (0) == 0);
+                    {
+                        const auto mj = juce::JSON::parse (e.getSongFolder().getChildFile ("mix.json"));
+                        std::printf ("    saved plugins: %s\n", juce::JSON::toString (mj["plugins"], true).substring (0, 300).toRawUTF8());
+                    }
+                    e.loadMix();
+                    CHECK (e.getNumPlugins (0) == 1);
+                    if (auto* p2 = e.getPlugin (0, 0)) CHECK (p2->getParameters()[0]->getValue() < 0.01f);
+                    CHECK (e.isPluginSound());
+                    e.removePlugin (0, 0);
+                    e.setPluginSound (false);
+                }
+            }
+        }
         e.getSongFolder().deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);

@@ -59,6 +59,8 @@ AudioEngine::AudioEngine()
 {
     formats.registerBasicFormats();
     writerThread.startThread();
+    pluginFormats.addDefaultFormats();   // VST3 (and AU on a Mac)
+    if (auto xml = juce::XmlDocument::parse (pluginListFile())) knownPlugins.recreateFromXml (*xml);
 
     session = SessionSetup::defaultsFor (RecordingMode::SplitRig);
     for (int t = 0; t < maxTracks; ++t)
@@ -78,6 +80,236 @@ AudioEngine::~AudioEngine()
     bridge.close();
     deviceManager.removeAudioCallback (this);
     writerThread.stopThread (2000);
+    const juce::ScopedLock pl (pluginLock);
+    for (auto& c : trackPlugins) c.clear();
+    masterPlugins.clear();
+}
+
+// ============================================================== plugins
+
+juce::File AudioEngine::pluginListFile() const
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("SpasiX Studio").getChildFile ("Plugins.xml");
+}
+
+void AudioEngine::saveKnownPlugins()
+{
+    if (auto xml = knownPlugins.createXml())
+    {
+        pluginListFile().getParentDirectory().createDirectory();
+        xml->writeTo (pluginListFile());
+    }
+}
+
+std::vector<std::unique_ptr<AudioEngine::PluginSlot>>* AudioEngine::pluginChain (int track)
+{
+    if (track == -1) return &masterPlugins;
+    return track >= 0 && track < maxTracks ? &trackPlugins[(size_t) track] : nullptr;
+}
+
+const std::vector<std::unique_ptr<AudioEngine::PluginSlot>>* AudioEngine::pluginChain (int track) const
+{
+    if (track == -1) return &masterPlugins;
+    return track >= 0 && track < maxTracks ? &trackPlugins[(size_t) track] : nullptr;
+}
+
+juce::String AudioEngine::addPlugin (int track, const juce::PluginDescription& d)
+{
+    auto* chain = pluginChain (track);
+    if (chain == nullptr) return "No such track.";
+    juce::String err;
+    auto inst = pluginFormats.createPluginInstance (d, sampleRate, blockSize * 4, err);
+    if (inst == nullptr) return err.isNotEmpty() ? err : juce::String ("The plugin didn't load.");
+    // stereo in, stereo out when the plugin can; otherwise whatever it offers
+    inst->enableAllBuses();
+    juce::AudioProcessor::BusesLayout stereo;
+    stereo.inputBuses.add (juce::AudioChannelSet::stereo());
+    stereo.outputBuses.add (juce::AudioChannelSet::stereo());
+    if (inst->checkBusesLayoutSupported (stereo)) inst->setBusesLayout (stereo);
+    inst->prepareToPlay (sampleRate, blockSize * 4);
+    auto slot = std::make_unique<PluginSlot>();
+    slot->instance = std::move (inst);
+    {
+        const juce::ScopedLock pl (pluginLock);
+        const juce::ScopedLock sl (lock);
+        chain->push_back (std::move (slot));
+        if (track >= 0) pluginSound = true;   // a new plugin: you hear it straight away
+        applyStripBypass();
+    }
+    mixDirty = true;
+    sendChangeMessage();
+    return {};
+}
+
+void AudioEngine::removePlugin (int track, int index)
+{
+    auto* chain = pluginChain (track);
+    if (chain == nullptr || index < 0 || index >= (int) chain->size()) return;
+    if (onPluginRemoving) onPluginRemoving ((*chain)[(size_t) index]->instance.get());
+    std::unique_ptr<PluginSlot> gone;
+    {
+        const juce::ScopedLock pl (pluginLock);
+        const juce::ScopedLock sl (lock);
+        gone = std::move ((*chain)[(size_t) index]);
+        chain->erase (chain->begin() + index);
+        applyStripBypass();
+    }
+    gone.reset();   // released outside the audio lock
+    mixDirty = true;
+    sendChangeMessage();
+}
+
+int AudioEngine::getNumPlugins (int track) const
+{
+    const auto* chain = pluginChain (track);
+    return chain != nullptr ? (int) chain->size() : 0;
+}
+
+juce::AudioPluginInstance* AudioEngine::getPlugin (int track, int index) const
+{
+    const auto* chain = pluginChain (track);
+    return chain != nullptr && index >= 0 && index < (int) chain->size() ? (*chain)[(size_t) index]->instance.get() : nullptr;
+}
+
+bool AudioEngine::isPluginBypassed (int track, int index) const
+{
+    const auto* chain = pluginChain (track);
+    return chain != nullptr && index >= 0 && index < (int) chain->size() && (*chain)[(size_t) index]->bypass.load();
+}
+
+void AudioEngine::setPluginBypassed (int track, int index, bool b)
+{
+    auto* chain = pluginChain (track);
+    if (chain == nullptr || index < 0 || index >= (int) chain->size()) return;
+    (*chain)[(size_t) index]->bypass = b;
+    mixDirty = true;
+    sendChangeMessage();
+}
+
+void AudioEngine::runPlugins (std::vector<std::unique_ptr<PluginSlot>>& chain, float* l, float* r, int n, juce::MidiBuffer& midi, juce::AudioBuffer<float>& work)
+{
+    for (auto& slot : chain)
+    {
+        if (slot->bypass.load() || slot->instance == nullptr) continue;
+        auto* p = slot->instance.get();
+        const int chans = juce::jmax (2, juce::jmax (p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()));
+        if (chans > work.getNumChannels() || n > work.getNumSamples()) continue;   // an odd layout: skip safely
+        // the plugin works in its own buffer (it may want more channels than our stereo pair)
+        for (int c = 0; c < chans; ++c) juce::FloatVectorOperations::clear (work.getWritePointer (c), n);
+        juce::FloatVectorOperations::copy (work.getWritePointer (0), l, n);
+        juce::FloatVectorOperations::copy (work.getWritePointer (1), r, n);
+        juce::AudioBuffer<float> view (work.getArrayOfWritePointers(), chans, n);
+        midi.clear();
+        p->processBlock (view, midi);
+        juce::FloatVectorOperations::copy (l, work.getReadPointer (0), n);
+        juce::FloatVectorOperations::copy (r, work.getReadPointer (p->getTotalNumOutputChannels() > 1 ? 1 : 0), n);
+    }
+}
+
+void AudioEngine::preparePlugins (double fs, int block)
+{
+    pluginTmp.setSize (8, juce::jmax (block, 4096));
+    for (auto* chain : { &masterPlugins })
+        for (auto& s : *chain) if (s->instance) { s->instance->prepareToPlay (fs, block); s->instance->reset(); }
+    for (auto& chain : trackPlugins)
+        for (auto& s : chain) if (s->instance) { s->instance->prepareToPlay (fs, block); s->instance->reset(); }
+}
+
+void AudioEngine::applyStripBypass()
+{
+    for (int t = 0; t < maxTracks; ++t)
+        strips[(size_t) t].setBypassed (fxBypass.load() || (pluginSound.load() && ! trackPlugins[(size_t) t].empty()));
+}
+
+void AudioEngine::setPluginSound (bool on)
+{
+    pluginSound = on;
+    {
+        const juce::ScopedLock sl (lock);
+        applyStripBypass();
+    }
+    mixDirty = true;
+    sendChangeMessage();
+}
+
+void AudioEngine::preparePluginsLive()
+{
+    for (auto& chain : trackPlugins)
+        for (auto& s : chain) if (s->instance) { s->instance->prepareToPlay (sampleRate, blockSize * 4); s->instance->reset(); }
+}
+
+void AudioEngine::masterPluginsOffline (std::vector<float>& l, std::vector<float>& r, double fs)
+{
+    const juce::ScopedLock pl (pluginLock);
+    if (masterPlugins.empty()) return;
+    pluginsOffline = true;
+    const int block = 1024;
+    for (auto& s : masterPlugins) if (s->instance) { s->instance->prepareToPlay (fs, block); s->instance->reset(); }
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> work (8, block);
+    const int n = (int) juce::jmin (l.size(), r.size());
+    for (int pos = 0; pos < n; pos += block)
+        runPlugins (masterPlugins, l.data() + pos, r.data() + pos, juce::jmin (block, n - pos), midi, work);
+    for (auto& s : masterPlugins) if (s->instance) { s->instance->prepareToPlay (sampleRate, blockSize * 4); s->instance->reset(); }
+    pluginsOffline = false;
+}
+
+juce::var AudioEngine::pluginsToVar()
+{
+    juce::Array<juce::var> arr;
+    auto add = [&arr] (int track, const std::vector<std::unique_ptr<PluginSlot>>& chain)
+    {
+        for (auto& s : chain)
+        {
+            if (s->instance == nullptr) continue;
+            auto o = SettingsIO::obj();
+            SettingsIO::set (o, "track", track);
+            SettingsIO::set (o, "plugin", s->instance->getPluginDescription().createXml()->toString());
+            juce::MemoryBlock state;
+            s->instance->getStateInformation (state);
+            SettingsIO::set (o, "state", state.toBase64Encoding());
+            SettingsIO::set (o, "bypass", s->bypass.load());
+            arr.add (o);
+        }
+    };
+    add (-1, masterPlugins);
+    for (int t = 0; t < maxTracks; ++t) add (t, trackPlugins[(size_t) t]);
+    return arr;
+}
+
+void AudioEngine::pluginsFromVar (const juce::var& v)
+{
+    // the song's plugins come back exactly as they were (the plugin must still be installed)
+    pluginsMissing.clear();
+    for (int t = -1; t < maxTracks; ++t) while (getNumPlugins (t) > 0) removePlugin (t, 0);
+    auto* arr = v.getArray();
+    if (arr == nullptr) return;
+    for (auto& o : *arr)
+    {
+        juce::PluginDescription d;
+        if (auto xml = juce::parseXML (o["plugin"].toString())) d.loadFromXml (*xml);
+        // the scanned list knows where the plugin really is (it may have been updated or moved)
+        for (auto& k : knownPlugins.getTypes())
+            if (k.name == d.name && k.manufacturerName == d.manufacturerName && k.pluginFormatName == d.pluginFormatName) { d = k; break; }
+        const int track = (int) o.getProperty ("track", -2);
+        auto err = track >= -1 ? addPlugin (track, d) : juce::String ("bad track");
+        if (err.isNotEmpty() && track >= -1)
+        {
+            // not scanned yet: find it from its file, then try again
+            juce::OwnedArray<juce::PluginDescription> found;
+            auto f = juce::File (d.fileOrIdentifier);
+            while (f.exists() && ! f.hasFileExtension ("vst3") && f.getParentDirectory() != f) f = f.getParentDirectory();
+            for (int fi = 0; fi < pluginFormats.getNumFormats() && found.isEmpty(); ++fi)
+                pluginFormats.getFormat (fi)->findAllTypesForFile (found, f.getFullPathName());
+            for (auto* fd : found) if (fd->name == d.name) { err = addPlugin (track, *fd); break; }
+        }
+        if (err.isNotEmpty()) { pluginsMissing.add (d.name + " (" + d.manufacturerName + ")"); continue; }   // not installed here: the song still opens
+        auto* chain = pluginChain (track);
+        auto& slot = chain->back();
+        juce::MemoryBlock state;
+        if (state.fromBase64Encoding (o["state"].toString())) slot->instance->setStateInformation (state.getData(), (int) state.getSize());
+        slot->bypass = (bool) o.getProperty ("bypass", false);
+    }
 }
 
 // ============================================================== devices
@@ -548,11 +780,12 @@ void AudioEngine::prepareProcessors()
         strips[(size_t) t].prepare (sampleRate, maxBlock);
         strips[(size_t) t].setSettings (settings[(size_t) t]);
         strips[(size_t) t].setBpm (session.bpm);
-        strips[(size_t) t].setBypassed (fxBypass.load());
     }
+    applyStripBypass();
     bleed.prepare (sampleRate);
     bleed2.prepare (sampleRate);
     master.prepare (sampleRate, maxBlock);
+    preparePlugins (sampleRate, maxBlock);
     safety.prepare (sampleRate, 2, 1.5f);
     for (auto& r : liveRing) r.assign ((size_t) (sampleRate * 2.0), 0.0f);
     ringPos = 0;
@@ -1567,7 +1800,7 @@ std::array<int, AudioEngine::maxTracks> AudioEngine::rolesFor (const Take& t) co
 }
 
 juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bool (float)> progress, const std::array<ChannelSettings, maxTracks>* trackSettings,
-                                                bool raw, int onlyTrack)
+                                                bool raw, int onlyTrack, bool withPlugins)
 {
     juce::AudioBuffer<float> out;
     if (takeIndex < 0 || takeIndex >= takes.size()) return out;
@@ -1630,6 +1863,13 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
                 clean.faderDb = cs.faderDb; clean.pan = cs.pan; clean.mute = cs.mute;
                 cs = clean;
             }
+            if (withPlugins && ! raw && pluginSound.load() && ! trackPlugins[(size_t) i].empty())
+            {
+                ChannelSettings clean;   // plugin sound: the dry track goes to its plugins
+                clean.hpfOn = false; clean.compOn = false;
+                clean.faderDb = cs.faderDb; clean.pan = cs.pan; clean.mute = cs.mute;
+                cs = clean;
+            }
             if (onlyTrack >= 0) cs.mute = (i != onlyTrack);
             offline[(size_t) i].prepare (fs, block);
             offline[(size_t) i].setSettings (cs);
@@ -1659,6 +1899,23 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     offlineBalancer.prepare (fs);
     const int numT = juce::jmin ((int) tracks.size(), (int) maxTracks);
     std::vector<std::vector<float>> works ((size_t) numT, std::vector<float> ((size_t) block, 0.0f));
+    // exports: the tracks' plugins render too (the live sound skips them meanwhile)
+    std::unique_ptr<juce::ScopedLock> pluginHold;
+    bool anyPlugins = false;
+    if (withPlugins && ! raw && pluginSound.load())
+    {
+        pluginHold = std::make_unique<juce::ScopedLock> (pluginLock);
+        for (int i = 0; i < numT; ++i) anyPlugins |= ! trackPlugins[(size_t) i].empty();
+        if (anyPlugins)
+        {
+            pluginsOffline = true;
+            for (int i = 0; i < numT; ++i)
+                for (auto& s2 : trackPlugins[(size_t) i]) if (s2->instance) { s2->instance->prepareToPlay (fs, block); s2->instance->reset(); }
+        }
+    }
+    std::vector<float> plL ((size_t) block), plR ((size_t) block);
+    juce::MidiBuffer plMidi;
+    juce::AudioBuffer<float> plWork (8, block);
     for (int pos = 0; pos < len + tail; pos += block)
     {
         const int n = juce::jmin (block, len + tail - pos);
@@ -1686,10 +1943,25 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             if (anySolo && ! trackSolo[(size_t) i].load() && onlyTrack < 0) continue;
             if (onlyTrack >= 0 && i != onlyTrack) continue;
             auto& work = works[(size_t) i];
-            offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
+            if (anyPlugins && ! trackPlugins[(size_t) i].empty())
+            {
+                std::fill (plL.begin(), plL.end(), 0.0f);
+                std::fill (plR.begin(), plR.end(), 0.0f);
+                offline[(size_t) i].process (work.data(), plL.data(), plR.data(), n);
+                runPlugins (trackPlugins[(size_t) i], plL.data(), plR.data(), n, plMidi, plWork);
+                juce::FloatVectorOperations::add (out.getWritePointer (0, pos), plL.data(), n);
+                juce::FloatVectorOperations::add (out.getWritePointer (1, pos), plR.data(), n);
+            }
+            else
+                offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
         }
-        if (progress && ! progress ((float) pos / (float) (len + tail))) return {};
+        if (progress && ! progress ((float) pos / (float) (len + tail)))
+        {
+            if (anyPlugins) { preparePluginsLive(); pluginsOffline = false; }
+            return {};
+        }
     }
+    if (anyPlugins) { preparePluginsLive(); pluginsOffline = false; }
 
     // stems: AI backing vocals through their own chain, instruments / beats straight in
     for (size_t si = 0; si < t.stems.size() && onlyTrack < 0; ++si)
@@ -1984,7 +2256,7 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
         {
             const float p0 = (float) i / (float) n, p1 = (float) (i + 1) / (float) n;
             const auto name = i < t.trackNames.size() ? t.trackNames[i] : "Track " + juce::String (i + 1);
-            auto mix = renderMix (takeIndex, renderStep (p0, p0 + (p1 - p0) * 0.6f, (dry ? "Dry " : "Effects on ") + name + "..."), nullptr, dry, i);
+            auto mix = renderMix (takeIndex, renderStep (p0, p0 + (p1 - p0) * 0.6f, (dry ? "Dry " : "Effects on ") + name + "..."), nullptr, dry, i, true);
             if (mix.getNumSamples() == 0) { res.message = "Stopped."; return res; }
             safePeak (mix);
             if (! writeAll (mix, base + " - " + name + (dry ? " (dry)" : " (with effects)"), p0 + (p1 - p0) * 0.6f, p1)) { if (res.message.isEmpty()) res.message = "Stopped."; return res; }
@@ -1993,7 +2265,7 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
     else
     {
         const bool raw = o.what == W::Dry;
-        auto mix = renderMix (takeIndex, renderStep (0.0f, 0.5f, raw ? "Mixing the dry original..." : "Mixing your tracks with their presets..."), nullptr, raw);
+        auto mix = renderMix (takeIndex, renderStep (0.0f, 0.5f, raw ? "Mixing the dry original..." : "Mixing your tracks with their presets..."), nullptr, raw, -1, true);
         if (mix.getNumSamples() == 0) { res.message = "Stopped."; return res; }
         juce::String suffix = raw ? " (dry original)" : " (mix, no mastering)";
         if (o.what == W::Master)
@@ -2001,7 +2273,8 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
             if (! step (0.55f, "Mastering: tone, glue, width, loudness for " + juce::String (toString (masterSettings.target)) + "...")) { res.message = "Stopped."; return res; }
             std::vector<float> l (mix.getReadPointer (0), mix.getReadPointer (0) + mix.getNumSamples());
             std::vector<float> r (mix.getReadPointer (1), mix.getReadPointer (1) + mix.getNumSamples());
-            res.master = masterOffline (l, r, fs, getMasterSettings());
+            if (pluginSound.load() && ! masterPlugins.empty()) masterPluginsOffline (l, r, fs);   // your master plugins instead of SpasiX's
+            else res.master = masterOffline (l, r, fs, getMasterSettings());
             res.mastered = true;
             mix.setSize (2, (int) l.size(), false, false, true);
             mix.copyFrom (0, 0, l.data(), (int) l.size());
@@ -2032,7 +2305,7 @@ AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::func
     ExportResult res;
     if (takeIndex < 0 || takeIndex >= takes.size()) { res.message = "Select a take first."; return res; }
 
-    auto mix = renderMix (takeIndex, [&] (float p) { return ! progress || progress (p * 0.6f); });
+    auto mix = renderMix (takeIndex, [&] (float p) { return ! progress || progress (p * 0.6f); }, nullptr, false, -1, true);
     if (mix.getNumSamples() == 0) { res.message = "Nothing to export."; return res; }
 
     std::vector<float> l (mix.getReadPointer (0), mix.getReadPointer (0) + mix.getNumSamples());
@@ -2057,7 +2330,8 @@ AudioEngine::ExportResult AudioEngine::writeMaster (std::vector<float>& l, std::
 {
     ExportResult res;
     if (progress) progress (0.65f);
-    res.master = masterOffline (l, r, fs, getMasterSettings());
+    if (pluginSound.load() && ! masterPlugins.empty()) masterPluginsOffline (l, r, fs);
+    else res.master = masterOffline (l, r, fs, getMasterSettings());
     if (progress) progress (0.9f);
 
     auto exports = getSongFolder().getChildFile ("Exports").getChildFile ("Mastered");
@@ -2307,7 +2581,7 @@ void AudioEngine::setFxBypass (bool b)
 {
     fxBypass = b;
     const juce::ScopedLock sl (lock);
-    for (auto& s : strips) s.setBypassed (b);
+    applyStripBypass();
     for (auto& st : loadedStems) if (st->strip != nullptr) st->strip->setBypassed (b);
     sendChangeMessage();
 }
@@ -2420,6 +2694,8 @@ void AudioEngine::writeMix (const juce::File& file)
     SettingsIO::set (o, "cleanDefaults", true);
     SettingsIO::set (o, "bleedOptIn2", true);
     SettingsIO::set (o, "balance", balanceOn.load());
+    SettingsIO::set (o, "plugins", pluginsToVar());
+    SettingsIO::set (o, "pluginSound", pluginSound.load());
     file.getParentDirectory().createDirectory();
     file.replaceWithText (juce::JSON::toString (o));
 }
@@ -2503,6 +2779,8 @@ void AudioEngine::loadMix()
         master.setSettings (masterSettings);
     }
     if (backingPath.isNotEmpty() && juce::File (backingPath).existsAsFile()) loadBackingTrack (juce::File (backingPath));
+    pluginsFromVar (o["plugins"]);   // FabFilter, Ozone... back with their settings
+    setPluginSound ((bool) o.getProperty ("pluginSound", false));
     mixDirty = false;
     sendChangeMessage();
 }
@@ -2840,7 +3118,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         for (int t = 0; t < numStrips; ++t)
         {
             if (anySolo && ! trackSolo[(size_t) t].load()) continue;
-            if (playing || monitorFx)
+            if ((playing || monitorFx) && pluginSound.load() && ! trackPlugins[(size_t) t].empty() && ! fxBypass.load() && ! pluginsOffline.load()
+                && numSamples <= (int) stemTmpL.size())
+            {
+                // the track's own effects, then its plugins (FabFilter, Waves...), then into the mix
+                std::fill (stemTmpL.begin(), stemTmpL.begin() + numSamples, 0.0f);
+                std::fill (stemTmpR.begin(), stemTmpR.begin() + numSamples, 0.0f);
+                strips[(size_t) t].process (scratch.getReadPointer (t), stemTmpL.data(), stemTmpR.data(), numSamples);
+                runPlugins (trackPlugins[(size_t) t], stemTmpL.data(), stemTmpR.data(), numSamples, pluginMidi, pluginTmp);
+                juce::FloatVectorOperations::add (mixL, stemTmpL.data(), numSamples);
+                juce::FloatVectorOperations::add (mixR, stemTmpR.data(), numSamples);
+                trackPeak[(size_t) t] = strips[(size_t) t].getPeak();
+                trackGr[(size_t) t] = strips[(size_t) t].getGainReductionDb();
+            }
+            else if (playing || monitorFx)
             {
                 strips[(size_t) t].process (scratch.getReadPointer (t), mixL, mixR, numSamples);
                 trackPeak[(size_t) t] = strips[(size_t) t].getPeak();
@@ -2889,7 +3180,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         }
 
         if (playing && masterPreview && ! fxBypass.load())
-            master.process (mixL, mixR, numSamples);
+        {
+            // plugin sound with master plugins: Ozone / Pro-L instead of the SpasiX master
+            if (pluginSound.load() && ! masterPlugins.empty() && ! pluginsOffline.load()) runPlugins (masterPlugins, mixL, mixR, numSamples, pluginMidi, pluginTmp);
+            else master.process (mixL, mixR, numSamples);
+        }
     }
 
     // a file from the Pool playing inside SpasiX

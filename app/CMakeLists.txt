@@ -60,7 +60,8 @@ target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_WASAPI=1
     JUCE_DIRECTSOUND=1
     JUCE_USE_MP3AUDIOFORMAT=1           # backing tracks in MP3
-    JUCE_USE_WINDOWS_MEDIA_FORMAT=1)    # ...and M4A/WMA on Windows
+    JUCE_USE_WINDOWS_MEDIA_FORMAT=1     # ...and M4A/WMA on Windows
+    JUCE_PLUGINHOST_VST3=1)             # FabFilter, Ozone, Waves... (the user's own installed VST3 plugins)
 
 if (WIN32 AND SPASIX_ENABLE_ASIO)
     if (NOT EXISTS "${SPASIX_ASIO_SDK_DIR}/common/iasiodrv.h")
@@ -90,7 +91,7 @@ if (SPASIX_ENGINE_TEST)
     target_sources (SpasiXEngineTest PRIVATE
         ../tests/EngineTest.cpp Source/AudioEngine.cpp Source/VideoTools.cpp Source/OutputBridge.cpp Source/SystemCapture.cpp Source/HardLink.cpp)
     target_include_directories (SpasiXEngineTest PRIVATE Source)
-    target_compile_definitions (SpasiXEngineTest PRIVATE SPASIX_ENGINE_TEST=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
+    target_compile_definitions (SpasiXEngineTest PRIVATE SPASIX_ENGINE_TEST=1 JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1)
     target_link_libraries (SpasiXEngineTest PRIVATE spasix_core juce::juce_audio_utils juce::juce_audio_devices juce::juce_audio_formats
                            PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()

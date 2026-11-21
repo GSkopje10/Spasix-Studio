@@ -211,20 +211,33 @@ private:
                     else if (source == S::Horns)        pan = 0.20f;
                 }
                 const bool makeRoom = hasLead && tracks > 2 && source != S::Vocal && source != S::OneMicCombined;
-                const auto* preset = presetFor (source, take.bpm);
+                // a laptop take: your Style's vocal preset, with a laptop clean-up in front of it
+                const bool laptop = source == S::PhoneOrLaptopMic && Styles::current() >= 0;
+                const auto* preset = presetFor (laptop ? S::Vocal : source, take.bpm);
                 auto s = preset != nullptr ? preset->settings : spasix::ChannelSettings();
-                const auto fit = juce::String (spasix::fitToneToRecording (s, x, fs, source));
+                const auto fit = juce::String (spasix::fitToneToRecording (s, x, fs, laptop ? S::OneMicCombined : source));
                 // natural space: a starting point, not a cathedral
                 s.reverbSend = juce::jmin (s.reverbSend, 0.30f);
                 for (auto& m : s.inserts) if (m.type == spasix::ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
                 const float rms = activeRmsDb (x, fs);
                 const float fader = rms > -90.0f ? juce::jlimit (-12.0f, 12.0f, std::round ((levelTarget (source) - rms) * 2.0f) / 2.0f) : 0.0f;
                 const auto presetName = preset != nullptr ? juce::String (preset->name) : juce::String ("Clean");
-                onMessageThread ([this, t, s, fader, presetName, pan, makeRoom]
+                onMessageThread ([this, t, s, fader, presetName, pan, makeRoom, laptop]
                 {
                     const auto cur = engine.getTrackSettings (t);
                     auto r = spasix::toRack (s);
                     r.faderDb = fader; r.pan = std::abs (cur.pan) > 0.01f ? cur.pan : pan; r.mute = cur.mute;
+                    if (laptop)
+                    {
+                        // built-in mics: rumble, a boxy middle and a harsh fizz - cleaned before the voice preset
+                        spasix::ModuleSettings eq;
+                        eq.type = spasix::ModuleType::EQ;
+                        eq.bands[0].on = true; eq.bands[0].kind = spasix::EqBand::LowCut;  eq.bands[0].freq = 110.0f;
+                        eq.bands[1].on = true; eq.bands[1].kind = spasix::EqBand::Peak;    eq.bands[1].freq = 420.0f; eq.bands[1].gainDb = -3.5f; eq.bands[1].q = 1.0f;
+                        eq.bands[2].on = true; eq.bands[2].kind = spasix::EqBand::Peak;    eq.bands[2].freq = 7500.0f; eq.bands[2].gainDb = -2.0f; eq.bands[2].q = 1.2f;
+                        eq.label = "Laptop clean-up";
+                        r.inserts.insert (r.inserts.begin(), eq);
+                    }
                     if (makeRoom)
                     {
                         // a gentle dip where the voice's words live, so the instruments support the vocal instead of covering it

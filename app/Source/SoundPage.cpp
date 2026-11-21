@@ -654,6 +654,11 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     trackView.setScrollBarsShown (true, false);
     moduleView.setViewedComponent (&moduleHolder, false);
     moduleView.setScrollBarsShown (false, false);   // one effect at a time, always whole
+    pluginsTab.setTooltip ("Your installed VST3 plugins on this track (FabFilter, Waves...) - after its SpasiX effects");
+    pluginsTab.setWantsKeyboardFocus (false);
+    pluginsTab.onClick = [this] { showPlugins = true; layoutModules(); };
+    addChildComponent (pluginsTab);
+    addChildComponent (pluginRack);
     addEffect.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     addEffect.onClick = [this] { addEffectMenu(); };
     saveVersion.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.55f));
@@ -1049,7 +1054,7 @@ void SoundPage::rebuildModules()
         auto* b = moduleTabs.add (new juce::TextButton (juce::String (i + 1) + "   " + moduleTitle (rack[(size_t) i]) + (rack[(size_t) i].bypass ? "  (off)" : "")));
         b->setTooltip ("Show this effect's controls");
         b->setWantsKeyboardFocus (false);
-        b->onClick = [this, i] { shownModule = i; layoutModules(); };
+        b->onClick = [this, i] { shownModule = i; showPlugins = false; layoutModules(); };
         addAndMakeVisible (b);
     }
     layoutModules();
@@ -1057,6 +1062,24 @@ void SoundPage::rebuildModules()
 
 void SoundPage::layoutModules()
 {
+    // the plugins tab: your installed VST3s on this track
+    const bool pluginsAllowed = selected.valid() && selected.track >= 0 && ! songMode;
+    if (! pluginsAllowed) showPlugins = false;
+    pluginsTab.setVisible (pluginsAllowed);
+    {
+        const int np = pluginsAllowed ? engine.getNumPlugins (selected.track) : 0;
+        pluginsTab.setButtonText (np > 0 ? "Plugins (" + juce::String (np) + ")" : juce::String ("+ Plugins (VST3)"));
+        pluginsTab.setColour (juce::TextButton::buttonColourId, showPlugins ? Theme::violet : Theme::bg1);
+        pluginsTab.setColour (juce::TextButton::textColourOffId, showPlugins ? Theme::textOn (Theme::violet) : Theme::text);
+        pluginsTab.setBounds (moduleTabArea.withLeft (moduleTabArea.getRight() - 170));
+    }
+    moduleView.setVisible (! showPlugins);
+    pluginRack.setVisible (showPlugins);
+    if (showPlugins)
+    {
+        pluginRack.setBounds (moduleView.getBounds());
+        pluginRack.setTrack (selected.track, nameOf (selected));
+    }
     // the open effect fills the whole area: every knob and its value visible, nothing to scroll
     const int viewW = juce::jmax (300, moduleView.getWidth()), viewH = juce::jmax (60, moduleView.getHeight());
     for (int i = 0; i < moduleCards.size(); ++i)
@@ -1067,7 +1090,7 @@ void SoundPage::layoutModules()
     }
     moduleHolder.setSize (viewW, viewH);
     // the tabs, one per effect
-    auto area = moduleTabArea;
+    auto area = moduleTabArea.withTrimmedRight (pluginsTab.isVisible() ? 180 : 0);
     const int n = moduleTabs.size();
     const int w = n > 0 ? juce::jmin (210, (area.getWidth() - 6 * (n - 1)) / n) : 0;
     const auto rack = selected.valid() ? rackOf (selected) : std::vector<ModuleSettings> {};
@@ -1078,6 +1101,7 @@ void SoundPage::layoutModules()
         const auto col = i < (int) rack.size() ? moduleColour (rack[(size_t) i].type) : Theme::violet;
         b->setColour (juce::TextButton::buttonColourId, on ? col.darker (0.15f) : Theme::bg1);
         b->setColour (juce::TextButton::textColourOffId, on ? Theme::textOn (col) : Theme::text);
+        if (showPlugins) b->setColour (juce::TextButton::buttonColourId, Theme::bg1);
         b->setBounds (area.removeFromLeft (w));
         area.removeFromLeft (6);
     }

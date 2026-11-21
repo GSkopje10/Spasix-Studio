@@ -345,6 +345,7 @@ void MainComponent::saveSettings()
 
 MainComponent::~MainComponent()
 {
+    PluginRack::closeAllWindows();   // the plugins' own panels go before the plugins (and the engine) do
     juce::Desktop::getInstance().removeFocusChangeListener (this);
     saveSettings();   // the song itself is saved (or not) by the quit question; a safety copy stays either way
     if (engine.consumeMixDirty()) engine.autosaveMix();

@@ -229,6 +229,26 @@ public:
     void saveTakeMeta (int takeIndex);
     /** Your own colour for a track of a take (0 = back to the instrument's colour). */
     void setTrackColour (int takeIndex, int track, juce::Colour c);
+
+    // ---------------------------------------------------------- plugins (VST3: FabFilter, Ozone, Waves...)
+    /** Every installed VST3 plugin SpasiX has found (scanned once, remembered). */
+    juce::KnownPluginList& getKnownPlugins()              { return knownPlugins; }
+    juce::AudioPluginFormatManager& getPluginFormats()    { return pluginFormats; }
+    void saveKnownPlugins();
+    /** Loads a plugin onto a track (track -1 = the master). Message thread. Returns an error message or "". */
+    juce::String addPlugin (int track, const juce::PluginDescription& d);
+    void removePlugin (int track, int index);
+    int getNumPlugins (int track) const;
+    juce::AudioPluginInstance* getPlugin (int track, int index) const;
+    bool isPluginBypassed (int track, int index) const;
+    void setPluginBypassed (int track, int index, bool bypassed);
+    /** The side-by-side comparison: false = SpasiX's presets (plugins rest),
+        true = the dry tracks through ONLY your plugins (SpasiX's effects rest on those tracks; Ozone replaces the SpasiX master). */
+    void setPluginSound (bool on);
+    bool isPluginSound() const { return pluginSound.load(); }
+    juce::StringArray pluginsMissing;   // plugins a song uses that aren't installed on this computer
+    /** A plugin is about to be deleted (its window must close first). */
+    std::function<void (juce::AudioPluginInstance*)> onPluginRemoving;
     void renameTrack (int takeIndex, int track, const juce::String& name);
     void setTrackSource (int takeIndex, int track, spasix::SourceType src);   // what the instrument is (the AI picks its preset by it)
     void markTake (int takeIndex, bool chainApplied, bool bandDone, bool exported);
@@ -358,7 +378,7 @@ public:
         onlyTrack >= 0: just that recorded track (no AI parts, no backing). */
     juce::AudioBuffer<float> renderMix (int takeIndex, std::function<bool (float)> progress = {},
                                        const std::array<spasix::ChannelSettings, maxTracks>* trackSettings = nullptr,
-                                       bool raw = false, int onlyTrack = -1);
+                                       bool raw = false, int onlyTrack = -1, bool withPlugins = false);
 
     /** What to export and as what. */
     struct ExportOptions
@@ -460,6 +480,29 @@ private:
 
     std::array<spasix::ChannelStrip, maxTracks> strips;
     std::array<spasix::ChannelSettings, maxTracks> settings;
+
+    // plugins: after each track's own SpasiX effects, and after the master
+    struct PluginSlot { std::unique_ptr<juce::AudioPluginInstance> instance; std::atomic<bool> bypass { false }; };
+    juce::AudioPluginFormatManager pluginFormats;
+    juce::KnownPluginList knownPlugins;
+    std::array<std::vector<std::unique_ptr<PluginSlot>>, maxTracks> trackPlugins;
+    std::vector<std::unique_ptr<PluginSlot>> masterPlugins;
+    juce::AudioBuffer<float> pluginTmp;
+    juce::MidiBuffer pluginMidi;
+    std::atomic<bool> pluginsOffline { false };
+    std::atomic<bool> pluginSound { false };
+    void applyStripBypass();   // FX bypass, or a track whose plugins play instead of SpasiX    // an export is using the plugins: the live sound skips them
+    juce::CriticalSection pluginLock;              // export <-> adding / removing a plugin
+    std::vector<std::unique_ptr<PluginSlot>>* pluginChain (int track);
+    const std::vector<std::unique_ptr<PluginSlot>>* pluginChain (int track) const;
+    void runPlugins (std::vector<std::unique_ptr<PluginSlot>>& chain, float* l, float* r, int n, juce::MidiBuffer& midi, juce::AudioBuffer<float>& work);
+    void preparePlugins (double fs, int block);
+    void preparePluginsLive();
+    juce::File pluginListFile() const;
+    juce::var pluginsToVar();
+    void pluginsFromVar (const juce::var& v);
+    /** Runs the master plugins over a finished stereo master (exports). */
+    void masterPluginsOffline (std::vector<float>& l, std::vector<float>& r, double fs);
     spasix::BleedCanceller bleed, bleed2;   // guitar out of the vocal mic; voice out of a mic'd guitar
     bool liveGuitarMic = false;
     spasix::MasteringChain master;

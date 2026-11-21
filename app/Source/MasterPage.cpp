@@ -5,6 +5,7 @@
 #include "MixSummary.h"
 #include "Styles.h"
 #include "KnobHelp.h"
+#include "PluginRack.h"
 #include "spasix/SongPolish.h"
 
 using namespace spasix;
@@ -160,6 +161,9 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     aiButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
     aiButton.setTooltip ("The AI listens to your whole mix and sets the master: tone, glue, warmth and width for the destination you picked.");
     aiButton.onClick = [this] { aiMaster(); };
+    masterPluginsButton.setTooltip ("Your installed mastering plugins (Ozone, FabFilter Pro-L...) after the SpasiX master - in every export");
+    masterPluginsButton.onClick = [this] { openMasterPlugins(); };
+    addAndMakeVisible (masterPluginsButton);
     mp3.setToggleState (true, juce::dontSendNotification);
     outsideButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     outsideButton.setTooltip ("A mix from another studio, or a video: SpasiX masters its sound and gives you a new WAV / FLAC (and the video with the new sound).");
@@ -282,6 +286,28 @@ void MasterPage::applyTemplate (int id)
                     "It replaced the previous master settings of the WHOLE song (the knobs on the left moved). "
                     "The presets on your vocal and guitar did not change.\n"
                     "Press Play to hear it. Don't like it? Pick 'AI master' at the top of the list, or another style.", juce::dontSendNotification);
+}
+
+void MasterPage::openMasterPlugins()
+{
+    if (masterPluginsWindow != nullptr) { masterPluginsWindow->toFront (true); return; }
+    struct Win : juce::DocumentWindow
+    {
+        Win (AudioEngine& e, std::function<void()> close) : juce::DocumentWindow ("Master plugins", Theme::bg0, juce::DocumentWindow::closeButton), onClose (close)
+        {
+            setUsingNativeTitleBar (true);
+            auto* rack = new PluginRack (e);
+            rack->setTrack (-1, "Master");
+            rack->setSize (720, 340);
+            setContentOwned (rack, true);
+            setResizable (true, false);
+            centreWithSize (720, 340);
+            setVisible (true);
+        }
+        void closeButtonPressed() override { if (onClose) onClose(); }
+        std::function<void()> onClose;
+    };
+    masterPluginsWindow = std::make_unique<Win> (engine, [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MasterPage> (this)] { if (safe != nullptr) safe->masterPluginsWindow.reset(); }); });
 }
 
 void MasterPage::aiMaster()
@@ -603,7 +629,12 @@ void MasterPage::resized()
         templateBox.setBounds (row.removeFromLeft (juce::jmin (330, row.getWidth())));
     }
     l.removeFromTop (10);
-    aiButton.setBounds (l.removeFromTop (40).removeFromLeft (320));
+    {
+        auto ar = l.removeFromTop (40);
+        aiButton.setBounds (ar.removeFromLeft (320));
+        ar.removeFromLeft (12);
+        masterPluginsButton.setBounds (ar.removeFromLeft (juce::jmin (300, ar.getWidth())).reduced (0, 3));
+    }
     l.removeFromTop (10);
     auto knobs = l.removeFromTop (130);
     const int kw = knobs.getWidth() / 7;

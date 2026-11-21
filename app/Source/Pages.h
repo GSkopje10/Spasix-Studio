@@ -110,6 +110,10 @@ private:
     Scarlett scarlett = Scarlett::NotFound;
     juce::StringArray seenInputs;
     juce::TextButton useScarlett { "Use my Scarlett" }, searchAgain { "Search again" }, getDriver { "Get the Focusrite driver" };
+    // which mic you use (a mic can't tell the interface its name): its setup, step by step
+    juce::ComboBox micModel;
+    juce::Label micLabel { {}, "MY VOCAL MIC" };
+    void showMicGuide (bool popup);
     // no audio interface: say so, offer to look again or record with the laptop mic anyway
     juce::Label noInterfaceText;
     juce::TextButton findInterface { "Find my interface" }, laptopAnyway { "Record with the laptop mic anyway (one track)" };
@@ -465,6 +469,9 @@ private:
     void applyTemplate (int id);
     void fillTemplates();
     juce::File templateFolder() const;
+    juce::TextButton masterPluginsButton { "Master plugins (Ozone, Pro-L...)" };
+    std::unique_ptr<juce::DocumentWindow> masterPluginsWindow;
+    void openMasterPlugins();
     Knob glue { "Glue", 0, 100, 50, " %", 1 }, warmth { "Tape Warmth", 0, 100, 20, " %", 1 }, bright { "Brightness", -100, 100, 0, "", 1 },
          lowEnd { "Low End", -100, 100, 0, "", 1 }, width { "Width", 0, 200, 110, " %", 1 };
     juce::ToggleButton preview { "Hear the mastering (switch off = the mix without mastering - compare!)" };

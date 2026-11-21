@@ -372,6 +372,21 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
     laptopAnyway.onClick = [this] { selectMode (RecordingMode::QuickSketch); };
     for (auto* c : std::initializer_list<juce::Component*> { &noInterfaceText, &findInterface, &laptopAnyway }) addChildComponent (c);
     bleedToggle.setVisible (false);   // guitar removal now happens by itself after each take
+    micLabel.setFont (Theme::font (12.0f, true));
+    micLabel.setColour (juce::Label::textColourId, Theme::textDim);
+    micModel.addItemList ({ "Shure SM7B (dynamic)", "Shure SM58 (dynamic)", "Shure MV7 / MV7+ (dynamic, XLR)", "Rode PodMic (dynamic)",
+                            "Electro-Voice RE20 (dynamic)", "Other dynamic mic", "Rode NT1 (condenser)", "Audio-Technica AT2020 (condenser)",
+                            "Audio-Technica AT4040 (condenser)", "Neumann TLM 102 (condenser)", "Other condenser mic" }, 1);
+    micModel.setTextWhenNothingSelected ("Choose your mic - SpasiX shows how to set it up");
+    micModel.setTooltip ("A microphone can't tell the interface its name (an XLR cable only carries sound) - pick yours here and SpasiX shows its exact setup.");
+    if (auto* p = Theme::settings()) micModel.setSelectedId (p->getIntValue ("micModel", 0), juce::dontSendNotification);
+    micModel.onChange = [this]
+    {
+        if (auto* p = Theme::settings()) { p->setValue ("micModel", micModel.getSelectedId()); p->saveIfNeeded(); }
+        showMicGuide (true);
+    };
+    addAndMakeVisible (micLabel);
+    addAndMakeVisible (micModel);
     addChildComponent (coach);
     for (auto* c : std::initializer_list<juce::Component*> { &autoButton, &advancedButton, &latencyButton, &refreshButton, &inputLabel, &outputLabel, &inputInfo,
                                                              &outputInfo, &deviceStatus, &inputDevice, &outputDevice, &bleedToggle, &addButton, &swapButton, &detectButton,
@@ -982,6 +997,12 @@ void SetupPage::resized()
     }
     {
         auto t = tipsPanel.reduced (20, 14).withTrimmedTop (34);
+        {
+            auto mr = t.removeFromTop (30);
+            micLabel.setBounds (mr.removeFromLeft (110));
+            micModel.setBounds (mr.removeFromLeft (juce::jmin (360, mr.getWidth())).reduced (0, 2));
+            t.removeFromTop (8);
+        }
         auto b = t.removeFromBottom (40);
         for (auto* btn : { &useScarlett, &searchAgain, &getDriver })
             if (btn->isVisible()) { btn->setBounds (b.removeFromLeft (btn == &getDriver ? 230 : 170).reduced (0, 2)); b.removeFromLeft (8); }
@@ -1045,4 +1066,40 @@ void SetupPage::showScanResults()
                         engine.setSession (s);
                         syncFromEngine();
                     });
+}
+
+void SetupPage::showMicGuide (bool popup)
+{
+    const auto name = micModel.getText();
+    if (name.isEmpty()) return;
+    const bool dynamic = name.contains ("dynamic");
+    const bool sm7b = name.contains ("SM7B"), re20 = name.contains ("RE20"), podmic = name.contains ("PodMic");
+    juce::String g;
+    g << "SETTING UP: " << name.upToFirstOccurrenceOf (" (", false, false).toUpperCase() << "\n\n";
+    g << "1.  XLR cable from the mic into Input 1 of the Scarlett.\n";
+    if (dynamic)
+    {
+        g << "2.  48V (phantom power) OFF - a dynamic mic doesn't use it. INST and PAD off on that input.\n";
+        if (sm7b || re20 || podmic)
+            g << "3.  GAIN: this mic is very quiet - turn the gain up to about 3/4 or more. On a Scarlett 4th gen (Gen 4) that's enough.\n"
+                 "     On an older (3rd gen) Scarlett it may still be too quiet: an inline booster (Cloudlifter, Fethead, ~80-150 $) fixes that.\n";
+        else
+            g << "3.  GAIN: about halfway; sing your loudest line and keep the ring green (amber at the very top is fine, never red).\n";
+        g << "4.  Sing 3-10 cm away, straight into the FRONT of the mic (not the top). Closer = warmer, more bass; further = lighter.\n";
+        if (sm7b) g << "5.  On the back: bass roll-off OFF (flat) and presence boost OFF - SpasiX does both, more gently.\n"
+                       "6.  Keep the windscreen on: it stops the 'p' pops.\n";
+        else g << "5.  A pop filter or foam helps against 'p' pops.\n";
+        g << "\nWHY IT'S GOOD FOR YOU: a dynamic mic hears mostly what's right in front of it - much less room and much less guitar "
+             "than a condenser. Great for singing and playing at the same time.";
+    }
+    else
+    {
+        g << "2.  48V (phantom power) ON for that input - a condenser needs it. INST off.\n"
+             "3.  GAIN: about a third to halfway; sing your loudest line and keep the ring green.\n"
+             "4.  Sing 15-25 cm away with a pop filter in between.\n"
+             "5.  It hears the whole room: blankets or a reflection filter behind you make a big difference.\n"
+             "\nWHY: a condenser gives the most detail and air - best when you record the vocal on its own, after the guitar.";
+    }
+    g << "\n\nThen press Sound Check and sing your loudest line: SpasiX tells you if the level is right.";
+    if (popup) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Your mic: " + name, g);
 }

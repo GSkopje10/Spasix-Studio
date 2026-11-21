@@ -5,6 +5,7 @@
 #include "StudioTheme.h"
 #include "Timeline.h"
 #include "BusyOverlay.h"
+#include "PluginRack.h"
 
 /** The one place where sound is made: every track (or the imported song) with its effects chain,
     a preset browser to drag from (your sound, SpasiX, your Cubase presets, single effects),
@@ -145,6 +146,10 @@ private:
     // one tab per effect of the chain: the open one shows its whole panel, nothing to scroll
     juce::OwnedArray<juce::TextButton> moduleTabs;
     int shownModule = 0;
+    // the track's VST3 plugins (FabFilter, Waves...): the last tab
+    PluginRack pluginRack { engine };
+    juce::TextButton pluginsTab { "Plugins" };
+    bool showPlugins = false;
     juce::Rectangle<int> moduleTabArea;
     juce::TextButton addEffect { "+ Add effect" }, clearRack { "Remove all effects" }, saveVersion { "Save as version..." };
 
