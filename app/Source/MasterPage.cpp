@@ -307,7 +307,11 @@ void MasterPage::openMasterPlugins()
         void closeButtonPressed() override { if (onClose) onClose(); }
         std::function<void()> onClose;
     };
-    masterPluginsWindow = std::make_unique<Win> (engine, [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MasterPage> (this)] { if (safe != nullptr) safe->masterPluginsWindow.reset(); }); });
+    juce::Component::SafePointer<MasterPage> safe (this);
+    masterPluginsWindow = std::make_unique<Win> (engine, [safe]
+    {
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->masterPluginsWindow.reset(); });
+    });
 }
 
 void MasterPage::aiMaster()

@@ -111,9 +111,10 @@ private:
             removeButton.onClick = [this]
             {
                 const auto name = nameLabel.getText();
+                juce::Component::SafePointer<PluginRack> safe (&owner);
+                const int t = owner.track, i = index;
                 Theme::confirm ("Remove " + name + "?", "Takes this plugin off - its settings go with it.", "Remove",
-                                [safe = juce::Component::SafePointer<PluginRack> (&owner), t = owner.track, i = index]
-                                { if (safe != nullptr) safe->engine.removePlugin (t, i); });
+                                [safe, t, i] { if (safe != nullptr) safe->engine.removePlugin (t, i); });
             };
             for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &openButton, &onButton, &removeButton }) addAndMakeVisible (c);
             nameLabel.setFont (Theme::font (14.0f, true));
