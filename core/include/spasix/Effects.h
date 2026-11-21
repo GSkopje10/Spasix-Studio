@@ -120,6 +120,10 @@ struct ReverbParams
     float preDelayMs = 25.0f;
     float lowCutHz   = 220.0f; // keeps the low end of the mix clean
     float highCutHz  = 9000.0f;
+    // SpasiX Hall extras (the classic reverb ignores them)
+    float bassDecay  = 0.8f;   // 0.3..1.5: how long the low body lasts vs the mids (<1 = cleaner, less boom)
+    float distance   = 0.4f;   // 0..1: close (more early reflections, upfront) .. far (only the tail, behind you)
+    float movement   = 0.5f;   // 0..1: how much the tail moves (chorus) - more = lusher, less = still
 };
 
 /** The original Schroeder/Moorer ("Freeverb") reverb - kept for comparisons. */
@@ -282,6 +286,7 @@ public:
         std::fill (er.begin(), er.end(), 0.0f);
         std::fill (preDelay.begin(), preDelay.end(), 0.0f);
         damp.fill (0.0f);
+        low.fill (0.0f);
         lowCut.reset(); highCut.reset();
         preWrite = 0; erWrite = 0; writePos = 0;
     }
@@ -292,8 +297,16 @@ public:
         // the same decay feel as the classic reverb at the same Size (presets keep their character)
         const double fb = 0.7 + 0.28 * std::clamp ((double) p.roomSize, 0.0, 1.0);
         rt60 = std::clamp (-3.0 * 0.0312 / std::log10 (fb), 0.25, 9.0);
+        const double rtLow = rt60 * std::clamp ((double) p.bassDecay, 0.3, 1.5);
         for (int i = 0; i < N; ++i)
-            gain[(size_t) i] = (float) std::pow (10.0, -3.0 * baseLen[(size_t) i] / (rt60 * fs));
+        {
+            gain[(size_t) i]    = (float) std::pow (10.0, -3.0 * baseLen[(size_t) i] / (rt60 * fs));
+            lowGain[(size_t) i] = (float) std::pow (10.0, -3.0 * baseLen[(size_t) i] / (rtLow * fs));
+        }
+        lowCoef = (float) (1.0 - std::exp (-2.0 * 3.14159265358979 * 250.0 / fs));
+        erLevel = 0.15f + 0.9f * (1.0f - std::clamp (p.distance, 0.0f, 1.0f));
+        tailLevel = 0.75f + 0.5f * std::clamp (p.distance, 0.0f, 1.0f);
+        modDepth = (float) (fs * 0.0022 * std::clamp (p.movement, 0.0f, 1.0f));
         // Darkness: how much faster the highs die than the body
         dampCoef = 0.05f + 0.6f * std::clamp (p.damping, 0.0f, 1.0f);
         lowCut.setCoeffs (BiquadCoeffs::highPass (fs, p.lowCutHz, 0.707));
@@ -308,7 +321,7 @@ public:
         if (preDelay.empty() || line[0].empty()) return;
         const int pdLen = (int) preDelay.size(), erLen = (int) er.size();
         const float lfoStep = (float) (2.0 * 3.14159265358979 * 0.31 / fs);
-        const float depth = (float) (fs * 0.0011);   // ~1 ms of movement
+        const float depth = modDepth;   // up to ~2 ms of movement
         for (int i = 0; i < n; ++i)
         {
             preDelay[(size_t) preWrite] = in[i];
@@ -361,7 +374,9 @@ public:
                 float y = o[(size_t) k] - h;
                 // frequency-dependent decay (one-pole low-pass in the loop)
                 damp[(size_t) k] += (y - damp[(size_t) k]) * (1.0f - dampCoef);
-                y = damp[(size_t) k] * gain[(size_t) k];
+                // the body below ~250 Hz decays on its own clock (Bass decay)
+                low[(size_t) k] += (damp[(size_t) k] - low[(size_t) k]) * lowCoef;
+                y = (damp[(size_t) k] - low[(size_t) k]) * gain[(size_t) k] + low[(size_t) k] * lowGain[(size_t) k];
                 auto& L = line[(size_t) k];
                 L[(size_t) (writePos % (int) L.size())] = y + x * inGain[(size_t) k];
                 (k < N / 2 ? wl : wr) += o[(size_t) k] * ((k & 1) ? -1.0f : 1.0f);
@@ -369,7 +384,7 @@ public:
             ++writePos;
             if (writePos >= (1 << 30)) writePos = 0;
 
-            const float l = (wl + erL * 0.6f) * outScale, r = (wr + erR * 0.6f) * outScale;
+            const float l = (wl * tailLevel + erL * erLevel * 0.6f) * outScale, r = (wr * tailLevel + erR * erLevel * 0.6f) * outScale;
             const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * width;
             outL[i] += mid + side;
             outR[i] += mid - side;
@@ -395,7 +410,8 @@ private:
     ReverbParams p;
     double fs = 48000.0, rt60 = 2.0;
     std::array<std::vector<float>, N> line;
-    std::array<float, N> baseLen {}, gain {}, damp {}, lfoPhase {};
+    std::array<float, N> baseLen {}, gain {}, damp {}, lfoPhase {}, low {}, lowGain {};
+    float lowCoef = 0.03f, erLevel = 0.6f, tailLevel = 1.0f, modDepth = 50.0f;
     static constexpr std::array<float, N> inGain { 1,-1,1,-1, 1,1,-1,-1, 1,-1,-1,1, -1,1,1,-1 };
     std::array<Diffuser, 4> diffuser;
     std::array<int, 6> erTap {};

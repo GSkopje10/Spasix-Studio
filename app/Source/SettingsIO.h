@@ -34,6 +34,7 @@ namespace SettingsIO
         set (o, "dsFreq", m.deEss.frequencyHz); set (o, "dsThr", m.deEss.thresholdDb); set (o, "dsMax", m.deEss.maxReductionDb);
         set (o, "rvSize", m.reverb.roomSize); set (o, "rvDamp", m.reverb.damping); set (o, "rvWidth", m.reverb.width);
         set (o, "rvPre", m.reverb.preDelayMs); set (o, "rvLow", m.reverb.lowCutHz); set (o, "rvHigh", m.reverb.highCutHz);
+        set (o, "rvBass", m.reverb.bassDecay); set (o, "rvDist", m.reverb.distance); set (o, "rvMove", m.reverb.movement);
         set (o, "dMs", m.delayMs); set (o, "dBeats", m.delayBeats); set (o, "fb", m.feedback);
         set (o, "lowCut", m.lowCutHz); set (o, "highCut", m.highCutHz); set (o, "ping", m.pingPong);
         set (o, "rate", m.rateHz); set (o, "depth", m.depthMs); set (o, "base", m.baseDelayMs);
@@ -60,6 +61,7 @@ namespace SettingsIO
         m.deEss = { f (o, "dsFreq", 6500), f (o, "dsThr", -30), f (o, "dsMax", 8) };
         m.reverb.roomSize = f (o, "rvSize", 0.7f); m.reverb.damping = f (o, "rvDamp", 0.45f); m.reverb.width = f (o, "rvWidth", 1);
         m.reverb.preDelayMs = f (o, "rvPre", 25); m.reverb.lowCutHz = f (o, "rvLow", 220); m.reverb.highCutHz = f (o, "rvHigh", 9000);
+        m.reverb.bassDecay = f (o, "rvBass", 0.8f); m.reverb.distance = f (o, "rvDist", 0.4f); m.reverb.movement = f (o, "rvMove", 0.5f);
         m.delayMs = f (o, "dMs", 375); m.delayBeats = f (o, "dBeats", 0); m.feedback = f (o, "fb", 0.3f);
         m.lowCutHz = f (o, "lowCut", 200); m.highCutHz = f (o, "highCut", 6000); m.pingPong = b (o, "ping", true);
         m.rateHz = f (o, "rate", 0.6f); m.depthMs = f (o, "depth", 3); m.baseDelayMs = f (o, "base", 18);

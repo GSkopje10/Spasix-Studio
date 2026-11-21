@@ -170,6 +170,8 @@ public:
 
     void setMonitoring (bool on)        { monitorOn = on; }
     void setMonitorFx (bool on)         { monitorFx = on; }
+    /** "Studio sound while recording": the sound you hear in the headphones for a live track (the recording stays dry). */
+    void setMonitorSettings (int track, const spasix::ChannelSettings& s);
     void setClick (bool on)             { clickOn = on; }
     void setCountIn (bool on)           { countInOn = on; }
     /** Count-in length before REC: 1 or 2 bars. */
@@ -238,6 +240,7 @@ public:
     /** Loads a plugin onto a track (track -1 = the master). Message thread. Returns an error message or "". */
     juce::String addPlugin (int track, const juce::PluginDescription& d);
     void removePlugin (int track, int index);
+    void movePlugin (int track, int index, int delta);   // up / down in the chain
     int getNumPlugins (int track) const;
     juce::AudioPluginInstance* getPlugin (int track, int index) const;
     bool isPluginBypassed (int track, int index) const;
@@ -480,6 +483,7 @@ private:
 
     std::array<spasix::ChannelStrip, maxTracks> strips;
     std::array<spasix::ChannelSettings, maxTracks> settings;
+    std::array<spasix::ChannelStrip, maxTracks> monitorStrips;   // headphone sound while recording (never recorded)
 
     // plugins: after each track's own SpasiX effects, and after the master
     struct PluginSlot { std::unique_ptr<juce::AudioPluginInstance> instance; std::atomic<bool> bypass { false }; };

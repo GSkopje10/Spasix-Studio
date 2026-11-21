@@ -79,8 +79,8 @@ private:
     int getNumRows() override;
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
     void listBoxItemClicked (int, const juce::MouseEvent&) override;
+    juce::String getTooltipForRow (int row) override;   // what the preset is best for
     juce::var getDragSourceDescription (const juce::SparseSet<int>&) override;
-    juce::String getTooltipForRow (int) override;
 
     spasix::SourceType sourceOf (TrackRef) const;
     void rebuildTracks();

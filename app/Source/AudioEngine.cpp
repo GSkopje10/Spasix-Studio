@@ -172,6 +172,21 @@ void AudioEngine::removePlugin (int track, int index)
     sendChangeMessage();
 }
 
+void AudioEngine::movePlugin (int track, int index, int delta)
+{
+    auto* chain = pluginChain (track);
+    if (chain == nullptr) return;
+    const int to = index + delta;
+    if (index < 0 || to < 0 || index >= (int) chain->size() || to >= (int) chain->size()) return;
+    {
+        const juce::ScopedLock pl (pluginLock);
+        const juce::ScopedLock sl (lock);
+        std::swap ((*chain)[(size_t) index], (*chain)[(size_t) to]);
+    }
+    mixDirty = true;
+    sendChangeMessage();
+}
+
 int AudioEngine::getNumPlugins (int track) const
 {
     const auto* chain = pluginChain (track);
@@ -791,6 +806,7 @@ void AudioEngine::prepareProcessors()
     for (int t = 0; t < maxTracks; ++t)
     {
         strips[(size_t) t].prepare (sampleRate, maxBlock);
+        monitorStrips[(size_t) t].prepare (sampleRate, maxBlock);
         strips[(size_t) t].setSettings (settings[(size_t) t]);
         strips[(size_t) t].setBpm (session.bpm);
     }
@@ -3132,7 +3148,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         for (int t = 0; t < numStrips; ++t)
         {
             if (anySolo && ! trackSolo[(size_t) t].load()) continue;
-            if ((playing || monitorFx) && pluginSound.load() && ! trackPlugins[(size_t) t].empty() && ! fxBypass.load() && ! pluginsOffline.load()
+            if (playing && pluginSound.load() && ! trackPlugins[(size_t) t].empty() && ! fxBypass.load() && ! pluginsOffline.load()
                 && numSamples <= (int) stemTmpL.size())
             {
                 // the track's own effects, then its plugins (FabFilter, Waves...), then into the mix
@@ -3144,6 +3160,12 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 juce::FloatVectorOperations::add (mixR, stemTmpR.data(), numSamples);
                 trackPeak[(size_t) t] = strips[(size_t) t].getPeak();
                 trackGr[(size_t) t] = strips[(size_t) t].getGainReductionDb();
+            }
+            else if (! playing && monitorFx)
+            {
+                // studio sound in the headphones while you record (the file stays dry)
+                monitorStrips[(size_t) t].process (scratch.getReadPointer (t), mixL, mixR, numSamples);
+                trackPeak[(size_t) t] = monitorStrips[(size_t) t].getPeak();
             }
             else if (playing || monitorFx)
             {
@@ -3284,6 +3306,13 @@ void AudioEngine::setTrackSource (int takeIndex, int track, spasix::SourceType s
     t.sources.set (track, (int) src);
     writeTakeMeta (t);
     sendChangeMessage();
+}
+
+void AudioEngine::setMonitorSettings (int track, const spasix::ChannelSettings& s)
+{
+    if (track < 0 || track >= maxTracks) return;
+    const juce::ScopedLock sl (lock);
+    monitorStrips[(size_t) track].setSettings (s);
 }
 
 void AudioEngine::setTrackColour (int takeIndex, int track, juce::Colour c)

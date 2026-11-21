@@ -1,6 +1,7 @@
 #include "VideoTools.h"
 #include "Pages.h"
 #include "SettingsIO.h"
+#include "Producer.h"
 
 using namespace spasix;
 
@@ -252,7 +253,19 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
         engine.setMonitoring (on);
     };
     monitorFxToggle.setToggleState (engine.isMonitorFx(), juce::dontSendNotification);
-    monitorFxToggle.onClick = [this] { engine.setMonitorFx (monitorFxToggle.getToggleState()); };
+    monitorFxToggle.setTooltip ("One click: you hear yourself with a studio sound while you record - your Style's preset (EQ, compression, reverb) "
+                                "chosen for each input (vocal, guitar...). Only in your headphones / speakers: the recording itself stays 100% dry, "
+                                "so the AI can still produce it perfectly afterwards. Turns 'Hear myself' on too.");
+    monitorFxToggle.onClick = [this]
+    {
+        const bool on = monitorFxToggle.getToggleState();
+        if (on)
+        {
+            applyStudioMonitor();
+            if (! engine.isMonitoring()) { monitorToggle.setToggleState (true, juce::sendNotification); }
+        }
+        engine.setMonitorFx (on);
+    };
     autoPresetToggle.setToggleState (Theme::settings() == nullptr || Theme::settings()->getBoolValue ("autoPreset", true), juce::dontSendNotification);
     autoPresetToggle.setTooltip ("After you stop recording, the AI Producer works on the take by itself: it fills the little cuts the computer left, "
                                  "takes the guitar out of the vocal mic, puts your favourite preset on (fitted to this recording), sets the levels "
@@ -474,6 +487,7 @@ void RecordPage::deleteTake()
 
 void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    if (engine.isMonitorFx()) applyStudioMonitor();
     monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
     backingLabel.setText (engine.hasBackingTrack() ? "Backing: " + engine.getBackingName() : "No backing track", juce::dontSendNotification);
     backingLabel.setColour (juce::Label::textColourId, engine.hasBackingTrack() ? Theme::green : Theme::textDim);
@@ -1024,6 +1038,23 @@ void RecordPage::followInterface()
         props->removeValue ("sessionBeforeLaptop");
         props->saveIfNeeded();
         if (! s.tracks.empty()) { s.bpm = now.bpm; engine.setSession (s); stateLabel.setText ("INTERFACE FOUND - YOUR TRACKS ARE BACK", juce::dontSendNotification); }
+    }
+}
+
+void RecordPage::applyStudioMonitor()
+{
+    const auto& s = engine.getSession();
+    for (int t = 0; t < (int) s.tracks.size() && t < AudioEngine::maxTracks; ++t)
+    {
+        const auto src = s.tracks[(size_t) t].source;
+        const auto* preset = Producer::bestPresetFor (src == spasix::SourceType::PhoneOrLaptopMic ? spasix::SourceType::Vocal : src, s.bpm);
+        auto cs = preset != nullptr ? preset->settings : spasix::ChannelSettings();
+        // a touch less space than the finished song: inspiring, but your timing stays easy to hear
+        cs.reverbSend = juce::jmin (cs.reverbSend, 0.25f);
+        for (auto& m : cs.inserts) if (m.type == spasix::ModuleType::Reverb || m.type == spasix::ModuleType::Delay) m.mix = juce::jmin (m.mix, 0.16f);
+        cs.faderDb = 0.0f;
+        cs.mute = false;
+        engine.setMonitorSettings (t, cs);
     }
 }
 

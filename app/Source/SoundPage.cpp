@@ -444,6 +444,10 @@ public:
                 d.push_back ({ "Size", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.reverb.roomSize * 100.0; }, [] (ModuleSettings& s, double v) { s.reverb.roomSize = (float) v / 100.0f; } });
                 d.push_back ({ "Darkness", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.reverb.damping * 100.0; }, [] (ModuleSettings& s, double v) { s.reverb.damping = (float) v / 100.0f; } });
                 d.push_back ({ "Pre-delay", 0, 150, 1, " ms", [] (const ModuleSettings& s) { return (double) s.reverb.preDelayMs; }, [] (ModuleSettings& s, double v) { s.reverb.preDelayMs = (float) v; } });
+                d.push_back ({ "Distance", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.reverb.distance * 100.0; }, [] (ModuleSettings& s, double v) { s.reverb.distance = (float) v / 100.0f; } });
+                d.push_back ({ "Bass decay", 30, 150, 1, " %", [] (const ModuleSettings& s) { return (double) s.reverb.bassDecay * 100.0; }, [] (ModuleSettings& s, double v) { s.reverb.bassDecay = (float) v / 100.0f; } });
+                d.push_back ({ "Movement", 0, 100, 1, " %", [] (const ModuleSettings& s) { return (double) s.reverb.movement * 100.0; }, [] (ModuleSettings& s, double v) { s.reverb.movement = (float) v / 100.0f; } });
+                d.push_back ({ "Low cut", 20, 600, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.reverb.lowCutHz; }, [] (ModuleSettings& s, double v) { s.reverb.lowCutHz = (float) v; } });
                 break;
             case ModuleType::Delay:
                 d.push_back ({ "Amount", 0, 60, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
@@ -1314,6 +1318,17 @@ void SoundPage::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool
     }
 }
 
+juce::String SoundPage::getTooltipForRow (int row)
+{
+    if (row < 0 || row >= (int) rows.size() || rows[(size_t) row].header) return {};
+    const auto& e = entries[(size_t) rows[(size_t) row].entry];
+    juce::String t = e.name;
+    if (e.description.isNotEmpty()) t << "\n" << e.description;
+    t << (e.isEffect ? "\n\nClick: adds this effect to the selected track (as its last tab)."
+                     : "\n\nClick: puts this whole sound on the selected track. BEFORE / AFTER compares it with your dry recording.");
+    return t;
+}
+
 void SoundPage::listBoxItemClicked (int row, const juce::MouseEvent& ev)
 {
     if (ev.mouseWasDraggedSinceMouseDown()) return;
@@ -1338,11 +1353,6 @@ juce::var SoundPage::getDragSourceDescription (const juce::SparseSet<int>& sel)
     return "entry:" + juce::String (rows[(size_t) row].entry);
 }
 
-juce::String SoundPage::getTooltipForRow (int row)
-{
-    if (row < 0 || row >= (int) rows.size() || rows[(size_t) row].header) return {};
-    return entries[(size_t) rows[(size_t) row].entry].description;
-}
 
 // ---------------------------------------------------------------- song import
 

@@ -34,6 +34,9 @@ public:
         addButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.1f));
         addButton.onClick = [this] { showAddMenu(); };
         scanButton.onClick = [this] { startScan(); };
+        orderButton.setTooltip ("Puts your plugins in the professional order: EQ, de-esser, compressor, saturation, then reverb and delay last");
+        orderButton.onClick = [this] { sortChain(); };
+        addChildComponent (orderButton);
         folderButton.setTooltip ("Your plugins are somewhere else (e.g. a Steinberg or FabFilter folder)? Pick that folder - SpasiX looks there too, every time.");
         folderButton.onClick = [this]
         {
@@ -90,6 +93,8 @@ public:
         top.removeFromRight (8);
         folderButton.setBounds (top.removeFromRight (190).reduced (0, 1));
         top.removeFromRight (8);
+        orderButton.setBounds (top.removeFromRight (170).reduced (0, 1));
+        top.removeFromRight (8);
         addButton.setBounds (top.removeFromRight (170).reduced (0, 1));
         top.removeFromRight (8);
         title.setBounds (top);
@@ -134,7 +139,11 @@ private:
                 Theme::confirm ("Remove " + name + "?", "Takes this plugin off - its settings go with it.", "Remove",
                                 [safe, t, i] { if (safe != nullptr) safe->engine.removePlugin (t, i); });
             };
-            for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &openButton, &onButton, &removeButton }) addAndMakeVisible (c);
+            upButton.setTooltip ("Earlier in the chain (the sound goes top to bottom)");
+            downButton.setTooltip ("Later in the chain");
+            upButton.onClick = [this] { owner.engine.movePlugin (owner.track, index, -1); };
+            downButton.onClick = [this] { owner.engine.movePlugin (owner.track, index, 1); };
+            for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &openButton, &onButton, &removeButton, &upButton, &downButton }) addAndMakeVisible (c);
             nameLabel.setFont (Theme::font (14.0f, true));
         }
         void paint (juce::Graphics& g) override
@@ -148,6 +157,8 @@ private:
         {
             auto r = getLocalBounds().reduced (10, 3);
             removeButton.setBounds (r.removeFromRight (34)); r.removeFromRight (6);
+            downButton.setBounds (r.removeFromRight (34)); r.removeFromRight (4);
+            upButton.setBounds (r.removeFromRight (34)); r.removeFromRight (6);
             onButton.setBounds (r.removeFromRight (70)); r.removeFromRight (6);
             openButton.setBounds (r.removeFromRight (140)); r.removeFromRight (10);
             nameLabel.setBounds (r);
@@ -155,7 +166,7 @@ private:
         PluginRack& owner;
         int index;
         juce::Label nameLabel;
-        juce::TextButton openButton { "Open its panel" }, onButton { "ON" }, removeButton { "X" };
+        juce::TextButton openButton { "Open its panel" }, onButton { "ON" }, removeButton { "X" }, upButton { juce::CharPointer_UTF8 ("\xe2\x96\xb2") }, downButton { juce::CharPointer_UTF8 ("\xe2\x96\xbc") };
     };
 
     static juce::OwnedArray<PluginWindow>& windows() { static juce::OwnedArray<PluginWindow> w; return w; }
@@ -174,7 +185,10 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override
     {
         syncSwitch();
-        if (rows.size() != engine.getNumPlugins (track)) refresh();
+        bool same = rows.size() == engine.getNumPlugins (track);
+        for (int i = 0; same && i < rows.size(); ++i)
+            if (auto* p = engine.getPlugin (track, i)) same = rows[i]->nameLabel.getText().contains (p->getName());
+        if (! same) refresh();
         else for (int i = 0; i < rows.size(); ++i) syncRow (*rows[i]);
     }
 
@@ -199,7 +213,8 @@ private:
             addAndMakeVisible (row);
         }
         title.setText (track < 0 ? juce::String ("MASTER PLUGINS  -  after the SpasiX master (e.g. Ozone, Pro-L)")
-                                 : "PLUGINS ON " + trackName.toUpperCase() + "  -  after its SpasiX effects", juce::dontSendNotification);
+                                 : "PLUGINS ON " + trackName.toUpperCase() + "  -  top to bottom: EQ, de-esser, compressor, saturation, reverb / delay last", juce::dontSendNotification);
+        orderButton.setVisible (n > 1);
         const int found = countEffects();
         if (! scanning)
             status.setText (found == 0 ? juce::String ("No plugins found yet - press 'Find my plugins' (FabFilter, Ozone, Waves... installed as VST3).")
@@ -249,7 +264,12 @@ private:
             if (err.isNotEmpty())
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "The plugin didn't load", err);
             else
-                safe->open (safe->engine.getNumPlugins (safe->track) - 1);   // its panel opens right away
+            {
+                safe->sortChain();   // a new plugin goes where it belongs (a reverb last, an EQ first)
+                const auto name = list[(size_t) res - 1].name;
+                for (int i = 0; i < safe->engine.getNumPlugins (safe->track); ++i)
+                    if (auto* p = safe->engine.getPlugin (safe->track, i); p != nullptr && p->getName() == name) { safe->open (i); break; }
+            }
         });
     }
 
@@ -329,6 +349,40 @@ private:
     int track = 0;
     juce::String trackName;
     juce::Label title, status, emptyText;
+    juce::TextButton orderButton { "Put in the right order" };
+    /** EQ -> de-esser -> gate -> compressor -> saturation -> modulation -> delay -> reverb -> limiter. */
+    static int stageOf (const juce::String& name, const juce::String& cat)
+    {
+        const auto n = (name + " " + cat).toLowerCase();
+        auto has = [&] (std::initializer_list<const char*> ws) { for (auto* w : ws) if (n.contains (w)) return true; return false; };
+        if (has ({ "limit", "pro-l", "maximi", "ozone", "l2", "l3" })) return 9;
+        if (has ({ "reverb", "verb", "pro-r", "hall", "plate", "room" })) return 8;
+        if (has ({ "delay", "echo", "timeless" })) return 7;
+        if (has ({ "chorus", "flanger", "phaser", "doubler", "width", "stereo" })) return 6;
+        if (has ({ "satur", "saturn", "tape", "tube", "drive", "warm", "exciter" })) return 5;
+        if (has ({ "compress", "pro-c", "pro-mb", "multiband", "1176", "la-2", "cla", "leveler" })) return 4;
+        if (has ({ "gate", "pro-g", "expander" })) return 3;
+        if (has ({ "de-ess", "deess", "pro-ds", "sibil" })) return 2;
+        if (has ({ "eq", "pro-q", "filter", "volcano", "simplon", "micro" })) return 1;
+        if (has ({ "tune", "pitch", "melodyne" })) return 0;
+        return 5;
+    }
+    void sortChain()
+    {
+        // simple, safe bubble sort through the engine's own move (the audio never sees a half-sorted chain)
+        const int n = engine.getNumPlugins (track);
+        for (int pass = 0; pass < n; ++pass)
+            for (int i = 0; i + 1 < n; ++i)
+            {
+                auto* a = engine.getPlugin (track, i);
+                auto* b = engine.getPlugin (track, i + 1);
+                if (a == nullptr || b == nullptr) continue;
+                if (stageOf (a->getName(), a->getPluginDescription().category) > stageOf (b->getName(), b->getPluginDescription().category))
+                    engine.movePlugin (track, i, 1);
+            }
+        refresh();
+        status.setText ("In the professional order now: EQ, de-esser, compressor, saturation, reverb / delay last.", juce::dontSendNotification);
+    }
     juce::TextButton addButton { "+ Add plugin" }, scanButton { "Find my plugins" }, folderButton { "Add a plugin folder..." }, spasixSound, pluginSound;
     std::unique_ptr<juce::FileChooser> folderChooser;
     juce::OwnedArray<Row> rows;

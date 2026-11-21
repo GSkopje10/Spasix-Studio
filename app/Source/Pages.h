@@ -174,7 +174,7 @@ private:
     juce::Label songLabel { {}, "SONG" };
     juce::TextEditor songName;
     Knob bpm { "Tempo", 40, 220, 90, " bpm", 1 };
-    juce::ToggleButton clickToggle { "Click (metronome)" }, countInToggle { "Count-in before REC" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Hear reverb (the recording stays dry)" },
+    juce::ToggleButton clickToggle { "Click (metronome)" }, countInToggle { "Count-in before REC" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Studio sound in my headphones" },
                        autoPresetToggle { "AI produces every take by itself" },
                        captureToggle { "Also record YouTube / the computer's sound (karaoke)" };
     RecordButton recButton;
@@ -220,7 +220,8 @@ private:
     juce::TextButton findInterfaceButton { "Find my interface" };
     bool proInterface = true;
     std::unique_ptr<juce::Timer> scanWatcher;
-    void followInterface();   // no interface: one laptop track; interface back: your own tracks again
+    void followInterface();
+    void applyStudioMonitor();   // your Style's sound on each live input, in the headphones only   // no interface: one laptop track; interface back: your own tracks again
 public:
     /** True once after a hands-free take stopped by itself (the main window then runs the AI Producer). */
     bool takeHandsFreeDone()                                        { const bool d = handsFreeDone; handsFreeDone = false; return d; }

@@ -23,6 +23,9 @@ public:
 
     bool isBusy() const { return busy; }
 
+    /** The preset the AI would choose for this kind of track (your Style first). */
+    static const spasix::Preset* bestPresetFor (spasix::SourceType source, double bpm) { return presetFor (source, bpm); }
+
     /** exportToo: also write the files (hands-free always does). done gets the report (message thread). */
     void run (bool exportToo, juce::File saveTo = {}, std::function<void (const juce::String&)> done = {})
     {
