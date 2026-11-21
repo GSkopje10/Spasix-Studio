@@ -34,8 +34,24 @@ public:
         addButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.1f));
         addButton.onClick = [this] { showAddMenu(); };
         scanButton.onClick = [this] { startScan(); };
+        folderButton.setTooltip ("Your plugins are somewhere else (e.g. a Steinberg or FabFilter folder)? Pick that folder - SpasiX looks there too, every time.");
+        folderButton.onClick = [this]
+        {
+            folderChooser = std::make_unique<juce::FileChooser> ("The folder with your plugins (e.g. C:\\Program Files\\Steinberg\\VSTPlugins or FabFilter)",
+                                                                  juce::File ("C:\\Program Files\\Common Files"));
+            folderChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                        [this] (const juce::FileChooser& fc)
+            {
+                const auto dir = fc.getResult();
+                if (! dir.isDirectory()) return;
+                auto folders = extraFolders();
+                folders.addIfNotAlreadyThere (dir.getFullPathName());
+                if (auto* p = Theme::settings()) { p->setValue ("pluginFolders", folders.joinIntoString (";")); p->saveIfNeeded(); }
+                startScan();
+            });
+        };
         scanButton.setTooltip ("Looks for the VST3 plugins installed on this computer (C:\\Program Files\\Common Files\\VST3) - FabFilter, Ozone, Waves...");
-        for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &addButton, &scanButton, &emptyText, &spasixSound, &pluginSound }) addAndMakeVisible (c);
+        for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &addButton, &scanButton, &folderButton, &emptyText, &spasixSound, &pluginSound }) addAndMakeVisible (c);
         spasixSound.setTooltip ("Your dry tracks through SpasiX's presets (your plugins rest)");
         pluginSound.setTooltip ("Your dry tracks through ONLY your plugins (FabFilter...) - SpasiX's effects rest on the tracks that have plugins");
         spasixSound.onClick = [this] { engine.setPluginSound (false); syncSwitch(); };
@@ -71,6 +87,8 @@ public:
         auto r = getLocalBounds().reduced (10, 8);
         auto top = r.removeFromTop (30);
         scanButton.setBounds (top.removeFromRight (170).reduced (0, 1));
+        top.removeFromRight (8);
+        folderButton.setBounds (top.removeFromRight (190).reduced (0, 1));
         top.removeFromRight (8);
         addButton.setBounds (top.removeFromRight (170).reduced (0, 1));
         top.removeFromRight (8);
@@ -257,6 +275,13 @@ private:
         scanButton.setEnabled (false);
         addButton.setEnabled (false);
     }
+    static juce::StringArray extraFolders()
+    {
+        auto* p = Theme::settings();
+        auto a = juce::StringArray::fromTokens (p != nullptr ? p->getValue ("pluginFolders") : juce::String(), ";", "");
+        a.removeEmptyStrings();
+        return a;
+    }
     void nextFormat()
     {
         auto& fm = engine.getPluginFormats();
@@ -266,7 +291,13 @@ private:
             auto* f = fm.getFormat (formatIndex++);
             const auto deadMans = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                                       .getChildFile ("SpasiX Studio").getChildFile ("PluginScan.tmp");
-            scanner = std::make_unique<juce::PluginDirectoryScanner> (engine.getKnownPlugins(), *f, f->getDefaultLocationsToSearch(), true, deadMans);
+            auto where = f->getDefaultLocationsToSearch();
+            // the usual other places (Steinberg's folder, FabFilter's own) and the folders you added
+            for (auto& d : { juce::String ("C:\\Program Files\\Steinberg\\VSTPlugins"), juce::String ("C:\\Program Files\\Common Files\\Steinberg\\VST3"),
+                             juce::String ("C:\\Program Files\\FabFilter"), juce::String ("C:\\Program Files\\VSTPlugins") })
+                if (juce::File (d).isDirectory()) where.addIfNotAlreadyThere (juce::File (d));
+            for (auto& d : extraFolders()) if (juce::File (d).isDirectory()) where.addIfNotAlreadyThere (juce::File (d));
+            scanner = std::make_unique<juce::PluginDirectoryScanner> (engine.getKnownPlugins(), *f, where, true, deadMans);
             return;
         }
     }
@@ -287,7 +318,10 @@ private:
         scanButton.setEnabled (true);
         refresh();
         const int n = countEffects();
-        status.setText (n > 0 ? "Found " + juce::String (n) + " plugins. Press '+ Add plugin'." : juce::String ("No VST3 plugins found. Install them (VST3, 64-bit), then press 'Find my plugins' again."),
+        juce::StringArray makers;
+        for (auto& d : engine.getKnownPlugins().getTypes()) if (! d.isInstrument) makers.addIfNotAlreadyThere (d.manufacturerName);
+        status.setText (n > 0 ? "Found " + juce::String (n) + " plugins (" + makers.joinIntoString (", ") + "). Press '+ Add plugin' to choose one."
+                              : juce::String ("No VST3 plugins found. Install them as VST3 (64-bit), or press 'Add a plugin folder...'."),
                         juce::dontSendNotification);
     }
 
@@ -295,7 +329,8 @@ private:
     int track = 0;
     juce::String trackName;
     juce::Label title, status, emptyText;
-    juce::TextButton addButton { "+ Add plugin" }, scanButton { "Find my plugins" }, spasixSound, pluginSound;
+    juce::TextButton addButton { "+ Add plugin" }, scanButton { "Find my plugins" }, folderButton { "Add a plugin folder..." }, spasixSound, pluginSound;
+    std::unique_ptr<juce::FileChooser> folderChooser;
     juce::OwnedArray<Row> rows;
     std::unique_ptr<juce::PluginDirectoryScanner> scanner;
     int formatIndex = 0, scanned = 0;
