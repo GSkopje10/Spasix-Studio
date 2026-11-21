@@ -656,7 +656,20 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     moduleView.setScrollBarsShown (false, false);   // one effect at a time, always whole
     pluginsTab.setTooltip ("Your installed VST3 plugins on this track (FabFilter, Waves...) - after its SpasiX effects");
     pluginsTab.setWantsKeyboardFocus (false);
-    pluginsTab.onClick = [this] { showPlugins = true; layoutModules(); };
+    pluginsTab.onClick = [this] { setProMode (true); };
+    spasixMode.setTooltip ("SpasiX's own presets, VIP presets and effects - what the AI uses");
+    proMode.setTooltip ("Your installed professional plugins (FabFilter, Ozone, Waves...) with their own panels - kept separate from SpasiX's presets");
+    for (auto* b : { &spasixMode, &proMode }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
+    spasixMode.onClick = [this] { setProMode (false); };
+    proMode.onClick = [this] { setProMode (true); };
+    myPluginsButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.15f));
+    myPluginsButton.setTooltip ("Your installed plugins (FabFilter, Ozone, Waves...) on the selected track - their own panels, inside SpasiX");
+    myPluginsButton.onClick = [this]
+    {
+        if (! selected.valid() || selected.track < 0) { setStatus ("Click a track first - then its plugins open.", Theme::amber); return; }
+        setProMode (true);
+    };
+    addAndMakeVisible (myPluginsButton);
     addChildComponent (pluginsTab);
     addChildComponent (pluginRack);
     addEffect.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
@@ -1060,15 +1073,35 @@ void SoundPage::rebuildModules()
     layoutModules();
 }
 
+void SoundPage::setProMode (bool pro)
+{
+    if (pro && (! selected.valid() || selected.track < 0)) { setStatus ("Click a track first - then its plugins open.", Theme::amber); return; }
+    showPlugins = pro;
+    // what you see is what you hear: the pro plugins page plays your plugins, the SpasiX page plays SpasiX
+    engine.setPluginSound (pro && selected.valid() && selected.track >= 0 && engine.getNumPlugins (selected.track) > 0);
+    resized();
+}
+
 void SoundPage::layoutModules()
 {
     // the plugins tab: your installed VST3s on this track
     const bool pluginsAllowed = selected.valid() && selected.track >= 0 && ! songMode;
     if (! pluginsAllowed) showPlugins = false;
-    pluginsTab.setVisible (pluginsAllowed);
+    pluginsTab.setVisible (false);   // the mode buttons on top lead there now
+    proMode.setEnabled (pluginsAllowed);
+    const bool pro = showPlugins;
+    spasixMode.setColour (juce::TextButton::buttonColourId, ! pro ? Theme::cyan.darker (0.25f) : Theme::bg1);
+    spasixMode.setColour (juce::TextButton::textColourOffId, ! pro ? Theme::textOn (Theme::cyan.darker (0.25f)) : Theme::text);
+    proMode.setColour (juce::TextButton::buttonColourId, pro ? Theme::violet : Theme::bg1);
+    proMode.setColour (juce::TextButton::textColourOffId, pro ? Theme::textOn (Theme::violet) : Theme::text);
+    if (pluginsAllowed)
+    {
+        const int np = engine.getNumPlugins (selected.track);
+        proMode.setButtonText (np > 0 ? "PRO PLUGINS  (" + juce::String (np) + " on " + nameOf (selected) + ")" : juce::String ("PRO PLUGINS  (FabFilter, Ozone, Waves...)"));
+    }
     {
         const int np = pluginsAllowed ? engine.getNumPlugins (selected.track) : 0;
-        pluginsTab.setButtonText (np > 0 ? "Plugins (" + juce::String (np) + ")" : juce::String ("+ Plugins (VST3)"));
+        pluginsTab.setButtonText (np > 0 ? "My plugins (" + juce::String (np) + ")" : juce::String ("+ My plugins (FabFilter...)"));
         pluginsTab.setColour (juce::TextButton::buttonColourId, showPlugins ? Theme::violet : Theme::bg1);
         pluginsTab.setColour (juce::TextButton::textColourOffId, showPlugins ? Theme::textOn (Theme::violet) : Theme::text);
         pluginsTab.setBounds (moduleTabArea.withLeft (moduleTabArea.getRight() - 170));
@@ -1090,7 +1123,7 @@ void SoundPage::layoutModules()
     }
     moduleHolder.setSize (viewW, viewH);
     // the tabs, one per effect
-    auto area = moduleTabArea.withTrimmedRight (pluginsTab.isVisible() ? 180 : 0);
+    auto area = moduleTabArea;
     const int n = moduleTabs.size();
     const int w = n > 0 ? juce::jmin (210, (area.getWidth() - 6 * (n - 1)) / n) : 0;
     const auto rack = selected.valid() ? rackOf (selected) : std::vector<ModuleSettings> {};
@@ -2019,6 +2052,30 @@ void SoundPage::resized()
     }
     {
         auto p = rackPanel.reduced (12, 10).withTrimmedTop (30);
+        {
+            // two separate worlds: SpasiX's presets & effects  |  your professional plugins
+            auto mr = p.removeFromTop (34);
+            const int mw = juce::jmin (420, mr.getWidth() / 2 - 4);
+            spasixMode.setBounds (mr.removeFromLeft (mw));
+            mr.removeFromLeft (8);
+            proMode.setBounds (mr.removeFromLeft (mw));
+            p.removeFromTop (8);
+        }
+        const bool pro = showPlugins;
+        for (juce::Component* c : { (juce::Component*) &addEffect, (juce::Component*) &clearRack, (juce::Component*) &rackTitle,
+                                    (juce::Component*) &touchLabel, (juce::Component*) &suggestTouches, (juce::Component*) &suggestLabel })
+            c->setVisible (! pro);
+        for (auto* t : touches) t->setVisible (! pro);
+        if (pro)
+        {
+            for (auto& b : suggestButtons) b.setVisible (false);
+            saveVersion.setVisible (false);
+            for (auto* b : moduleTabs) b->setVisible (false);
+            moduleTabArea = {};
+            moduleView.setBounds (p);   // the plugins take the whole panel
+            layoutModules();
+            return;
+        }
         auto top = p.removeFromTop (30);
         addEffect.setBounds (top.removeFromRight (140).reduced (0, 2));
         top.removeFromRight (6);
@@ -2057,6 +2114,8 @@ void SoundPage::resized()
         aiButton.setBounds (p.removeFromTop (36));
         p.removeFromTop (6);
         cubaseButton.setBounds (p.removeFromTop (32));
+        p.removeFromTop (6);
+        myPluginsButton.setBounds (p.removeFromTop (32));
         p.removeFromTop (6);
         {
             auto pr = p.removeFromTop (32);

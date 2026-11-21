@@ -37,6 +37,19 @@ using namespace spasix;
 
 namespace
 {
+    /** "Song - Take 3 - Master", or "... (2)", "... (3)" when an earlier export already has that name: nothing is ever overwritten. */
+    juce::String freshName (const juce::File& folder, const juce::String& base)
+    {
+        auto taken = [&] (const juce::String& b)
+        {
+            for (auto* ext : { ".wav", ".flac", ".mp3", ".mp4" }) if (folder.getChildFile (b + ext).exists()) return true;
+            return false;
+        };
+        if (! taken (base)) return base;
+        for (int k = 2; k < 1000; ++k) if (! taken (base + " (" + juce::String (k) + ")")) return base + " (" + juce::String (k) + ")";
+        return base + " " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S");
+    }
+
     std::unique_ptr<juce::AudioFormatWriter> makeWriter (juce::AudioFormat& format, const juce::File& file, double fs, int channels, int bits)
     {
         file.deleteFile();
@@ -2209,7 +2222,7 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
     auto writeAll = [&] (const juce::AudioBuffer<float>& buf, const juce::String& fileBase, float p0, float p1) -> bool
     {
         const float* chans[2] = { buf.getReadPointer (0), buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0) };
-        const auto legal = juce::File::createLegalFileName (fileBase);
+        const auto legal = freshName (exports, juce::File::createLegalFileName (fileBase + (pluginSound.load() && o.what != W::Dry && o.what != W::TracksDry ? " - Plugin sound" : "")));
         const auto wavFile = exports.getChildFile (legal + ".wav");
         const auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-export-" + juce::String (juce::Random::getSystemRandom().nextInt()) + ".wav");
         const auto wavTarget = o.wav ? wavFile : tmpWav;
@@ -2336,8 +2349,9 @@ AudioEngine::ExportResult AudioEngine::writeMaster (std::vector<float>& l, std::
 
     auto exports = getSongFolder().getChildFile ("Exports").getChildFile ("Mastered");
     exports.createDirectory();
-    res.wav  = exports.getChildFile (juce::File::createLegalFileName (baseName) + ".wav");
-    res.flac = exports.getChildFile (juce::File::createLegalFileName (baseName) + ".flac");
+    const auto uniqueBase = freshName (exports, juce::File::createLegalFileName (baseName + (pluginSound.load() ? " - Plugin sound" : "")));
+    res.wav  = exports.getChildFile (uniqueBase + ".wav");
+    res.flac = exports.getChildFile (uniqueBase + ".flac");
 
     const float* chans[2] = { l.data(), r.data() };
     {

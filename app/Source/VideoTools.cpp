@@ -86,7 +86,10 @@ namespace VideoTools
         // keep the container when it takes AAC sound, otherwise MP4 plays everywhere
         const auto ext = video.getFileExtension().toLowerCase();
         const juce::String outExt = (ext == ".mov" || ext == ".mkv" || ext == ".m4v") ? ext : juce::String (".mp4");
-        return folder.getChildFile (juce::File::createLegalFileName (baseName) + outExt);
+        // never over an earlier export: "... (2)", "... (3)"
+        auto f = folder.getChildFile (juce::File::createLegalFileName (baseName) + outExt);
+        for (int k = 2; f.exists() && k < 1000; ++k) f = folder.getChildFile (juce::File::createLegalFileName (baseName + " (" + juce::String (k) + ")") + outExt);
+        return f;
     }
 
     juce::String encodeMp3 (const juce::File& wav, const juce::File& mp3Out)
