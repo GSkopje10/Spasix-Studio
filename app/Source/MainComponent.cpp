@@ -232,6 +232,23 @@ MainComponent::MainComponent()
     // look for a newer version a few seconds after start
     juce::Timer::callAfterDelay (4000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->checkForUpdate (false); });
     // after an update: what's new, once
+    CrashReport::context() << "  |  audio in: " << engine.getInputDeviceName() << "  |  out: " << engine.getOutputDeviceName();
+    if (juce::SystemStats::getEnvironmentVariable ("SPASIX_TEST_CRASH", {}) == "1")   // tests only: prove the crash report works
+        juce::Timer::callAfterDelay (4000, [] { CrashReport::step ("test crash"); volatile int* p = nullptr; *p = 1; });
+    // SpasiX closed by a crash last time: say so, and where the report is
+    if (auto report = CrashReport::unseenReport (props()); report.existsAsFile())
+    {
+        props().setValue ("crashSeen", report.getFileName());
+        props().saveIfNeeded();
+        juce::Timer::callAfterDelay (1200, [report]
+        {
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "SpasiX closed unexpectedly last time",
+                "Sorry - SpasiX crashed. Your songs are safe (they're saved as you work), and SpasiX wrote a report of what happened:\n\n"
+                + report.getFullPathName() + "\n\nSend this file to Claude (drag it into the chat) - it shows exactly where it broke, so it can be fixed for good.",
+                "Show the file", "OK", nullptr,
+                juce::ModalCallbackFunction::create ([report] (int show) { if (show != 0) report.revealToUser(); }));
+        });
+    }
     if (props().getIntValue ("whatsNewSeen", 0) != SPASIX_BUILD_NUMBER && SPASIX_BUILD_NUMBER != 0)
         juce::Timer::callAfterDelay (1500, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->showWhatsNew(); });
 
@@ -550,6 +567,7 @@ void MainComponent::saveProject()
 
 void MainComponent::showPage (int i)
 {
+    CrashReport::step ("opened tab " + juce::String (i + 1));
     juce::Component* target = i >= 0 && i < (int) modePages.size() ? modePages[(size_t) i] : nullptr;
     for (auto* p : pages) p->setVisible (p == target);
     recButton.setVisible (target == &record);   // recording happens in the Record tab only
@@ -660,6 +678,8 @@ void MainComponent::timerCallback()
     if (++saveCounter >= 60)   // every 2 s
     {
         saveCounter = 0;
+        CrashReport::context() = JUCE_APPLICATION_NAME_STRING " v" JUCE_APPLICATION_VERSION_STRING "  (build " + juce::String (SPASIX_BUILD_NUMBER) + ")  |  audio in: "
+                                 + engine.getInputDeviceName() + "  |  out: " + engine.getOutputDeviceName() + "  |  state " + juce::String ((int) engine.getState());
         if (engine.consumeMixDirty()) engine.autosaveMix();
     }
     if ((saveCounter % 8) == 0) updateNextStep();

@@ -63,6 +63,12 @@ target_compile_definitions (SpasiXStudio PRIVATE
     JUCE_USE_WINDOWS_MEDIA_FORMAT=1     # ...and M4A/WMA on Windows
     JUCE_PLUGINHOST_VST3=1)             # FabFilter, Ozone, Waves... (the user's own installed VST3 plugins)
 
+# crash reports name the functions: build the symbol file (.pdb) for the release too (it ships next to the exe)
+if (MSVC)
+    target_compile_options (SpasiXStudio PRIVATE $<$<CONFIG:Release>:/Zi>)
+    target_link_options (SpasiXStudio PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+endif()
+
 if (WIN32 AND SPASIX_ENABLE_ASIO)
     if (NOT EXISTS "${SPASIX_ASIO_SDK_DIR}/common/iasiodrv.h")
         message (FATAL_ERROR "SPASIX_ENABLE_ASIO is ON but SPASIX_ASIO_SDK_DIR does not point at the ASIO SDK (expected common/iasiodrv.h)")

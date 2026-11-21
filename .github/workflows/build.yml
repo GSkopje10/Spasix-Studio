@@ -30,6 +30,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "build/app/SpasiXStudio_artefacts/Release/SpasiX Studio.exe" dist/
+          # the symbol file: crash reports show function names instead of bare addresses
+          $pdb = Get-ChildItem -Recurse -Path build/app -Filter "SpasiX Studio.pdb" | Select-Object -First 1
+          if ($pdb) { Copy-Item $pdb.FullName dist/ }
           Copy-Item README.md dist/
 
       # Video import/export uses FFmpeg (LGPL build). The video picture is only copied, never re-encoded.

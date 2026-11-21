@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include <BinaryData.h>
 #include "StudioTheme.h"
+#include "CrashReport.h"
 
 class SpasiXApplication : public juce::JUCEApplication
 {
@@ -11,6 +12,8 @@ public:
 
     void initialise (const juce::String&) override
     {
+        CrashReport::install();   // a crash leaves a report behind (Documents\\SpasiX Studio\\Crash reports)
+        CrashReport::context() = "SpasiX Studio v" + getApplicationVersion();
         // the colour theme must be set before any component is built
         juce::PropertiesFile::Options opts;
         opts.applicationName = "SpasiX Studio";

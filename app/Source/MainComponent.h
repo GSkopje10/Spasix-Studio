@@ -7,6 +7,7 @@
 #include "BusyOverlay.h"
 #include "Producer.h"
 #include "StylePage.h"
+#include "CrashReport.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
