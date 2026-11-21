@@ -235,19 +235,18 @@ MainComponent::MainComponent()
     CrashReport::context() << "  |  audio in: " << engine.getInputDeviceName() << "  |  out: " << engine.getOutputDeviceName();
     if (juce::SystemStats::getEnvironmentVariable ("SPASIX_TEST_CRASH", {}) == "1")   // tests only: prove the crash report works
         juce::Timer::callAfterDelay (4000, [] { CrashReport::step ("test crash"); volatile int* p = nullptr; *p = 1; });
-    // SpasiX closed by a crash last time: say so, and where the report is
-    if (auto report = CrashReport::unseenReport (props()); report.existsAsFile())
+    // SpasiX closed by a crash (or was cut off) last time: rescue recordings, offer to pick up where you were
     {
-        props().setValue ("crashSeen", report.getFileName());
+        const bool cutOff = props().getBoolValue ("running", false);
+        auto report = CrashReport::unseenReport (props());
+        if (report.existsAsFile()) { props().setValue ("crashSeen", report.getFileName()); }
+        props().setValue ("running", true);   // cleared when SpasiX closes normally
         props().saveIfNeeded();
-        juce::Timer::callAfterDelay (1200, [report]
+        if (cutOff || report.existsAsFile())
         {
-            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "SpasiX closed unexpectedly last time",
-                "Sorry - SpasiX crashed. Your songs are safe (they're saved as you work), and SpasiX wrote a report of what happened:\n\n"
-                + report.getFullPathName() + "\n\nSend this file to Claude (drag it into the chat) - it shows exactly where it broke, so it can be fixed for good.",
-                "Show the file", "OK", nullptr,
-                juce::ModalCallbackFunction::create ([report] (int show) { if (show != 0) report.revealToUser(); }));
-        });
+            juce::Component::SafePointer<MainComponent> safe (this);
+            juce::Timer::callAfterDelay (1200, [safe, report] { if (safe != nullptr) safe->offerRecovery (true, report); });
+        }
     }
     if (props().getIntValue ("whatsNewSeen", 0) != SPASIX_BUILD_NUMBER && SPASIX_BUILD_NUMBER != 0)
         juce::Timer::callAfterDelay (1500, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->showWhatsNew(); });
@@ -365,6 +364,8 @@ void MainComponent::saveSettings()
 
 MainComponent::~MainComponent()
 {
+    props().setValue ("running", false);   // a normal close: nothing to recover next time
+    props().saveIfNeeded();
     PluginRack::closeAllWindows();   // the plugins' own panels go before the plugins (and the engine) do
     juce::Desktop::getInstance().removeFocusChangeListener (this);
     saveSettings();   // the song itself is saved (or not) by the quit question; a safety copy stays either way
@@ -393,6 +394,62 @@ void MainComponent::requestQuit (std::function<void()> quit)
     }), true);
 }
 
+void MainComponent::rememberPlace()
+{
+    if (mode == Mode::Home) return;
+    auto o = juce::DynamicObject::Ptr (new juce::DynamicObject());
+    o->setProperty ("mode", (int) mode);
+    o->setProperty ("tab", tabs.getCurrent());
+    o->setProperty ("song", engine.getSongName());
+    const int sel = engine.getSelectedTake();
+    o->setProperty ("take", sel >= 0 && sel < engine.getTakes().size() ? engine.getTakes()[sel].number : -1);
+    o->setProperty ("pos", engine.getPositionSec());
+    const auto text = juce::JSON::toString (juce::var (o.get()), true);
+    if (props().getValue ("place") != text) props().setValue ("place", text);
+}
+
+void MainComponent::offerRecovery (bool, juce::File report)
+{
+    // recordings cut off mid-write are made playable again first
+    const int rescued = CrashReport::rescueRecordings (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("SpasiX Studio"));
+    const auto place = juce::JSON::parse (props().getValue ("place"));
+    const bool canResume = place.isObject() && place["song"].toString().isNotEmpty();
+    juce::String msg = "Sorry - SpasiX didn't close normally last time. Your songs are safe: everything is saved as you work.";
+    if (rescued > 0) msg << "\n\nA recording that was still being written has been rescued (" << rescued << (rescued == 1 ? " file" : " files") << ") - it's in your takes.";
+    if (canResume)
+    {
+        msg << "\n\nYou were in '" << place["song"].toString() << "'";
+        if ((int) place["take"] > 0) msg << ", Take " << (int) place["take"];
+        msg << " - pick up exactly there?";
+    }
+    if (report.existsAsFile()) msg << "\n\nA crash report was written - send it to Claude (drag it into the chat) so it gets fixed:\n" << report.getFullPathName();
+    auto* w = new juce::AlertWindow ("SpasiX closed unexpectedly last time", msg, juce::MessageBoxIconType::WarningIcon);
+    if (canResume) w->addButton ("Pick up where I was", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    if (report.existsAsFile()) w->addButton ("Show the crash report", 2);
+    w->addButton (canResume ? "Start fresh" : "OK", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, place, report] (int r)
+    {
+        if (safe == nullptr) return;
+        if (r == 1) safe->restorePlace (place);
+        else if (r == 2) report.revealToUser();
+    }), true);
+}
+
+void MainComponent::restorePlace (const juce::var& place)
+{
+    const auto m = (Mode) juce::jlimit (0, 2, (int) place["mode"]);
+    if (m == Mode::Home) return;
+    engine.setSongName (place["song"].toString());   // the song, with its unsaved changes (autosave)
+    setMode (m);
+    const int number = (int) place["take"];
+    for (int i = 0; i < engine.getTakes().size(); ++i)
+        if (engine.getTakes()[i].number == number) { engine.addToSession (i); engine.selectTake (i); break; }
+    tabs.setCurrent (juce::jlimit (0, juce::jmax (0, (int) modePages.size() - 1), (int) place["tab"]));
+    engine.setPositionSec (juce::jmax (0.0, (double) place["pos"]));
+    CrashReport::step ("picked up where I was");
+}
+
 void MainComponent::showWhatsNew()
 {
     props().setValue ("whatsNewSeen", SPASIX_BUILD_NUMBER);
@@ -402,6 +459,8 @@ void MainComponent::showWhatsNew()
         "2.  RECORD: 'Studio sound in my headphones' - you hear yourself with a studio sound while you sing; the recording stays dry.\n"
         "     No interface? Choose 'Laptop mic' in Setup (one track). 'My vocal mic' in Setup shows how to set your mic up.\n\n"
         "3.  After each take the AI produces it by itself: cuts fixed, guitar out of the vocal mic, preset, levels, master.\n\n"
+        "     If SpasiX ever closes by itself: next start it offers 'Pick up where I was' (same song, take, tab, position)\n"
+        "     and rescues a recording that was cut off. A crash report is saved for Claude to fix it.\n\n"
         "4.  MIX - two separate worlds at the top of Effects:\n"
         "     SPASIX PRESETS & EFFECTS: presets (hover one to see what it's best for), VIP effects, modern touches, one tab per effect.\n"
         "     PRO PLUGINS: your FabFilter / Ozone / Waves. 'Find my plugins', '+ Add plugin', 'Put in the right order'.\n"
@@ -678,6 +737,7 @@ void MainComponent::timerCallback()
     if (++saveCounter >= 60)   // every 2 s
     {
         saveCounter = 0;
+        rememberPlace();
         CrashReport::context() = JUCE_APPLICATION_NAME_STRING " v" JUCE_APPLICATION_VERSION_STRING "  (build " + juce::String (SPASIX_BUILD_NUMBER) + ")  |  audio in: "
                                  + engine.getInputDeviceName() + "  |  out: " + engine.getOutputDeviceName() + "  |  state " + juce::String ((int) engine.getState());
         if (engine.consumeMixDirty()) engine.autosaveMix();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <cstring>
 
 /** If SpasiX ever crashes, it leaves a report behind instead of just disappearing:
       - where in the code it happened (the call stack, with function names from SpasiX's symbol file),
@@ -68,6 +69,46 @@ namespace CrashReport
         static ClickWatcher watcher;
         juce::Desktop::getInstance().addGlobalMouseListener (&watcher);
         step ("SpasiX started");
+    }
+
+    /** A recording that was still being written when SpasiX crashed has a broken WAV header (it says "0 seconds").
+        The sound itself is all there: fix the header so the take plays again. Returns how many files were rescued. */
+    inline int rescueRecordings (const juce::File& songsRoot)
+    {
+        int fixed = 0;
+        for (auto& f : songsRoot.findChildFiles (juce::File::findFiles, true, "*.wav"))
+        {
+            const auto size = f.getSize();
+            if (size < 64 || size > 0xFFFFFFF0LL) continue;
+            juce::MemoryBlock head;
+            {
+                juce::FileInputStream in (f);
+                if (! in.openedOk()) continue;
+                in.readIntoMemoryBlock (head, juce::jmin<juce::int64> (size, 4096));
+            }
+            auto* d = static_cast<const char*> (head.getData());
+            auto u32 = [&] (size_t o) { return (juce::uint32) (juce::uint8) d[o] | ((juce::uint32) (juce::uint8) d[o + 1] << 8) | ((juce::uint32) (juce::uint8) d[o + 2] << 16) | ((juce::uint32) (juce::uint8) d[o + 3] << 24); };
+            if (head.getSize() < 44 || std::memcmp (d, "RIFF", 4) != 0 || std::memcmp (d + 8, "WAVE", 4) != 0) continue;
+            size_t pos = 12, dataAt = 0; juce::uint32 blockAlign = 0;
+            while (pos + 8 <= head.getSize())
+            {
+                const juce::uint32 len = u32 (pos + 4);
+                if (std::memcmp (d + pos, "fmt ", 4) == 0 && pos + 22 <= head.getSize()) blockAlign = (juce::uint32) (juce::uint8) d[pos + 20] | ((juce::uint32) (juce::uint8) d[pos + 21] << 8);
+                if (std::memcmp (d + pos, "data", 4) == 0) { dataAt = pos; break; }
+                pos += 8 + len + (len & 1);
+            }
+            if (dataAt == 0 || blockAlign == 0) continue;
+            juce::uint32 want = (juce::uint32) (size - (juce::int64) dataAt - 8);
+            want -= want % blockAlign;
+            if (u32 (4) == (juce::uint32) (size - 8) || u32 (dataAt + 4) >= want) continue;   // closed properly: never touch it
+            juce::FileOutputStream out (f);
+            if (! out.openedOk()) continue;
+            out.setPosition (4);           out.writeInt ((int) (size - 8));
+            out.setPosition ((juce::int64) dataAt + 4); out.writeInt ((int) want);
+            out.flush();
+            ++fixed;
+        }
+        return fixed;
     }
 
     /** The newest report SpasiX hasn't told you about yet (invalid when none). */

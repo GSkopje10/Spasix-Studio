@@ -203,7 +203,10 @@ private:
     std::unique_ptr<GuideOverlay> guide;
     juce::TextButton guideButton { "Guided setup" }, homeButton { "Home" }, saveButton { "Save" }, updateButton { "Update available" }, keysButton { "Shortcuts" };
     void showShortcuts();
-    void showWhatsNew();   // once after each update: what's new and how to use it
+    void showWhatsNew();
+    void rememberPlace();               // where you are (song, take, tab, position) - for 'pick up where you were'
+    void restorePlace (const juce::var& place);
+    void offerRecovery (bool crashed, juce::File report);   // once after each update: what's new and how to use it
     void checkForUpdate (bool userAsked);
     void installUpdate();
     BusyOverlay updateOverlay, producerOverlay;
