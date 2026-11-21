@@ -855,7 +855,8 @@ void RecordPage::resized()
         if (sel >= 0 && sel < engine.getTakes().size())
         {
             bool v = false, g = false;
-            for (auto src : engine.getTakes()[sel].sources) { v |= src == (int) spasix::SourceType::Vocal; g |= src == (int) spasix::SourceType::AcousticGuitarDI || src == (int) spasix::SourceType::AcousticGuitarMic || src == (int) spasix::SourceType::ElectricGuitarDI; }
+            const auto takeCopy = engine.getTakes()[sel];   // a real copy: never loop over a temporary's member
+            for (auto src : takeCopy.sources) { v |= src == (int) spasix::SourceType::Vocal; g |= src == (int) spasix::SourceType::AcousticGuitarDI || src == (int) spasix::SourceType::AcousticGuitarMic || src == (int) spasix::SourceType::ElectricGuitarDI; }
             both = v && g;
         }
         swapTake.setVisible (both);

@@ -1892,7 +1892,7 @@ juce::String AudioEngine::exportKey (int takeIndex, const ExportOptions& o) cons
         k << juce::JSON::toString (SettingsIO::toVar (masterSettings), true) << (int) balanceOn.load() << (int) session.bleedCancel;
     }
     else for (auto& st : settings) k << st.faderDb << st.pan << (int) st.mute;
-    for (auto& st : takes[takeIndex].stems) k << st.file.getFileName() << st.gainDb << st.pan << (int) st.mute << st.rack.size();
+    for (auto& st : takes.getReference (takeIndex).stems) k << st.file.getFileName() << st.gainDb << st.pan << (int) st.mute << st.rack.size();
     return juce::String::toHexString (k.hashCode64());
 }
 
@@ -2044,7 +2044,7 @@ AudioEngine::ExportResult AudioEngine::masterAndExport (int takeIndex, std::func
     }();
 
     juce::String base = songName + " - Take " + juce::String (takes[takeIndex].number) + " - Master";
-    for (auto& st : takes[takeIndex].stems)
+    for (auto& st : takes.getReference (takeIndex).stems)
         if (takes[takeIndex].trackFiles.isEmpty() && (st.group == "song" || st.group == "import")) { base = st.name + " - SpasiX Master"; break; }
     if (juce::File::createLegalFileName (fileName.trim()).isNotEmpty()) base = juce::File::createLegalFileName (fileName.trim());
     res = writeMaster (l, r, fs, base, progress);

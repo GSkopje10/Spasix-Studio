@@ -458,7 +458,8 @@ void BandPage::createBand()
     };
 
     bool existing = false;
-    for (auto& st : engine.getTakes()[ti].stems) existing |= st.group == "band";
+    const auto takeCopy = engine.getTakes()[ti];
+    for (auto& st : takeCopy.stems) existing |= st.group == "band";
     if (existing) Theme::confirm ("Replace the band?", "This take already has an AI band. Replace it with a new arrangement?", "Replace", go);
     else go();
 }
