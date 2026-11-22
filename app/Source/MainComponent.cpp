@@ -1014,7 +1014,13 @@ void MainComponent::resized()
     if (updateButton.isVisible()) { updateButton.setBounds (saveButton.getBounds().translated (-200, 0).withWidth (190)); h.removeFromRight (200); }
     updateOverlay.setBounds (getLocalBounds());
     producerOverlay.setBounds (getLocalBounds());
-    deviceInfo.setBounds (h.removeFromRight (560).withTrimmedRight (40));
+    {
+        // never under the logo / version: the device line gets what is left between them
+        auto d = h.removeFromRight (560).withTrimmedRight (24);
+        d.setLeft (juce::jmax (d.getX(), header.getX() + 20 + 360));
+        deviceInfo.setBounds (d);
+        deviceInfo.setMinimumHorizontalScale (0.7f);
+    }
 
     auto t2 = transport.reduced (16, 10);
     // the transport, always in the same place: |< start   > play / pause   [] stop   o REC

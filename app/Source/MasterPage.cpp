@@ -615,7 +615,7 @@ void MasterPage::paint (juce::Graphics& g)
     Theme::drawPanel (g, left.toFloat(), "Mastering chain", Theme::gold);
     Theme::drawPanel (g, right.toFloat(), "Loudness", Theme::violet);
     if (summaryBox.getHeight() > 70) Theme::drawPanel (g, summaryBox.toFloat(), "What's on your song", Theme::green);
-    Theme::drawPanel (g, mixerBox.toFloat(), "Vocal & guitar - separately", Theme::gold);
+    Theme::drawPanel (g, mixerBox.toFloat(), "Each track - separately", Theme::gold);
 }
 
 void MasterPage::resized()
