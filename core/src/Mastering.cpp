@@ -46,7 +46,8 @@ void MasteringChain::prepare (double sampleRate, int)
 
 void MasteringChain::reset()
 {
-    for (auto* b : { &lowL, &lowR, &highL, &highR, &subL, &subR }) b->reset();
+    for (auto* b : { &lowL, &lowR, &highL, &highR, &subL, &subR, &mudL, &mudR, &presL, &presR }) b->reset();
+    for (auto* arr : { &sLoLp, &sLoHp, &sHiLp, &sHiHp, &sApLp, &sApHp }) for (auto& b : *arr) b.reset();
     glueComp.reset(); satL.reset(); satR.reset(); limiter.reset();
 }
 
@@ -58,6 +59,15 @@ void MasteringChain::setSettings (const MasterSettings& s)
     for (auto* b : { &lowL, &lowR })   b->setCoeffs (BiquadCoeffs::lowShelf (fs, 110.0, 0.7, lowDb));
     for (auto* b : { &highL, &highR }) b->setCoeffs (BiquadCoeffs::highShelf (fs, 7000.0, 0.6, highDb));
     for (auto* b : { &subL, &subR })   b->setCoeffs (BiquadCoeffs::highPass (fs, 25.0, 0.707));
+    for (auto* b : { &mudL, &mudR })   b->setCoeffs (BiquadCoeffs::peak (fs, 300.0, 0.9, 3.0 * std::clamp (s.lowMid, -1.0f, 1.0f)));
+    for (auto* b : { &presL, &presR }) b->setCoeffs (BiquadCoeffs::peak (fs, 3000.0, 0.8, 3.0 * std::clamp (s.presence, -1.0f, 1.0f)));
+    for (auto& b : sLoLp) b.setCoeffs (BiquadCoeffs::lowPass (fs, 200.0, 0.7071));
+    for (auto& b : sLoHp) b.setCoeffs (BiquadCoeffs::highPass (fs, 200.0, 0.7071));
+    for (auto& b : sHiLp) b.setCoeffs (BiquadCoeffs::lowPass (fs, 4000.0, 0.7071));
+    for (auto& b : sHiHp) b.setCoeffs (BiquadCoeffs::highPass (fs, 4000.0, 0.7071));
+    for (auto& b : sApLp) b.setCoeffs (BiquadCoeffs::lowPass (fs, 4000.0, 0.7071));
+    for (auto& b : sApHp) b.setCoeffs (BiquadCoeffs::highPass (fs, 4000.0, 0.7071));
+    bandWidthOn = std::abs (s.bandWidth[0] - 1.0f) > 0.001f || std::abs (s.bandWidth[1] - 1.0f) > 0.001f || std::abs (s.bandWidth[2] - 1.0f) > 0.001f;
 
     const float g = std::clamp (s.glue, 0.0f, 1.0f);
     glueComp.setParams ({ -10.0f - 10.0f * g, 1.5f + 1.5f * g, 6.0f, 30.0f, 200.0f, 0.0f });
@@ -74,8 +84,8 @@ void MasteringChain::process (float* l, float* r, int n) noexcept
     {
         float a = subL.process (l[i] * inputGain);
         float b = subR.process (r[i] * inputGain);
-        a = highL.process (lowL.process (a));
-        b = highR.process (lowR.process (b));
+        a = presL.process (mudL.process (highL.process (lowL.process (a))));
+        b = presR.process (mudR.process (highR.process (lowR.process (b))));
         l[i] = a; r[i] = b;
     }
     glueComp.processStereo (l, r, n);
@@ -83,7 +93,18 @@ void MasteringChain::process (float* l, float* r, int n) noexcept
     {
         float a = satL.processSample (l[i]);
         float b = satR.processSample (r[i]);
-        const float mid = 0.5f * (a + b), side = 0.5f * (a - b) * w;
+        const float mid = 0.5f * (a + b);
+        float side = 0.5f * (a - b) * w;
+        if (bandWidthOn)
+        {
+            // lows / mids / highs of the side signal, each as wide as you set it (tight mono bass, open highs)
+            float lo = sLoLp[1].process (sLoLp[0].process (side));
+            const float rest = sLoHp[1].process (sLoHp[0].process (side));
+            const float md = sHiLp[1].process (sHiLp[0].process (rest));
+            const float hi = sHiHp[1].process (sHiHp[0].process (rest));
+            lo = sApLp[1].process (sApLp[0].process (lo)) + sApHp[1].process (sApHp[0].process (lo));
+            side = lo * settings.bandWidth[0] + md * settings.bandWidth[1] + hi * settings.bandWidth[2];
+        }
         l[i] = mid + side;
         r[i] = mid - side;
     }

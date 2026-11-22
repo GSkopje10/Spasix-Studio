@@ -107,6 +107,8 @@ public:
     void setBypassed (bool b) { bypassed = b; }
     /** The shared room's send buffer (the engine's), or nullptr: no room send. */
     void setRoomBus (float* buffer) { roomBus = buffer; }
+    /** A rack effect's meter (dB held down) - for the compressor / limiter / multiband graphs. */
+    float getModuleMeterDb (int module, int band = -1) const noexcept { return chain.getMeterDb (module, band); }
 
     float getPeak() const noexcept               { return peak; }
     float getGainReductionDb() const noexcept    { return grDb; }

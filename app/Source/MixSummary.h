@@ -41,6 +41,7 @@ namespace MixSummary
             case ModuleType::Gate:       return "gate";
             case ModuleType::Limiter:    return "limiter";
             case ModuleType::Bitcrusher: return "lo-fi";
+            case ModuleType::Multiband:  return "multiband";
         }
         return {};
     }

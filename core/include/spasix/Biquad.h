@@ -22,9 +22,20 @@ struct BiquadCoeffs
     static BiquadCoeffs peak      (double fs, double hz, double q, double gainDb) { return make (Kind::peak, fs, hz, q, gainDb); }
     static BiquadCoeffs lowShelf  (double fs, double hz, double q, double gainDb) { return make (Kind::lowShelf, fs, hz, q, gainDb); }
     static BiquadCoeffs highShelf (double fs, double hz, double q, double gainDb) { return make (Kind::highShelf, fs, hz, q, gainDb); }
+    static BiquadCoeffs notch     (double fs, double hz, double q)                { return make (Kind::notch, fs, hz, q, 0.0); }
+
+    /** Gain of this filter at a frequency, in dB (for drawing EQ curves). */
+    double magnitudeDb (double fs, double hz) const
+    {
+        const double w = 2.0 * kPi * hz / fs;
+        const double c1 = std::cos (w), s1 = std::sin (w), c2 = std::cos (2 * w), s2 = std::sin (2 * w);
+        const double nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+        const double dr = 1.0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+        return 10.0 * std::log10 ((nr * nr + ni * ni) / std::max (1e-30, dr * dr + di * di) + 1e-30);
+    }
 
 private:
-    enum class Kind { lowPass, highPass, bandPass, peak, lowShelf, highShelf };
+    enum class Kind { lowPass, highPass, bandPass, peak, lowShelf, highShelf, notch };
 
     static BiquadCoeffs make (Kind kind, double fs, double hz, double q, double gainDb)
     {
@@ -52,6 +63,10 @@ private:
                 break;
             case Kind::bandPass:
                 b0 = alpha; b1 = 0; b2 = -alpha;
+                a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+                break;
+            case Kind::notch:
+                b0 = 1; b1 = -2 * cw; b2 = 1;
                 a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
                 break;
             case Kind::peak:

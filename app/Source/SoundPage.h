@@ -7,6 +7,7 @@
 #include "BusyOverlay.h"
 #include "PluginRack.h"
 #include "GroupMixer.h"
+#include "MixAssistant.h"
 
 /** The one place where sound is made: every track (or the imported song) with its effects chain,
     a preset browser to drag from (your sound, SpasiX, your Cubase presets, single effects),
@@ -155,6 +156,10 @@ private:
     bool showGroups = false;
     GroupMixer groupMixer { engine };
     void showGroupsPage();
+    void runMixAssistant();
+    /** The open effect has a pro screen (EQ / dynamics graphs): it gets more room. */
+    bool showingProView();
+    juce::TextButton mixAssistButton { "AI mix assistant" };
     juce::Rectangle<int> moduleTabArea;
     juce::TextButton addEffect { "+ Add effect" }, clearRack { "Remove all effects" }, saveVersion { "Save as version..." };
 

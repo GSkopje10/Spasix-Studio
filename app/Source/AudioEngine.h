@@ -16,6 +16,7 @@
 #include "spasix/Instruments.h"
 #include "spasix/Detect.h"
 #include "spasix/Groups.h"
+#include "spasix/Spectrum.h"
 
 #include "OutputBridge.h"
 
@@ -168,6 +169,10 @@ public:
     void setBackingGainDb (float db)    { backingGain = juce::Decibels::decibelsToGain (db); session.backingGainDb = db; }
     float getBackingGainDb() const      { return session.backingGainDb; }
     spasix::MasterSettings getMasterSettings() const { return masterSettings; }
+    float getMasterGlueDb() const    { return master.getGlueDb(); }
+    float getMasterLimiterDb() const { return master.getLimiterDb(); }
+    /** Level of the file playing in SpasiX's player (the reference song is matched to your master). */
+    void setPreviewGainDb (float db) { previewGain = juce::Decibels::decibelsToGain (db); }
 
     void setMonitoring (bool on)        { monitorOn = on; }
     void setMonitorFx (bool on)         { monitorFx = on; }
@@ -248,6 +253,19 @@ public:
     /** Put a track in another group (-1 = by its kind). */
     void setTrackGroup (int track, int group);
     void refreshLiveGroups();
+
+    // ---- analysers (Pro EQ / dynamics graphs / clash detection)
+    /** Which track the live analyser listens to (-1 = none). */
+    void setAnalyserTrack (int track) { analyserTrack = track; }
+    int getAnalyserTrack() const { return analyserTrack.load(); }
+    /** The last n samples of that track before (post = false) / after its effects. */
+    void copyAnalyser (bool post, std::vector<float>& out, int n) const;
+    /** A rack effect's meter on a track, in dB held down (band: multiband 0..2). */
+    float getModuleMeterDb (int track, int module, int band = -1) const;
+    /** The long-term spectrum of a recorded track (dry file, cached). */
+    spasix::Spectrum trackSpectrum (int takeIndex, int track);
+    /** All the other tracks of the take together (what a track has to fit around). */
+    spasix::Spectrum othersSpectrum (int takeIndex, int track);
 
     // ---------------------------------------------------------- plugins (VST3: FabFilter, Ozone, Waves...)
     /** Every installed VST3 plugin SpasiX has found (scanned once, remembered). */
@@ -555,6 +573,13 @@ private:
     spasix::SharedRoom sharedRoom;
     juce::AudioBuffer<float> groupBuf;                 // 2 channels per group
     std::array<int, maxTracks> liveGroups {};
+    std::atomic<int> analyserTrack { -1 };
+    static constexpr int analyserSize = 8192;
+    std::vector<float> anaPre = std::vector<float> ((size_t) analyserSize, 0.0f), anaPost = std::vector<float> ((size_t) analyserSize, 0.0f);
+    std::atomic<int> anaPos { 0 };
+    void writeAnalyser (const float* pre, const float* postL, const float* postR, int n) noexcept;
+    juce::CriticalSection spectrumLock;
+    std::map<juce::String, spasix::Spectrum> spectrumCache;
     std::array<std::atomic<float>, spasix::numGroups> groupGr {}, groupPeak {};
     bool unsavedChanges = false;
     void writeMix (const juce::File& f);
@@ -670,6 +695,7 @@ private:
     juce::String previewName;
     std::atomic<long long> previewPos { 0 }, previewLen { 0 };
     std::atomic<bool> previewPlaying { false };
+    std::atomic<float> previewGain { 1.0f };
 
     std::atomic<int> previewGen { 0 };
     juce::ThreadPool previewPool { 1 };   // last member: its jobs stop before anything else goes away

@@ -1,4 +1,7 @@
 #include "spasix/Groups.h"
+#include "spasix/Spectrum.h"
+#include "spasix/Tonal.h"
+#include "spasix/Modules.h"
 #include <algorithm>
 // Core engine tests - no framework needed, run with ctest or directly.
 
@@ -91,6 +94,135 @@ static void test (const char* name, const std::function<void()>& fn)
 
 int main()
 {
+    test ("master: band width keeps a mono bass and opens the highs; flat when neutral", []
+    {
+        auto sideOut = [] (MasterSettings m, double hz)
+        {
+            MasteringChain c; c.prepare (fs, 1024); m.glue = 0; m.warmth = 0; m.ceilingDb = 0; c.setSettings (m);
+            std::vector<float> l (1024), r (1024); double es = 0; long long t = 0;
+            for (int blk = 0; blk < 60; ++blk)
+            {
+                for (int i = 0; i < 1024; ++i, ++t) { const float v = 0.1f * (float) std::sin (2 * 3.14159265 * hz * (double) t / fs); l[(size_t) i] = v; r[(size_t) i] = -v; }   // pure side
+                c.process (l.data(), r.data(), 1024);
+                if (blk > 30) for (int i = 0; i < 1024; ++i) es += 0.25 * (double) (l[(size_t) i] - r[(size_t) i]) * (l[(size_t) i] - r[(size_t) i]);
+            }
+            return 10.0 * std::log10 (es / (31 * 1024 * 0.005));
+        };
+        MasterSettings neutral; neutral.width = 1.0f;
+        MasterSettings tight = neutral; tight.bandWidth = { 0.2f, 1.0f, 1.4f };
+        const double lo0 = sideOut (neutral, 80), lo1 = sideOut (tight, 80), md0 = sideOut (neutral, 1000), md1 = sideOut (tight, 1000), hi0 = sideOut (neutral, 9000), hi1 = sideOut (tight, 9000);
+        std::printf ("    side at 80 Hz %.1f -> %.1f dB, 1 kHz %.1f -> %.1f dB, 9 kHz %.1f -> %.1f dB\n", lo0, lo1, md0, md1, hi0, hi1);
+        CHECK (lo1 < lo0 - 10.0);
+        CHECK (std::abs (md1 - md0) < 0.6);
+        CHECK (hi1 > hi0 + 2.0);
+    });
+
+    test ("tonal balance: a dark mix reads dark and the match brightens it", []
+    {
+        // pink-ish noise with the top rolled off
+        std::vector<float> x ((size_t) fs * 6);
+        uint32_t seed = 1; double b0 = 0, b1 = 0, b2 = 0, lp = 0;
+        for (auto& v : x)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            const double w = ((double) (seed >> 8) / 16777216.0) * 2.0 - 1.0;
+            b0 = 0.99765 * b0 + w * 0.0990460; b1 = 0.96300 * b1 + w * 0.2965164; b2 = 0.57000 * b2 + w * 1.0526913;
+            const double pink = (b0 + b1 + b2 + w * 0.1848) * 0.05;
+            lp += 0.15 * (pink - lp);   // dull: ~1.2 kHz roll-off
+            v = (float) lp;
+        }
+        const auto sp = averageSpectrum (x.data(), (int) x.size(), fs);
+        const auto rep = analyseTonal (sp, TonalStyle::Pop);
+        std::printf ("    deviations: lows %+.1f, low-mids %+.1f, mids %+.1f, presence %+.1f, air %+.1f dB\n",
+                     rep.deviationDb[0], rep.deviationDb[1], rep.deviationDb[2], rep.deviationDb[3], rep.deviationDb[4]);
+        CHECK (rep.deviationDb[4] < -3.0f);
+        std::vector<std::string> what;
+        const auto m = matchTonal (MasterSettings(), rep, what);
+        for (auto& w : what) std::printf ("    %s\n", w.c_str());
+        CHECK (m.brightness > 0.3f);
+    });
+
+    auto sineThrough = [] (ModuleSettings m, double hz, double amp = 0.25)
+    {
+        FxModule mod (m);
+        mod.prepare (fs, 1024);
+        std::vector<float> l (1024), r (1024);
+        double ein = 0, eout = 0; long long t = 0;
+        for (int blk = 0; blk < 60; ++blk)
+        {
+            for (int i = 0; i < 1024; ++i, ++t) l[(size_t) i] = r[(size_t) i] = (float) (amp * std::sin (2.0 * 3.14159265 * hz * (double) t / fs));
+            std::vector<float> in = l;
+            mod.process (l.data(), r.data(), 1024, 0);
+            if (blk >= 30) for (int i = 0; i < 1024; ++i) { ein += (double) in[(size_t) i] * in[(size_t) i]; eout += (double) l[(size_t) i] * l[(size_t) i]; }
+        }
+        return 10.0 * std::log10 (eout / ein);
+    };
+
+    test ("Pro EQ: the drawn curve is exactly what you hear (8 bands, notch, 48 dB cut)", [&]
+    {
+        ModuleSettings m; m.type = ModuleType::EQ;
+        m.bands[0] = { true, EqBand::LowCut, 120.0f, 0.0f, 0.707f, 4 };
+        m.bands[1] = { true, EqBand::Peak, 350.0f, -4.0f, 1.2f, 1 };
+        m.bands[2] = { true, EqBand::Notch, 1000.0f, 0.0f, 2.0f, 1 };
+        m.bands[3] = { true, EqBand::Peak, 3000.0f, 3.0f, 0.9f, 1 };
+        m.bands[7] = { true, EqBand::HighShelf, 10000.0f, 2.5f, 0.7f, 1 };
+        for (double hz : { 60.0, 350.0, 1000.0, 3000.0, 12000.0 })
+        {
+            const double drawn = eqResponseDb (m.bands, fs, hz), heard = sineThrough (m, hz);
+            std::printf ("    %6.0f Hz: curve %+6.1f dB, heard %+6.1f dB\n", hz, drawn, heard);
+            CHECK (std::abs (drawn - heard) < 0.6 || (drawn < -40 && heard < -40));
+        }
+        CHECK (eqResponseDb (m.bands, fs, 60.0) < -40.0);    // 48 dB/oct: an octave below 120 Hz is gone
+        CHECK (eqResponseDb (m.bands, fs, 1000.0) < -25.0);  // the notch takes one ringing note out
+    });
+
+    test ("multiband: flat when it isn't working, holds only the band that gets loud", [&]
+    {
+        ModuleSettings m; m.type = ModuleType::Multiband;
+        for (auto& c : m.mb) { c.thresholdDb = 0.0f; c.ratio = 1.0f; }
+        for (double hz : { 80.0, 200.0, 1000.0, 3000.0, 8000.0 })
+        {
+            const double g = sineThrough (m, hz);
+            std::printf ("    split, not compressing, %5.0f Hz: %+.2f dB\n", hz, g);
+            CHECK (std::abs (g) < 0.3);
+        }
+        m.mb[0] = { -30.0f, 4.0f, 2.0f, 5.0f, 80.0f, 0.0f };   // only the low band compresses
+        const double low = sineThrough (m, 70.0, 0.5), high = sineThrough (m, 6000.0, 0.5);
+        std::printf ("    low band loud: %+.1f dB, highs untouched: %+.1f dB\n", low, high);
+        CHECK (low < -6.0);
+        CHECK (std::abs (high) < 0.5);
+    });
+
+    test ("de-esser 'listen' plays only the s sounds", [&]
+    {
+        ModuleSettings m; m.type = ModuleType::DeEsser; m.listen = true;
+        const double s = sineThrough (m, 8000.0), body = sineThrough (m, 300.0);
+        std::printf ("    listen: 8 kHz %+.1f dB, 300 Hz %+.1f dB\n", s, body);
+        CHECK (s > -3.0);
+        CHECK (body < -30.0);
+    });
+
+    test ("spectrum: finds where a part lives, and where two parts fight", []
+    {
+        std::vector<float> bass ((size_t) fs * 4), kick ((size_t) fs * 4), voice ((size_t) fs * 4);
+        for (size_t i = 0; i < bass.size(); ++i)
+        {
+            const double t = (double) i / fs;
+            bass[i] = 0.4f * (float) std::sin (2 * 3.14159265 * 80 * t);
+            kick[i] = 0.4f * (float) std::sin (2 * 3.14159265 * 85 * t) + 0.1f * (float) std::sin (2 * 3.14159265 * 3500 * t);
+            voice[i] = 0.3f * (float) std::sin (2 * 3.14159265 * 330 * t) + 0.15f * (float) std::sin (2 * 3.14159265 * 2500 * t);
+        }
+        const auto sb = averageSpectrum (bass.data(), (int) bass.size(), fs), sk = averageSpectrum (kick.data(), (int) kick.size(), fs), sv = averageSpectrum (voice.data(), (int) voice.size(), fs);
+        int peak = 0; for (int k = 1; k < Spectrum::bands; ++k) if (sb.db[(size_t) k] > sb.db[(size_t) peak]) peak = k;
+        std::printf ("    bass peak at %.0f Hz (%.1f dB)\n", Spectrum::freqOf (peak), sb.db[(size_t) peak]);
+        CHECK (Spectrum::freqOf (peak) > 70 && Spectrum::freqOf (peak) < 92);
+        CHECK (std::abs (sb.db[(size_t) peak] - 20 * std::log10 (0.4)) < 3.0);
+        const auto c = findClashes (sb, sk);
+        CHECK (! c.empty() && c[0].hz > 60 && c[0].hz < 110);   // bass and kick fight around 80 Hz
+        std::printf ("    bass vs kick: %d clash(es), first at %.0f Hz\n", (int) c.size(), c.empty() ? 0.0 : c[0].hz);
+        CHECK (findClashes (sb, sv).empty());                    // bass and voice don't
+    });
+
     test ("groups: every kind of track lands in its own group bus", []
     {
         CHECK (groupOf (SourceType::Vocal) == Group::Vocals);

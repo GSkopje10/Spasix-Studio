@@ -236,6 +236,11 @@ namespace PresetLibrary
             add ("Limiter", "Catches every peak - nothing goes over.", m);
             m = {}; m.type = ModuleType::Compressor; m.comp = { -35.0f, 8.0f, 6.0f, 2.0f, 100.0f, 10.0f }; m.mix = 0.35f;
             add ("Parallel Punch", "New York compression: dense and loud, keeps the natural dynamics.", m);
+            m = {}; m.type = ModuleType::EQ; m.label = "SpasiX Pro EQ";
+            m.bands[0] = { true, EqBand::LowCut, 70.0f, 0.0f, 0.707f, 2 };
+            add ("SpasiX Pro EQ", "8-band EQ you can SEE: the live sound, the other tracks behind it and where they fight - drag the points, or let the AI make room.", m);
+            m = {}; m.type = ModuleType::Multiband; m.label = "SpasiX Multiband";
+            add ("Multiband Compressor", "Three compressors in one: tames a boomy low end, a harsh middle or sharp highs - each on its own, the rest untouched.", m);
             return v;
         }();
         return fx;

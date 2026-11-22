@@ -52,6 +52,13 @@ namespace KnobHelp
             if (c.contains ("gain") || c == "low" || c == "high" || c.contains ("db")) return "How much this band is turned up (+) or down (-).\nExample: -2 to -3 dB around 300-400 Hz removes the 'boxy' laptop / room sound; +2 dB around 10 kHz adds air on your high notes.";
             if (c.contains ("q") || c.contains ("width")) return "How wide the change is. Narrow: surgical, fixes one ringing note. Wide: a gentle, musical tone change.";
         }
+        if (t == T::Multiband)
+        {
+            if (c.contains ("split")) return "Where the bands meet.\nLow / mid split: below it is the 'low' band (body, boom). Example: 150-250 Hz.\nMid / high split: above it is the 'high' band (air, sharpness). Example: 3-5 kHz.";
+            if (c.contains ("threshold")) return "From what level this band gets held down - ONLY this band, the rest of the sound stays as it is.\nLower: it works more often. Watch the graph: 2-4 dB on the loud parts is plenty.\nExample: a boomy acoustic guitar - lower the LOW threshold until the boom stops jumping out.";
+            if (c.contains ("ratio")) return "How strongly this band is held down when it gets loud.\n2:1 gentle and natural, 4:1 firm. Example: 3:1 on a harsh mid band of a loud singer.";
+            if (c.contains ("level")) return "Turns this band up or down after its compressor - like an EQ that only moves the whole band.\nExample: +1.5 dB on HIGH for more air once the harshness is under control.";
+        }
         if (t == T::PitchCorrect)
             return "Gentle tuning: nudges long notes to the nearest note, steps aside on runs and slides so your improvisations stay yours.\nHigher speed / amount: more modern, polished (too much = robotic). Lower: natural.";
         if (t == T::Saturation || t == T::Drive || t == T::Exciter)

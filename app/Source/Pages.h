@@ -4,6 +4,7 @@
 #include "InstrumentPanel.h"
 
 #include "TrackMixer.h"
+#include "MasterTools.h"
 #include "BusyOverlay.h"
 #include "PlacementCoach.h"
 
@@ -462,7 +463,7 @@ private:
     void timerCallback() override;
     void aiMaster();
     void syncKnobs();
-    void visibilityChanged() override { if (isVisible()) syncKnobs(); }
+    void visibilityChanged() override { if (isVisible()) { syncKnobs(); tonal.autoRun(); widthView.sync(); } }
 
     AudioEngine& engine;
     juce::ComboBox target, templateBox;
@@ -499,6 +500,13 @@ private:
     juce::ProgressBar progressBar { progress };
     juce::Label result, summary;
     TrackMixer mixer { engine };
+    // SpasiX Master: tonal balance, stereo width per band + limiter meters, each track; and a reference song
+    MasterTools::TonalView tonal { engine };
+    MasterTools::WidthView widthView { engine };
+    MasterTools::ReferenceBar reference { engine };
+    juce::TextButton tabTonal { "TONAL BALANCE" }, tabWidth { "WIDTH & LIMITER" }, tabTracks { "EACH TRACK" };
+    int rightTab = 0;
+    void showRightTab (int t);
     juce::Rectangle<int> left, right, summaryBox, mixerBox;
     bool busy = false;
 };

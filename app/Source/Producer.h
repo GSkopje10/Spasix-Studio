@@ -6,6 +6,7 @@
 #include "spasix/SongPolish.h"
 #include "spasix/ToneMatch.h"
 #include "spasix/Detect.h"
+#include "MixAssistant.h"
 #include "Styles.h"
 
 /** The AI Producer: one click (or none - hands-free) from a dry take to a finished, exported song.
@@ -277,6 +278,16 @@ private:
                 onMessageThread ([this, number, &what] { const int i = indexOf (number); if (i >= 0) what = engine.organiseSession (i); });
                 if (what.isNotEmpty()) done.add ("Grouped like a console: " + what.upToFirstOccurrenceOf ("\n", false, false) + " - glue on each group, one shared room for the band");
             }
+            // the mix engineer's fixes: parts that fight, rumble, mud, harshness, placement (levels were set above)
+            if (! progress (0.71f, "Mix check: parts fighting for the same frequencies, rumble, placement...")) return "Stopped.";
+            const auto fixes = MixAssistant::analyse (engine, indexOf (number));
+            int applied = 0;
+            onMessageThread ([this, &fixes, &applied]
+            {
+                for (auto& f : fixes)
+                    if (f.apply && f.kind != MixAssistant::Kind::Level && f.kind != MixAssistant::Kind::Group) { f.apply (engine); ++applied; }
+            });
+            if (applied > 0) done.add ("Mix check: " + juce::String (applied) + (applied == 1 ? " fix" : " fixes") + " (EQ room between parts, rumble, placement) - see 'AI mix EQ' on the tracks");
         }
 
         // ---- 5. master

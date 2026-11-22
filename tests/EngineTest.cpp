@@ -442,6 +442,37 @@ int main()
             double liveE = 0; for (float v : live) liveE += (double) v * v;
             std::printf ("    live playback energy %.2f, vocals group peak %.3f\n", liveE, e.getGroupPeak ((int) spasix::Group::Vocals));
             CHECK (liveE > 1.0);
+
+            std::printf ("[16] pro effects in the chain: 8-band EQ + multiband on the bass, the analyser sees it live\n");
+            {
+                auto cs = e.getTrackSettings (4);   // the bass
+                cs = spasix::toRack (cs);
+                spasix::ModuleSettings eq; eq.type = spasix::ModuleType::EQ;
+                eq.bands[0] = { true, spasix::EqBand::LowCut, 30.0f, 0.0f, 0.707f, 4 };
+                eq.bands[6] = { true, spasix::EqBand::Notch, 55.0f, 0.0f, 2.0f, 1 };   // takes the bass note out
+                spasix::ModuleSettings mb; mb.type = spasix::ModuleType::Multiband;
+                cs.inserts = { eq, mb };
+                e.setTrackSettings (4, cs);
+                const auto withNotch = e.renderMix (take, nullptr);
+                bool finite = true; for (int i = 0; i < withNotch.getNumSamples(); i += 7) finite &= std::isfinite (withNotch.getSample (0, i));
+                const double bassNow = toneDb (withNotch.getReadPointer (0) + (int) fs, (int) fs, 55.0);
+                const double bassBefore = toneDb (drumsDown.getReadPointer (0) + (int) fs, (int) fs, 55.0);
+                std::printf ("    bass 55 Hz: %.1f dB -> notched %.1f dB, output finite: %s\n", bassBefore, bassNow, finite ? "yes" : "NO");
+                CHECK (finite);
+                CHECK (bassNow < bassBefore - 20.0);
+                e.setAnalyserTrack (4);
+                e.startPlayback();
+                run (e, 0.5, { 0.0, 0.0 });
+                std::vector<float> pre, post;
+                e.copyAnalyser (false, pre, 4096);
+                e.copyAnalyser (true, post, 4096);
+                e.stop();
+                const auto sp = spasix::spectrumOf (pre.data(), (int) pre.size(), fs), sq = spasix::spectrumOf (post.data(), (int) post.size(), fs);
+                std::printf ("    analyser at 55 Hz: before the effects %.1f dB, after %.1f dB\n", sp.at (55.0f), sq.at (55.0f));
+                CHECK (sp.at (55.0f) > sq.at (55.0f) + 15.0f);
+                const auto spec = e.trackSpectrum (take, 4);
+                CHECK (spec.at (55.0f) > spec.at (2000.0f) + 30.0f);   // the bass file lives low
+            }
         }
         e.getSongFolder().deleteRecursively();
         dir.deleteRecursively();

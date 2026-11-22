@@ -3,6 +3,7 @@
 #include "Dynamics.h"
 #include "Effects.h"
 
+#include <array>
 #include <vector>
 
 namespace spasix
@@ -23,6 +24,10 @@ struct MasterSettings
     float brightness = 0.0f;    // -1..1 tilt EQ
     float lowEnd     = 0.0f;    // -1..1 low shelf
     float width      = 1.1f;    // 0..2 stereo width (1 = unchanged)
+    // Ozone-style extras (neutral by default: older songs sound exactly the same)
+    float lowMid     = 0.0f;    // -1..1 bell around 300 Hz: mud / body
+    float presence   = 0.0f;    // -1..1 bell around 3 kHz: clarity of the words
+    std::array<float, 3> bandWidth { 1.0f, 1.0f, 1.0f };   // stereo width per band: lows (<200 Hz), mids, highs (>4 kHz)
 };
 
 /** Stereo master bus: tone -> glue compression -> saturation -> width -> limiter. */
@@ -36,12 +41,17 @@ public:
     void process (float* l, float* r, int n) noexcept;
     int  getLatencySamples() const { return limiter.getLatencySamples(); }
     float getGainReductionDb() const { return glueComp.getGainReductionDb() + limiter.getGainReductionDb(); }
+    float getGlueDb() const    { return glueComp.getGainReductionDb(); }
+    float getLimiterDb() const { return limiter.getGainReductionDb(); }
 
 private:
     MasterSettings settings;
     double fs = 48000.0;
     float inputGain = 1.0f;
-    Biquad lowL, lowR, highL, highR, subL, subR;
+    Biquad lowL, lowR, highL, highR, subL, subR, mudL, mudR, presL, presR;
+    // stereo width per band: the side signal split in three (Linkwitz-Riley), each scaled
+    std::array<Biquad, 2> sLoLp, sLoHp, sHiLp, sHiHp, sApLp, sApHp;
+    bool bandWidthOn = false;
     Compressor glueComp;
     Saturator satL, satR;
     Limiter limiter;

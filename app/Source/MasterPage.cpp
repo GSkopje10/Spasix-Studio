@@ -72,6 +72,24 @@ void LoudnessView::paint (juce::Graphics& g)
 
 MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
 {
+    // ---- SpasiX Master tools (right side): three tabs + a reference song
+    tabTonal.setTooltip ("Your song's sound from the deep lows to the air, against released songs of its style - and one click to match.");
+    tabWidth.setTooltip ("Stereo width per band (tight bass, open highs) and the glue / limiter meters.");
+    tabTracks.setTooltip ("Volume, reverb and tone of each track, right here.");
+    for (auto* b : { &tabTonal, &tabWidth, &tabTracks })
+    {
+        b->setClickingTogglesState (false);
+        b->setWantsKeyboardFocus (false);
+        addAndMakeVisible (b);
+    }
+    tabTonal.onClick = [this] { showRightTab (0); };
+    tabWidth.onClick = [this] { showRightTab (1); };
+    tabTracks.onClick = [this] { showRightTab (2); };
+    tonal.onChanged = [this] { syncKnobs(); };
+    addChildComponent (tonal);
+    addChildComponent (widthView);
+    addAndMakeVisible (reference);
+
     for (auto t : { MasterTarget::Spotify, MasterTarget::AppleMusic, MasterTarget::YouTube, MasterTarget::SocialMedia, MasterTarget::Loud, MasterTarget::Custom })
         target.addItem (t == MasterTarget::Custom ? juce::String ("Your own loudness (set the Loudness knob)") : juce::String (toString (t)), (int) t + 1);
     target.setSelectedId ((int) MasterTarget::Spotify + 1, juce::dontSendNotification);
@@ -615,7 +633,7 @@ void MasterPage::paint (juce::Graphics& g)
     Theme::drawPanel (g, left.toFloat(), "Mastering chain", Theme::gold);
     Theme::drawPanel (g, right.toFloat(), "Loudness", Theme::violet);
     if (summaryBox.getHeight() > 70) Theme::drawPanel (g, summaryBox.toFloat(), "What's on your song", Theme::green);
-    Theme::drawPanel (g, mixerBox.toFloat(), "Each track - separately", Theme::gold);
+    Theme::drawPanel (g, mixerBox.toFloat(), "SpasiX Master tools", Theme::gold);
 }
 
 void MasterPage::resized()
@@ -676,14 +694,24 @@ void MasterPage::resized()
 
     auto rr = right.reduced (20, 14);
     rr.removeFromTop (34);
-    meter.setBounds (rr.removeFromTop (juce::jmin (220, rr.getHeight() / 3)));
-    rr.removeFromTop (14);
+    meter.setBounds (rr.removeFromTop (juce::jmin (180, rr.getHeight() / 4)));
+    rr.removeFromTop (10);
+    reference.setBounds (rr.removeFromTop (32));
+    rr.removeFromTop (10);
     {
-        // vocal and guitar, separately: volume, reverb, tone
-        const int h = juce::jmin (mixer.preferredHeight(), rr.getHeight() / 2);
-        mixerBox = rr.removeFromTop (h + 34).expanded (14, 0);
-        mixer.setBounds (rr.getX(), mixerBox.getY() + 32, rr.getWidth(), h);
+        // SpasiX Master tools: tonal balance / width & limiter / each track
+        const int h = juce::jmax (220, rr.getHeight() - 78 - 50);
+        mixerBox = rr.removeFromTop (h).expanded (14, 0);
+        auto box = mixerBox.reduced (14, 0).withTrimmedTop (36).withTrimmedBottom (10);
+        auto tabs = box.removeFromTop (30);
+        const int tw = juce::jmin (190, tabs.getWidth() / 3 - 6);
+        for (auto* b : { &tabTonal, &tabWidth, &tabTracks }) { b->setBounds (tabs.removeFromLeft (tw)); tabs.removeFromLeft (6); }
+        box.removeFromTop (8);
+        tonal.setBounds (box);
+        widthView.setBounds (box);
+        mixer.setBounds (box.withHeight (juce::jmin (box.getHeight(), mixer.preferredHeight())));
         rr.removeFromTop (12);
+        showRightTab (rightTab);
     }
     {
         // where the files go - here, with room to read it
@@ -697,6 +725,21 @@ void MasterPage::resized()
     }
     result.setBounds (rr);
     overlay.setBounds (getLocalBounds());
+}
+
+void MasterPage::showRightTab (int t)
+{
+    rightTab = t;
+    tonal.setVisible (t == 0);
+    widthView.setVisible (t == 1);
+    mixer.setVisible (t == 2);
+    int i = 0;
+    for (auto* b : { &tabTonal, &tabWidth, &tabTracks })
+    {
+        const bool on = i++ == t;
+        b->setColour (juce::TextButton::buttonColourId, on ? Theme::gold.darker (0.3f) : Theme::bg1);
+        b->setColour (juce::TextButton::textColourOffId, on ? Theme::textOn (Theme::gold.darker (0.3f)) : Theme::text);
+    }
 }
 
 void MasterPage::syncSaveWhere()

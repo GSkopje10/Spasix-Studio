@@ -503,6 +503,7 @@ void PoolPage::togglePreview (const juce::File& f)
     auto* eng = &engine;
     juce::Thread::launch ([safe, eng, f]
     {
+        eng->setPreviewGainDb (0.0f);   // the Pool plays files as they are
         const auto err = eng->previewFile (f);
         juce::MessageManager::callAsync ([safe, f, err]
         {

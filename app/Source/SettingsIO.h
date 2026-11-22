@@ -25,7 +25,7 @@ namespace SettingsIO
         for (auto& band : m.bands)
         {
             auto bo = obj();
-            set (bo, "on", band.on); set (bo, "kind", (int) band.kind); set (bo, "freq", band.freq); set (bo, "gain", band.gainDb); set (bo, "q", band.q);
+            set (bo, "on", band.on); set (bo, "kind", (int) band.kind); set (bo, "freq", band.freq); set (bo, "gain", band.gainDb); set (bo, "q", band.q); set (bo, "slope", band.slope);
             bands.add (bo);
         }
         set (o, "bands", bands);
@@ -41,6 +41,14 @@ namespace SettingsIO
         set (o, "drive", m.drive); set (o, "freq", m.freqHz); set (o, "reso", m.resonance); set (o, "fKind", m.filterKind);
         set (o, "bits", m.bits); set (o, "down", m.downsample); set (o, "label", juce::String (m.label));
         set (o, "gThr", m.gate.thresholdDb); set (o, "gRange", m.gate.rangeDb); set (o, "ceil", m.ceilingDb); set (o, "width", m.width);
+        set (o, "listen", m.listen); set (o, "mbLo", m.mbLowHz); set (o, "mbHi", m.mbHighHz);
+        for (int k = 0; k < 3; ++k)
+        {
+            const juce::String p = "mb" + juce::String (k);
+            set (o, (p + "Thr").toRawUTF8(), m.mb[(size_t) k].thresholdDb); set (o, (p + "Ratio").toRawUTF8(), m.mb[(size_t) k].ratio);
+            set (o, (p + "Att").toRawUTF8(), m.mb[(size_t) k].attackMs); set (o, (p + "Rel").toRawUTF8(), m.mb[(size_t) k].releaseMs);
+            set (o, (p + "Gain").toRawUTF8(), m.mbGainDb[(size_t) k]);
+        }
         set (o, "tKey", m.tuneKey); set (o, "tScale", m.tuneScale); set (o, "tSpeed", m.tuneSpeed); set (o, "tAmount", m.tuneAmount);
         return o;
     }
@@ -50,12 +58,12 @@ namespace SettingsIO
         spasix::ModuleSettings m;
         m.type = (spasix::ModuleType) i (o, "type", 0); m.bypass = b (o, "bypass", false); m.mix = f (o, "mix", 1); m.outputDb = f (o, "out", 0);
         if (auto* arr = o["bands"].getArray())
-            for (int k = 0; k < juce::jmin (4, arr->size()); ++k)
+            for (int k = 0; k < juce::jmin (spasix::maxEqBands, arr->size()); ++k)
             {
                 const var& bo = arr->getReference (k);
                 auto& band = m.bands[(size_t) k];
                 band.on = b (bo, "on", false); band.kind = (spasix::EqBand::Kind) i (bo, "kind", 2);
-                band.freq = f (bo, "freq", 1000); band.gainDb = f (bo, "gain", 0); band.q = f (bo, "q", 1);
+                band.freq = f (bo, "freq", 1000); band.gainDb = f (bo, "gain", 0); band.q = f (bo, "q", 1); band.slope = i (bo, "slope", 1);
             }
         m.comp = { f (o, "cThr", -18), f (o, "cRatio", 3), f (o, "cKnee", 6), f (o, "cAtt", 10), f (o, "cRel", 120), f (o, "cMake", 0) };
         m.deEss = { f (o, "dsFreq", 6500), f (o, "dsThr", -30), f (o, "dsMax", 8) };
@@ -69,6 +77,15 @@ namespace SettingsIO
         m.gate.thresholdDb = f (o, "gThr", -50); m.gate.rangeDb = f (o, "gRange", 18); m.ceilingDb = f (o, "ceil", -1); m.width = f (o, "width", 1.5f);
         m.tuneKey = i (o, "tKey", -1); m.tuneScale = i (o, "tScale", 0); m.tuneSpeed = f (o, "tSpeed", 0.6f); m.tuneAmount = f (o, "tAmount", 0.6f);
         m.bits = f (o, "bits", 8); m.downsample = i (o, "down", 2); m.label = o["label"].toString().toStdString();
+        m.listen = b (o, "listen", false); m.mbLowHz = f (o, "mbLo", 200); m.mbHighHz = f (o, "mbHi", 3000);
+        for (int k = 0; k < 3; ++k)
+        {
+            const juce::String p = "mb" + juce::String (k);
+            auto& c = m.mb[(size_t) k];
+            c.thresholdDb = f (o, (p + "Thr").toRawUTF8(), c.thresholdDb); c.ratio = f (o, (p + "Ratio").toRawUTF8(), c.ratio);
+            c.attackMs = f (o, (p + "Att").toRawUTF8(), c.attackMs); c.releaseMs = f (o, (p + "Rel").toRawUTF8(), c.releaseMs);
+            m.mbGainDb[(size_t) k] = f (o, (p + "Gain").toRawUTF8(), 0);
+        }
         return m;
     }
 
@@ -151,6 +168,8 @@ namespace SettingsIO
         auto o = obj();
         set (o, "target", (int) m.target); set (o, "custom", m.customLufs); set (o, "ceiling", m.ceilingDb); set (o, "glue", m.glue);
         set (o, "warmth", m.warmth); set (o, "bright", m.brightness); set (o, "low", m.lowEnd); set (o, "width", m.width);
+        set (o, "lowMid", m.lowMid); set (o, "presence", m.presence);
+        set (o, "wLow", m.bandWidth[0]); set (o, "wMid", m.bandWidth[1]); set (o, "wHigh", m.bandWidth[2]);
         return o;
     }
 
@@ -159,6 +178,8 @@ namespace SettingsIO
         spasix::MasterSettings m;
         m.target = (spasix::MasterTarget) i (o, "target", 0); m.customLufs = f (o, "custom", -14); m.ceilingDb = f (o, "ceiling", -1);
         m.glue = f (o, "glue", 0.5f); m.warmth = f (o, "warmth", 0.2f); m.brightness = f (o, "bright", 0); m.lowEnd = f (o, "low", 0); m.width = f (o, "width", 1.1f);
+        m.lowMid = f (o, "lowMid", 0); m.presence = f (o, "presence", 0);
+        m.bandWidth = { f (o, "wLow", 1), f (o, "wMid", 1), f (o, "wHigh", 1) };
         return m;
     }
 }

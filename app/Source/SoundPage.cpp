@@ -1,4 +1,6 @@
 #include "SoundPage.h"
+#include "ProEq.h"
+#include "ProDynamics.h"
 #include "KnobHelp.h"
 #include "MixSummary.h"
 #include "SettingsIO.h"
@@ -40,6 +42,7 @@ namespace
             case ModuleType::Drive:      return Theme::red;
             case ModuleType::Gate:
             case ModuleType::Limiter:    return Theme::gold.withAlpha (0.75f);
+            case ModuleType::Multiband:  return Theme::amber;
             case ModuleType::Bitcrusher:
             case ModuleType::Filter:     return Theme::textDim;
         }
@@ -355,7 +358,7 @@ public:
         : value (m), commit (std::move (commitFn)), remove (std::move (removeFn))
     {
         on.setToggleState (! m.bypass, juce::dontSendNotification);
-        on.onClick = [this] { value.bypass = ! on.getToggleState(); commit (value); repaint(); };
+        on.onClick = [this] { value.bypass = ! on.getToggleState(); commit (value); if (proEq) proEq->setValue (value); repaint(); };
         on.setTooltip ("Switch just this effect on / off while the song plays - hear exactly what it does.");
         removeButton.onClick = [this] { if (remove) remove(); };
         removeButton.setTooltip ("Remove this effect");
@@ -374,7 +377,68 @@ public:
         }
     }
 
-    int preferredWidth() const { return 30 + juce::jmax (2, knobs.size()) * 86; }
+    /** The pro screens: the EQ you see, the dynamics graphs (they need to know the track and where the effect sits). */
+    void attach (AudioEngine& engine, int track, int moduleIndex)
+    {
+        if (track < 0) return;
+        if (value.type == ModuleType::EQ)
+        {
+            proEq = std::make_unique<ProEqView> (engine, track, value, [this] (const ModuleSettings& m)
+            {
+                value = m; commit (value);
+                if (bigEq != nullptr) if (auto* v = dynamic_cast<ProEqView*> (bigEq->getContentComponent())) v->setValue (m);
+            });
+            proEq->onOpenBig = [this, &engine, track] { openBigEq (engine, track); };
+            addAndMakeVisible (*proEq);
+        }
+        else if (value.type == ModuleType::Compressor || value.type == ModuleType::Limiter || value.type == ModuleType::DeEsser || value.type == ModuleType::Multiband)
+        {
+            graph = std::make_unique<DynamicsGraph> (engine, track, moduleIndex, [this] { return value; });
+            addAndMakeVisible (*graph);
+        }
+        if (value.type == ModuleType::DeEsser)
+        {
+            listen.setToggleState (value.listen, juce::dontSendNotification);
+            listen.setTooltip ("Hear ONLY the 's', 'sh' and 't' sounds the de-esser works on - find the right frequency, then switch it off.");
+            listen.onClick = [this] { value.listen = listen.getToggleState(); commit (value); };
+            addAndMakeVisible (listen);
+        }
+        resized();
+    }
+
+    /** The Pro EQ in its own big window (like FabFilter's panel) - in sync with the small one on the card. */
+    void openBigEq (AudioEngine& engine, int track)
+    {
+        if (bigEq != nullptr) { bigEq->toFront (true); return; }
+        struct Win : public juce::DocumentWindow
+        {
+            Win (const juce::String& t, std::function<void()> closeFn) : DocumentWindow (t, Theme::bg1, DocumentWindow::closeButton), onClose (std::move (closeFn)) {}
+            void closeButtonPressed() override { if (onClose) onClose(); }
+            std::function<void()> onClose;
+        };
+        juce::Component::SafePointer<ModuleCard> safe (this);
+        auto* w = new Win ("SpasiX Pro EQ  -  " + engine.getTakes()[juce::jmax (0, engine.getSelectedTake())].trackNames[track], [safe]
+        {
+            if (safe != nullptr) juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->bigEq = nullptr; });
+        });
+        auto* view = new ProEqView (engine, track, value, [safe] (const ModuleSettings& m)
+        {
+            if (safe == nullptr) return;
+            safe->value = m; safe->commit (safe->value);
+            if (safe->proEq) safe->proEq->setValue (m);
+        });
+        view->setBigButtonVisible (false);
+        view->setSize (1180, 620);
+        w->setUsingNativeTitleBar (true);
+        w->setContentOwned (view, true);
+        w->setResizable (true, true);
+        w->setResizeLimits (700, 380, 3000, 2000);
+        w->centreWithSize (w->getWidth(), w->getHeight());
+        w->setVisible (true);
+        bigEq.reset (w);
+    }
+
+    int preferredWidth() const { return proEq || graph ? 4000 : 30 + juce::jmax (2, knobs.size()) * 86; }
 
     void paint (juce::Graphics& g) override
     {
@@ -402,10 +466,18 @@ public:
         on.setBounds (top.removeFromLeft (30));
         removeButton.setBounds (top.removeFromRight (28));
         r.removeFromTop (4);
+        if (proEq) { proEq->setBounds (r); return; }
+        if (listen.isVisible()) listen.setBounds (top.removeFromRight (260).reduced (8, 0));
         const int n = knobs.size();
-        if (n == 0) return;
-        const int kw = r.getWidth() / n;   // one row: every knob full size
-        for (int i = 0; i < n; ++i) knobs[i]->setBounds (r.getX() + i * kw, r.getY(), kw, juce::jmin (r.getHeight(), 130));
+        if (n > 0)
+        {
+            // one row: every knob full size (a narrower row when a graph shares the space)
+            const int kh = graph ? juce::jmin (r.getHeight() / 2, 118) : juce::jmin (r.getHeight(), 130);
+            const int kw = juce::jmin (graph ? 120 : 4000, r.getWidth() / n);
+            for (int i = 0; i < n; ++i) knobs[i]->setBounds (r.getX() + i * kw, r.getY(), kw, kh);
+            r.removeFromTop (kh + 4);
+        }
+        if (graph) graph->setBounds (r);
     }
 
     static std::vector<KnobDef> defsFor (const ModuleSettings& m)
@@ -414,17 +486,16 @@ public:
         switch (m.type)
         {
             case ModuleType::EQ:
-                for (int b = 0; b < 4; ++b)
+                return d;   // the Pro EQ screen: points you drag on the live picture of the sound
+            case ModuleType::Multiband:
+                d.push_back ({ "Low / mid split", 60, 800, 1, " Hz", [] (const ModuleSettings& s) { return (double) s.mbLowHz; }, [] (ModuleSettings& s, double v) { s.mbLowHz = (float) v; }, 200 });
+                d.push_back ({ "Mid / high split", 1000, 10000, 10, " Hz", [] (const ModuleSettings& s) { return (double) s.mbHighHz; }, [] (ModuleSettings& s, double v) { s.mbHighHz = (float) v; }, 3000 });
+                for (int k = 0; k < 3; ++k)
                 {
-                    const auto kind = m.bands[(size_t) b].kind;
-                    const juce::String name = kind == EqBand::LowCut ? "Low cut" : kind == EqBand::HighCut ? "High cut" : kind == EqBand::LowShelf ? "Low"
-                                            : kind == EqBand::HighShelf ? "High" : "Band " + juce::String (b + 1);
-                    if (! m.bands[(size_t) b].on && b > 0 && std::abs (m.bands[(size_t) b].gainDb) < 0.01f) continue;
-                    d.push_back ({ name + " Hz", 20, 20000, 1, "", [b] (const ModuleSettings& s) { return (double) s.bands[(size_t) b].freq; },
-                                   [b] (ModuleSettings& s, double v) { s.bands[(size_t) b].freq = (float) v; s.bands[(size_t) b].on = true; }, 1000 });
-                    if (kind != EqBand::LowCut && kind != EqBand::HighCut)
-                        d.push_back ({ name + " dB", -12, 12, 0.1, "", [b] (const ModuleSettings& s) { return (double) s.bands[(size_t) b].gainDb; },
-                                       [b] (ModuleSettings& s, double v) { s.bands[(size_t) b].gainDb = (float) v; s.bands[(size_t) b].on = true; } });
+                    const juce::String nm = k == 0 ? "Low" : k == 1 ? "Mid" : "High";
+                    d.push_back ({ nm + " threshold", -50, 0, 0.5, " dB", [k] (const ModuleSettings& s) { return (double) s.mb[(size_t) k].thresholdDb; }, [k] (ModuleSettings& s, double v) { s.mb[(size_t) k].thresholdDb = (float) v; } });
+                    d.push_back ({ nm + " ratio", 1, 8, 0.1, ":1", [k] (const ModuleSettings& s) { return (double) s.mb[(size_t) k].ratio; }, [k] (ModuleSettings& s, double v) { s.mb[(size_t) k].ratio = (float) v; } });
+                    d.push_back ({ nm + " level", -12, 12, 0.1, " dB", [k] (const ModuleSettings& s) { return (double) s.mbGainDb[(size_t) k]; }, [k] (ModuleSettings& s, double v) { s.mbGainDb[(size_t) k] = (float) v; } });
                 }
                 break;
             case ModuleType::Compressor:
@@ -524,6 +595,10 @@ private:
     juce::ToggleButton on;
     juce::TextButton removeButton { "X" };
     juce::OwnedArray<Knob> knobs;
+    std::unique_ptr<juce::DocumentWindow> bigEq;   // the big Pro EQ window (its view only reaches the card through a SafePointer)
+    std::unique_ptr<ProEqView> proEq;
+    std::unique_ptr<DynamicsGraph> graph;
+    juce::ToggleButton listen { "Listen to the 's' sounds only" };
 };
 
 // ======================================================================= page
@@ -651,6 +726,11 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     addChildComponent (overlay);
     checkButton.setTooltip ("The AI listens to your take: pitch, timing, level, noise - and tells you what to redo.");
     checkButton.onClick = [this] { if (onAICheck) onAICheck(); };
+    mixAssistButton.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.35f));
+    mixAssistButton.setTooltip ("Listens to every track like a mix engineer: parts fighting for the same frequencies, rumble, mud, harshness, "
+                                "levels, everything stacked in the centre - and suggests the fixes, each with the reason. You tick what to apply.");
+    mixAssistButton.onClick = [this] { runMixAssistant(); };
+    addAndMakeVisible (mixAssistButton);
     importButton.setColour (juce::TextButton::buttonColourId, Theme::goldDeep.darker (0.2f));
     importButton.onClick = [this] { importSong(); };
 
@@ -1065,6 +1145,7 @@ void SoundPage::rebuildModules()
                 const auto rk = cur;
                 juce::MessageManager::callAsync ([this, r, rk] { setRack (r, rk, editedName (rackNameOf (r))); });   // not from inside the card being deleted
             }));
+        if (r.track >= 0) card->attach (engine, r.track, i);
         moduleHolder.addAndMakeVisible (card);
     }
     // the effect tabs: "1  Mic clean-up EQ", "2  Leveler"... in the order the signal passes them
@@ -1075,7 +1156,7 @@ void SoundPage::rebuildModules()
         auto* b = moduleTabs.add (new juce::TextButton (juce::String (i + 1) + "   " + moduleTitle (rack[(size_t) i]) + (rack[(size_t) i].bypass ? "  (off)" : "")));
         b->setTooltip ("Show this effect's controls");
         b->setWantsKeyboardFocus (false);
-        b->onClick = [this, i] { shownModule = i; showPlugins = false; layoutModules(); };
+        b->onClick = [this, i] { shownModule = i; showPlugins = false; resized(); };
         addAndMakeVisible (b);
     }
     layoutModules();
@@ -1089,6 +1170,59 @@ void SoundPage::setProMode (bool pro)
     // what you see is what you hear: the pro plugins page plays your plugins, the SpasiX page plays SpasiX
     engine.setPluginSound (pro && selected.valid() && selected.track >= 0 && engine.getNumPlugins (selected.track) > 0);
     resized();
+}
+
+bool SoundPage::showingProView()
+{
+    if (showGroups || showPlugins || ! selected.valid() || selected.track < 0 || songMode) return false;
+    const auto rack = rackOf (selected);
+    if (shownModule < 0 || shownModule >= (int) rack.size()) return false;
+    const auto t = rack[(size_t) shownModule].type;
+    return t == ModuleType::EQ || t == ModuleType::Compressor || t == ModuleType::Limiter || t == ModuleType::DeEsser || t == ModuleType::Multiband;
+}
+
+void SoundPage::runMixAssistant()
+{
+    const int take = engine.getSelectedTake();
+    if (take < 0 || take >= engine.getTakes().size() || engine.getTakes()[take].trackFiles.isEmpty())
+    {
+        setStatus ("Open a take with recorded tracks first.", Theme::amber);
+        return;
+    }
+    engine.stop();
+    overlay.start ("AI mix assistant", false, true);
+    overlay.setProgress (0.0f, "Listening to every track: who fights with whom, rumble, mud, harshness, levels, placement...");
+    juce::Component::SafePointer<SoundPage> safe (this);
+    auto* eng = &engine;
+    juce::Thread::launch ([safe, eng, take]
+    {
+        auto list = MixAssistant::analyse (*eng, take);
+        juce::MessageManager::callAsync ([safe, list]
+        {
+            if (safe == nullptr) return;
+            safe->overlay.hideNow();
+            auto* panel = new MixAssistant::Panel (safe->engine, list, [safe] (const juce::String& msg)
+            {
+                if (safe == nullptr) return;
+                if (msg.isNotEmpty())
+                {
+                    safe->refreshAfterProducer();
+                    safe->setStatus (msg, Theme::green);
+                }
+                juce::Component* c = juce::Component::getCurrentlyModalComponent();
+                if (auto* dw = dynamic_cast<juce::DialogWindow*> (c)) dw->exitModalState (0);
+            });
+            juce::DialogWindow::LaunchOptions o;
+            o.content.setOwned (panel);
+            o.dialogTitle = "AI mix assistant";
+            o.dialogBackgroundColour = Theme::bg1;
+            o.escapeKeyTriggersCloseButton = true;
+            o.useNativeTitleBar = true;
+            o.resizable = true;
+            o.componentToCentreAround = safe.getComponent();
+            o.launchAsync();
+        });
+    });
 }
 
 void SoundPage::showGroupsPage()
@@ -2032,6 +2166,8 @@ void SoundPage::resized()
         checkButton.setVisible (! songMode);
         if (songMode) { importButton.setBounds (h.removeFromRight (220).reduced (0, 3)); h.removeFromRight (8); }
         else { checkButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
+        mixAssistButton.setVisible (! songMode);
+        if (! songMode) { mixAssistButton.setBounds (h.removeFromRight (180).reduced (0, 3)); h.removeFromRight (8); }
         bvButton.setVisible (false);   // the AI backing vocals / band are retired until our own production engine is ready
         levelButton.setVisible (! songMode);
         if (! songMode) { levelButton.setBounds (h.removeFromRight (170).reduced (0, 3)); h.removeFromRight (8); }
@@ -2061,7 +2197,9 @@ void SoundPage::resized()
     }
     const int tracksWant = 50 + lanes * 66;
     const int tracksMin = 50 + 60;
-    rackPanel = r.removeFromBottom (juce::jlimit (juce::jmin (360, r.getHeight() - tracksMin), r.getHeight() - tracksMin, r.getHeight() - tracksWant)).withTrimmedTop (4);
+    const bool pro = showingProView();
+    const int rackMin = pro ? juce::jmax (360, r.getHeight() * 62 / 100) : 360;   // an EQ / dynamics screen: the effects get the room, tracks go compact
+    rackPanel = r.removeFromBottom (juce::jlimit (juce::jmin (rackMin, r.getHeight() - tracksMin), r.getHeight() - tracksMin, r.getHeight() - tracksWant)).withTrimmedTop (4);
     tracksPanel = r.withTrimmedBottom (4);
     summaryPanel = {};
     summary.setVisible (false);       // the tracks show their presets themselves
@@ -2131,6 +2269,11 @@ void SoundPage::resized()
         if (! songMode) { saveVersion.setBounds (top.removeFromRight (170).reduced (0, 2)); top.removeFromRight (6); }
         rackTitle.setBounds (top);
         p.removeFromTop (4);
+        const bool proScreen = showingProView();
+        touchLabel.setVisible (! proScreen); suggestTouches.setVisible (! proScreen); suggestLabel.setVisible (! proScreen);
+        for (auto* t : touches) t->setVisible (! proScreen);
+        if (proScreen) for (auto& b : suggestButtons) b.setVisible (false);
+        if (! proScreen)
         {
             // modern touches: a row of ticks
             auto tr = p.removeFromTop (26);
@@ -2144,6 +2287,7 @@ void SoundPage::resized()
             suggestTouches.setEnabled (on);
             p.removeFromTop (4);
         }
+        if (! proScreen)
         {
             auto sr = p.removeFromTop (28);
             suggestLabel.setBounds (sr.removeFromLeft (juce::jmin (300, sr.getWidth() / 4)));

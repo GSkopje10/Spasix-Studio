@@ -28,12 +28,41 @@ const char* toString (ModuleType t)
         case ModuleType::Drive:      return "Drive";
         case ModuleType::Gate:       return "Gate";
         case ModuleType::Limiter:    return "Limiter";
+        case ModuleType::Multiband:  return "Multiband";
     }
     return "";
 }
 
+BiquadCoeffs eqBandCoeffs (const EqBand& band, double fs)
+{
+    switch (band.kind)
+    {
+        case EqBand::LowCut:    return BiquadCoeffs::highPass (fs, band.freq, std::max (0.3f, std::min (band.q, 2.0f)));
+        case EqBand::LowShelf:  return BiquadCoeffs::lowShelf (fs, band.freq, 0.7, band.gainDb);
+        case EqBand::Peak:      return BiquadCoeffs::peak (fs, band.freq, std::max (0.1f, band.q), band.gainDb);
+        case EqBand::HighShelf: return BiquadCoeffs::highShelf (fs, band.freq, 0.7, band.gainDb);
+        case EqBand::HighCut:   return BiquadCoeffs::lowPass (fs, band.freq, std::max (0.3f, std::min (band.q, 2.0f)));
+        case EqBand::Notch:     return BiquadCoeffs::notch (fs, band.freq, std::max (0.5f, band.q * 4.0f));
+    }
+    return {};
+}
+
+static int stagesOf (const EqBand& b)
+{
+    return (b.kind == EqBand::LowCut || b.kind == EqBand::HighCut) ? std::clamp (b.slope, 1, 4) : 1;
+}
+
+double eqResponseDb (const std::array<EqBand, maxEqBands>& bands, double fs, double hz)
+{
+    double db = 0.0;
+    for (auto& b : bands)
+        if (b.on) db += eqBandCoeffs (b, fs).magnitudeDb (fs, hz) * stagesOf (b);
+    return db;
+}
+
 void FxModule::prepare (double sampleRate, int maxBlock)
 {
+    for (int k = 0; k < 3; ++k) { bandL[k].assign ((size_t) maxBlock, 0.0f); bandR[k].assign ((size_t) maxBlock, 0.0f); mbComp[(size_t) k].prepare (sampleRate); }
     fs = sampleRate;
     for (auto* v : { &dryL, &dryR, &monoIn, &wetL, &wetR }) v->assign ((size_t) maxBlock, 0.0f);
     comp.prepare (fs);
@@ -57,23 +86,30 @@ void FxModule::configure()
     switch (s.type)
     {
         case ModuleType::EQ:
-            for (size_t b = 0; b < 4; ++b)
+            for (size_t b = 0; b < (size_t) maxEqBands; ++b)
             {
-                const auto& band = s.bands[b];
-                BiquadCoeffs c;
-                switch (band.kind)
-                {
-                    case EqBand::LowCut:    c = BiquadCoeffs::highPass (fs, band.freq, std::max (0.3f, std::min (band.q, 2.0f))); break;
-                    case EqBand::LowShelf:  c = BiquadCoeffs::lowShelf (fs, band.freq, 0.7, band.gainDb); break;
-                    case EqBand::Peak:      c = BiquadCoeffs::peak (fs, band.freq, std::max (0.1f, band.q), band.gainDb); break;
-                    case EqBand::HighShelf: c = BiquadCoeffs::highShelf (fs, band.freq, 0.7, band.gainDb); break;
-                    case EqBand::HighCut:   c = BiquadCoeffs::lowPass (fs, band.freq, std::max (0.3f, std::min (band.q, 2.0f))); break;
-                }
-                for (auto& ch : eq[b]) ch.setCoeffs (c);
+                const auto c = eqBandCoeffs (s.bands[b], fs);
+                for (auto& stage : eq[b]) for (auto& ch : stage) ch.setCoeffs (c);
             }
             break;
+        case ModuleType::Multiband:
+        {
+            const double lo = std::clamp ((double) s.mbLowHz, 40.0, 1000.0), hi = std::clamp ((double) s.mbHighHz, lo * 2.0, 12000.0);
+            for (auto& st : xLowLp)  for (auto& ch : st) ch.setCoeffs (BiquadCoeffs::lowPass (fs, lo, 0.7071));
+            for (auto& st : xLowHp)  for (auto& ch : st) ch.setCoeffs (BiquadCoeffs::highPass (fs, lo, 0.7071));
+            for (auto& st : xHighLp) for (auto& ch : st) ch.setCoeffs (BiquadCoeffs::lowPass (fs, hi, 0.7071));
+            for (auto& st : xHighHp) for (auto& ch : st) ch.setCoeffs (BiquadCoeffs::highPass (fs, hi, 0.7071));
+            // the low band passes the high crossover's all-pass, so the three bands add back up flat
+            for (auto& st : xLowAp1) for (auto& ch : st) ch.setCoeffs (BiquadCoeffs::lowPass (fs, hi, 0.7071));
+            for (auto& st : xLowAp2) for (auto& ch : st) ch.setCoeffs (BiquadCoeffs::highPass (fs, hi, 0.7071));
+            for (int k = 0; k < 3; ++k) mbComp[(size_t) k].setParams (s.mb[(size_t) k]);
+            break;
+        }
         case ModuleType::Compressor: comp.setParams (s.comp); break;
-        case ModuleType::DeEsser:    deEssL.setParams (s.deEss); deEssR.setParams (s.deEss); break;
+        case ModuleType::DeEsser:
+            deEssL.setParams (s.deEss); deEssR.setParams (s.deEss);
+            for (auto& b : listenBp) b.setCoeffs (BiquadCoeffs::highPass (fs, s.deEss.frequencyHz * 0.85, 0.707));
+            break;
         case ModuleType::Reverb:     reverb.setParams (s.reverb); break;
         case ModuleType::Delay:
         {
@@ -129,18 +165,64 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
     switch (s.type)
     {
         case ModuleType::EQ:
-            for (size_t b = 0; b < 4; ++b)
+            for (size_t b = 0; b < (size_t) maxEqBands; ++b)
                 if (s.bands[b].on)
-                    for (int i = 0; i < n; ++i) { l[i] = eq[b][0].process (l[i]); r[i] = eq[b][1].process (r[i]); }
+                    for (int st = 0; st < stagesOf (s.bands[b]); ++st)
+                    {
+                        auto& f = eq[b][(size_t) st];
+                        for (int i = 0; i < n; ++i) { l[i] = f[0].process (l[i]); r[i] = f[1].process (r[i]); }
+                    }
             break;
 
         case ModuleType::Compressor:
             comp.processStereo (l, r, n);
+            meter = comp.getGainReductionDb();
             break;
 
         case ModuleType::DeEsser:
             for (int i = 0; i < n; ++i) { l[i] = deEssL.processSample (l[i]); r[i] = deEssR.processSample (r[i]); }
+            meter = std::max (deEssL.getReductionDb(), deEssR.getReductionDb());
+            if (s.listen)
+            {
+                // hear only what it works on: the 's' band of the voice (louder while it is cutting)
+                for (int i = 0; i < n; ++i) { l[i] = listenBp[0].process (dryL[(size_t) i]); r[i] = listenBp[1].process (dryR[(size_t) i]); }
+                return;
+            }
             break;
+
+        case ModuleType::Multiband:
+        {
+            if ((int) bandL[0].size() < n) return;
+            for (int i = 0; i < n; ++i)
+            {
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float x = ch == 0 ? l[i] : r[i];
+                    float low = xLowLp[1][(size_t) ch].process (xLowLp[0][(size_t) ch].process (x));
+                    const float rest = xLowHp[1][(size_t) ch].process (xLowHp[0][(size_t) ch].process (x));
+                    const float mid = xHighLp[1][(size_t) ch].process (xHighLp[0][(size_t) ch].process (rest));
+                    const float high = xHighHp[1][(size_t) ch].process (xHighHp[0][(size_t) ch].process (rest));
+                    low = xLowAp1[1][(size_t) ch].process (xLowAp1[0][(size_t) ch].process (low)) + xLowAp2[1][(size_t) ch].process (xLowAp2[0][(size_t) ch].process (low));
+                    (ch == 0 ? bandL : bandR)[0][(size_t) i] = low;
+                    (ch == 0 ? bandL : bandR)[1][(size_t) i] = mid;
+                    (ch == 0 ? bandL : bandR)[2][(size_t) i] = high;
+                }
+            }
+            for (int k = 0; k < 3; ++k)
+            {
+                mbComp[(size_t) k].processStereo (bandL[k].data(), bandR[k].data(), n);
+                meterBand[(size_t) k] = mbComp[(size_t) k].getGainReductionDb();
+            }
+            const float g0 = dbToGain (s.mbGainDb[0]), g1 = dbToGain (s.mbGainDb[1]), g2 = dbToGain (s.mbGainDb[2]);
+            for (int i = 0; i < n; ++i)
+            {
+                // Linkwitz-Riley 4th order: the bands are in phase and add back up flat (an all-pass)
+                l[i] = g0 * bandL[0][(size_t) i] + g1 * bandL[1][(size_t) i] + g2 * bandL[2][(size_t) i];
+                r[i] = g0 * bandR[0][(size_t) i] + g1 * bandR[1][(size_t) i] + g2 * bandR[2][(size_t) i];
+            }
+            meter = std::max ({ meterBand[0].load(), meterBand[1].load(), meterBand[2].load() });
+            break;
+        }
 
         case ModuleType::DynamicEQ:
             dynEq.processStereo (l, r, n);
@@ -246,6 +328,7 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
         case ModuleType::Limiter:
         {
             limiter.process (l, r, n);
+            meter = limiter.getGainReductionDb();
             break;
         }
 

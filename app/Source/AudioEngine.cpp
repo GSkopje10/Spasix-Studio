@@ -3285,6 +3285,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 monitorStrips[(size_t) t].process (scratch.getReadPointer (t), mixL, mixR, numSamples);
                 trackPeak[(size_t) t] = monitorStrips[(size_t) t].getPeak();
             }
+            else if ((playing || monitorFx) && t == analyserTrack.load() && numSamples <= (int) stemTmpL.size())
+            {
+                // the track the Pro EQ is looking at: through its strip on its own, into the analyser, then into the mix
+                std::fill (stemTmpL.begin(), stemTmpL.begin() + numSamples, 0.0f);
+                std::fill (stemTmpR.begin(), stemTmpR.begin() + numSamples, 0.0f);
+                strips[(size_t) t].process (scratch.getReadPointer (t), stemTmpL.data(), stemTmpR.data(), numSamples);
+                writeAnalyser (scratch.getReadPointer (t), stemTmpL.data(), stemTmpR.data(), numSamples);
+                juce::FloatVectorOperations::add (outL, stemTmpL.data(), numSamples);
+                juce::FloatVectorOperations::add (outR, stemTmpR.data(), numSamples);
+                trackPeak[(size_t) t] = strips[(size_t) t].getPeak();
+                trackGr[(size_t) t] = strips[(size_t) t].getGainReductionDb();
+            }
             else if (playing || monitorFx)
             {
                 strips[(size_t) t].process (scratch.getReadPointer (t), outL, outR, numSamples);
@@ -3365,8 +3377,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         const int avail = (int) juce::jlimit (0LL, (long long) numSamples, (long long) previewBuf.getNumSamples() - pos);
         if (avail > 0)
         {
-            juce::FloatVectorOperations::copy (mixL, previewBuf.getReadPointer (0) + pos, avail);
-            juce::FloatVectorOperations::copy (mixR, previewBuf.getReadPointer (1) + pos, avail);
+            juce::FloatVectorOperations::copyWithMultiply (mixL, previewBuf.getReadPointer (0) + pos, previewGain.load(), avail);
+            juce::FloatVectorOperations::copyWithMultiply (mixR, previewBuf.getReadPointer (1) + pos, previewGain.load(), avail);
         }
         previewPos += numSamples;
         if (previewPos.load() >= previewBuf.getNumSamples()) { previewPlaying = false; previewPos = 0; }
@@ -3816,4 +3828,77 @@ juce::String AudioEngine::organiseSession (int takeIndex)
     sendChangeMessage();
     return juce::String (numT) + (numT == 1 ? " track" : " tracks") + " in " + juce::String (used) + (used == 1 ? " group" : " groups") + ":\n"
            + lines.joinIntoString ("\n") + "\n\nOne room for the whole band: ON - every part sounds like it was played in the same space.";
+}
+
+// ============================================================== analysers
+
+void AudioEngine::writeAnalyser (const float* pre, const float* postL, const float* postR, int n) noexcept
+{
+    int p = anaPos.load();
+    for (int i = 0; i < n; ++i)
+    {
+        anaPre[(size_t) p] = pre[i];
+        anaPost[(size_t) p] = 0.5f * (postL[i] + postR[i]);
+        if (++p >= analyserSize) p = 0;
+    }
+    anaPos = p;
+}
+
+void AudioEngine::copyAnalyser (bool post, std::vector<float>& out, int n) const
+{
+    n = juce::jlimit (0, analyserSize, n);
+    out.resize ((size_t) n);
+    const auto& src = post ? anaPost : anaPre;
+    int p = anaPos.load() - n;
+    if (p < 0) p += analyserSize;
+    for (int i = 0; i < n; ++i) { out[(size_t) i] = src[(size_t) p]; if (++p >= analyserSize) p = 0; }
+}
+
+float AudioEngine::getModuleMeterDb (int track, int module, int band) const
+{
+    if (track < 0 || track >= maxTracks) return 0.0f;
+    const juce::ScopedLock sl (lock);
+    return strips[(size_t) track].getModuleMeterDb (module, band);
+}
+
+spasix::Spectrum AudioEngine::trackSpectrum (int takeIndex, int track)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return {};
+    const auto& t = takes.getReference (takeIndex);
+    if (track < 0 || track >= t.trackFiles.size()) return {};
+    const auto f = t.trackFiles[track];
+    const auto key = f.getFullPathName() + "|" + juce::String (f.getLastModificationTime().toMilliseconds());
+    {
+        const juce::ScopedLock sl (spectrumLock);
+        if (auto it = spectrumCache.find (key); it != spectrumCache.end()) return it->second;
+    }
+    std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) };
+    if (r == nullptr) return {};
+    // up to 3 minutes is plenty to know where a part lives
+    const int len = (int) juce::jmin (r->lengthInSamples, (juce::int64) (r->sampleRate * 180.0));
+    juce::AudioBuffer<float> b (1, juce::jmax (1, len));
+    r->read (&b, 0, len, 0, true, false);
+    const auto sp = spasix::averageSpectrum (b.getReadPointer (0), len, r->sampleRate);
+    const juce::ScopedLock sl (spectrumLock);
+    spectrumCache[key] = sp;
+    return sp;
+}
+
+spasix::Spectrum AudioEngine::othersSpectrum (int takeIndex, int track)
+{
+    spasix::Spectrum sum;
+    if (takeIndex < 0 || takeIndex >= takes.size()) return sum;
+    std::vector<double> power ((size_t) spasix::Spectrum::bands, 0.0);
+    const int n = takes.getReference (takeIndex).trackFiles.size();
+    for (int i = 0; i < n; ++i)
+    {
+        if (i == track) continue;
+        const auto s = getTrackSettings (i);
+        if (s.mute) continue;
+        const auto sp = trackSpectrum (takeIndex, i);
+        const double g = std::pow (10.0, s.faderDb / 10.0);
+        for (int k = 0; k < spasix::Spectrum::bands; ++k) power[(size_t) k] += std::pow (10.0, sp.db[(size_t) k] / 10.0) * g;
+    }
+    for (int k = 0; k < spasix::Spectrum::bands; ++k) sum.db[(size_t) k] = (float) (10.0 * std::log10 (power[(size_t) k] + 1e-14));
+    return sum;
 }
