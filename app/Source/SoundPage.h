@@ -6,6 +6,7 @@
 #include "Timeline.h"
 #include "BusyOverlay.h"
 #include "PluginRack.h"
+#include "GroupMixer.h"
 
 /** The one place where sound is made: every track (or the imported song) with its effects chain,
     a preset browser to drag from (your sound, SpasiX, your Cubase presets, single effects),
@@ -148,9 +149,12 @@ private:
     int shownModule = 0;
     // the track's VST3 plugins (FabFilter, Waves...): the last tab
     PluginRack pluginRack { engine };
-    juce::TextButton pluginsTab { "Plugins" }, spasixMode { "SPASIX PRESETS & EFFECTS" }, proMode { "PRO PLUGINS  (FabFilter, Ozone, Waves...)" };
+    juce::TextButton pluginsTab { "Plugins" }, spasixMode { "SPASIX PRESETS & EFFECTS" }, proMode { "PRO PLUGINS  (FabFilter, Ozone, Waves...)" }, groupsMode { "GROUPS & ONE ROOM  (whole band)" };
     void setProMode (bool pro);
     bool showPlugins = false;
+    bool showGroups = false;
+    GroupMixer groupMixer { engine };
+    void showGroupsPage();
     juce::Rectangle<int> moduleTabArea;
     juce::TextButton addEffect { "+ Add effect" }, clearRack { "Remove all effects" }, saveVersion { "Save as version..." };
 

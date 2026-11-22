@@ -260,6 +260,25 @@ private:
             }
         }
 
+        // ---- 4b. a band (3 parts or more): groups and one shared room - unless you set your own already
+        ti = indexOf (number);
+        if (ti >= 0 && engine.getTakes()[ti].trackFiles.size() >= 3)
+        {
+            bool yours = engine.getRoomSettings().on;
+            for (int g = 0; g < spasix::numGroups; ++g)
+            {
+                const auto gs = engine.getGroupSettings (g);
+                yours |= gs.glue > 0.0f || gs.mute || gs.solo || std::abs (gs.faderDb) > 0.01f;
+            }
+            if (! yours)
+            {
+                if (! progress (0.70f, "Grouping your band: vocals, guitars, drums... and one shared room")) return "Stopped.";
+                juce::String what;
+                onMessageThread ([this, number, &what] { const int i = indexOf (number); if (i >= 0) what = engine.organiseSession (i); });
+                if (what.isNotEmpty()) done.add ("Grouped like a console: " + what.upToFirstOccurrenceOf ("\n", false, false) + " - glue on each group, one shared room for the band");
+            }
+        }
+
         // ---- 5. master
         if (! progress (0.72f, "Mastering: loudness, tone, glue, width...")) return "Stopped.";
         ti = indexOf (number);

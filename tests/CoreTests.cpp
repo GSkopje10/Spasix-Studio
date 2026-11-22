@@ -1,3 +1,4 @@
+#include "spasix/Groups.h"
 #include <algorithm>
 // Core engine tests - no framework needed, run with ctest or directly.
 
@@ -90,6 +91,75 @@ static void test (const char* name, const std::function<void()>& fn)
 
 int main()
 {
+    test ("groups: every kind of track lands in its own group bus", []
+    {
+        CHECK (groupOf (SourceType::Vocal) == Group::Vocals);
+        CHECK (groupOf (SourceType::BackingVocal) == Group::BackingVocals);
+        CHECK (groupOf (SourceType::AcousticGuitarMic) == Group::Guitars);
+        CHECK (groupOf (SourceType::ElectricGuitarDI) == Group::Guitars);
+        CHECK (groupOf (SourceType::Bass) == Group::Bass);
+        CHECK (groupOf (SourceType::Drums) == Group::Drums);
+        CHECK (groupOf (SourceType::Keys) == Group::Keys);
+        CHECK (groupOf (SourceType::Horns) == Group::Horns);
+        CHECK (groupOf (SourceType::Generic) == Group::Other);
+        CHECK (organisedRoomSend (SourceType::Bass) == 0.0f);      // the low end stays dry
+        CHECK (organisedRoomSend (SourceType::BackingVocal) > organisedRoomSend (SourceType::Vocal));
+    });
+
+    test ("group bus: fader, mute and glue", []
+    {
+        GroupBus bus;
+        bus.prepare (fs);
+        std::vector<float> l (4800, 0.5f), r (4800, 0.5f);
+        GroupSettings g; g.faderDb = -6.0f;
+        bus.set (g);
+        bus.process (l.data(), r.data(), (int) l.size());
+        CHECK (std::abs (l[100] - 0.5f * std::pow (10.0f, -6.0f / 20.0f)) < 1.0e-4f);   // no glue: exactly the fader
+        std::fill (l.begin(), l.end(), 0.5f); std::fill (r.begin(), r.end(), 0.5f);
+        g.faderDb = 0; g.mute = true; bus.set (g);
+        bus.process (l.data(), r.data(), (int) l.size());
+        CHECK (l[100] == 0.0f && r[4000] == 0.0f);
+        // glue: a loud section is held down a little (and made up), never squashed
+        GroupBus glue; glue.prepare (fs);
+        GroupSettings gg; gg.glue = 1.0f; glue.set (gg);
+        std::vector<float> a ((size_t) fs), b2;
+        for (size_t i = 0; i < a.size(); ++i) a[i] = 0.9f * (float) std::sin (2.0 * 3.14159265 * 200.0 * (double) i / fs);
+        b2 = a;
+        glue.process (a.data(), b2.data(), (int) a.size());
+        std::printf ("    glue 100%%: %.1f dB of hold on a loud section\n", glue.getGainReductionDb());
+        CHECK (glue.getGainReductionDb() > 3.0f && glue.getGainReductionDb() < 11.0f);
+    });
+
+    test ("shared room: tracks send into ONE reverb, silent when off", []
+    {
+        SharedRoom room;
+        room.prepare (fs, 1024);
+        RoomSettings rs; rs.on = true; room.set (rs);
+        ChannelSettings cs; cs.hpfOn = false; cs.compOn = false; cs.roomSend = 0.5f;
+        ChannelStrip strip; strip.prepare (fs, 1024); strip.setSettings (cs);
+        strip.setRoomBus (room.sendBuffer());
+        double tail = 0;
+        std::vector<float> in (1024, 0.0f), L (1024), R (1024);
+        for (int blk = 0; blk < 60; ++blk)
+        {
+            std::fill (in.begin(), in.end(), 0.0f);
+            if (blk == 0) in[10] = 1.0f;                       // one click
+            std::fill (L.begin(), L.end(), 0.0f); std::fill (R.begin(), R.end(), 0.0f);
+            room.clearSend (1024);
+            strip.process (in.data(), L.data(), R.data(), 1024);
+            room.process (L.data(), R.data(), 1024);
+            if (blk > 4) for (int i = 0; i < 1024; ++i) tail += (double) L[(size_t) i] * L[(size_t) i];
+        }
+        CHECK (tail > 1.0e-6);                                   // the room rings after the click
+        rs.on = false; room.set (rs); room.reset();
+        std::fill (L.begin(), L.end(), 0.0f);
+        room.clearSend (1024);
+        room.sendBuffer()[5] = 1.0f;
+        room.process (L.data(), R.data(), 1024);
+        double off = 0; for (float v : L) off += std::abs (v);
+        CHECK (off == 0.0);
+    });
+
     test ("dynamic EQ dips only when its band gets loud", []
     {
         DynamicEq d;

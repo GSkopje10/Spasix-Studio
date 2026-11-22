@@ -1,3 +1,4 @@
+#include "PartGuess.h"
 #include "VideoTools.h"
 #include "Pages.h"
 #include "SettingsIO.h"
@@ -417,11 +418,8 @@ void RecordPage::rebuildLanes() { resized(); }
 
 static juce::String guessRole (const juce::File& f)
 {
-    const auto n = f.getFileNameWithoutExtension().toLowerCase();
-    if (n.contains ("vox") || n.contains ("vocal") || n.contains ("voice") || n.contains ("lead")) return "Lead Vocal";
-    if (n.contains ("gtr") || n.contains ("guitar")) return "Guitar";
-    if (n.contains ("beat") || n.contains ("instrumental") || n.contains ("backing") || n.contains ("karaoke") || n.contains ("mix")) return "Backing / beat";
-    return VideoTools::isVideo (f) ? "Lead Vocal" : "Instrument";
+    const auto g = PartGuess::fromName (f);
+    return g == "Instrument" && VideoTools::isVideo (f) ? juce::String ("Lead Vocal") : g;
 }
 
 void RecordPage::importAudio()
@@ -437,7 +435,7 @@ void RecordPage::importAudio()
         if (files.isEmpty()) return;
         while (files.size() > 8) files.removeLast();
 
-        const juce::StringArray roleNames { "Full song (stereo)", "Lead Vocal", "Guitar", "Instrument", "Backing / beat" };
+        const juce::StringArray roleNames = PartGuess::names();
         auto* w = new juce::AlertWindow ("Import into a new take",
                                          "What is on each file? SpasiX puts each one on the timeline, in sync.\n"
                                          "Full song: a finished mix - you hear it, shape it on the Master tab and export it.\n"

@@ -136,6 +136,9 @@ void ChannelStrip::process (const float* in, float* outL, float* outR, int n) no
         reverb.process (send.data(), wetL.data(), wetR.data(), n);
     }
 
+    if (roomBus != nullptr && ! bypassed && s.roomSend > 0.0f)
+        for (int i = 0; i < n; ++i) roomBus[i] += 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.roomSend * fader;
+
     for (int i = 0; i < n; ++i)
     {
         const float l = stL[(size_t) i] * fader + wetL[(size_t) i];

@@ -663,7 +663,11 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     pluginsTab.onClick = [this] { setProMode (true); };
     spasixMode.setTooltip ("SpasiX's own presets, VIP presets and effects - what the AI uses");
     proMode.setTooltip ("Your installed professional plugins (FabFilter, Ozone, Waves...) with their own panels - kept separate from SpasiX's presets");
-    for (auto* b : { &spasixMode, &proMode }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
+    groupsMode.setTooltip ("The whole band at once: every track in its group (vocals, backing vocals, guitars, bass, drums, keys...), "
+                           "one fader and glue per group, and ONE shared room. 'AI: organise my session' sets it all up.");
+    for (auto* b : { &spasixMode, &proMode, &groupsMode }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
+    addChildComponent (groupMixer);
+    groupsMode.onClick = [this] { showGroupsPage(); };
     spasixMode.onClick = [this] { setProMode (false); };
     proMode.onClick = [this] { setProMode (true); };
     myPluginsButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.15f));
@@ -1081,8 +1085,18 @@ void SoundPage::setProMode (bool pro)
 {
     if (pro && (! selected.valid() || selected.track < 0)) { setStatus ("Click a track first - then its plugins open.", Theme::amber); return; }
     showPlugins = pro;
+    showGroups = false;
     // what you see is what you hear: the pro plugins page plays your plugins, the SpasiX page plays SpasiX
     engine.setPluginSound (pro && selected.valid() && selected.track >= 0 && engine.getNumPlugins (selected.track) > 0);
+    resized();
+}
+
+void SoundPage::showGroupsPage()
+{
+    showGroups = true;
+    showPlugins = false;
+    engine.setPluginSound (false);
+    groupMixer.refresh();
     resized();
 }
 
@@ -1094,8 +1108,12 @@ void SoundPage::layoutModules()
     pluginsTab.setVisible (false);   // the mode buttons on top lead there now
     proMode.setEnabled (pluginsAllowed);
     const bool pro = showPlugins;
-    spasixMode.setColour (juce::TextButton::buttonColourId, ! pro ? Theme::cyan.darker (0.25f) : Theme::bg1);
-    spasixMode.setColour (juce::TextButton::textColourOffId, ! pro ? Theme::textOn (Theme::cyan.darker (0.25f)) : Theme::text);
+    const bool sp = ! pro && ! showGroups;
+    spasixMode.setColour (juce::TextButton::buttonColourId, sp ? Theme::cyan.darker (0.25f) : Theme::bg1);
+    spasixMode.setColour (juce::TextButton::textColourOffId, sp ? Theme::textOn (Theme::cyan.darker (0.25f)) : Theme::text);
+    groupsMode.setColour (juce::TextButton::buttonColourId, showGroups ? Theme::gold.darker (0.3f) : Theme::bg1);
+    groupsMode.setColour (juce::TextButton::textColourOffId, showGroups ? Theme::textOn (Theme::gold.darker (0.3f)) : Theme::text);
+    groupMixer.setVisible (showGroups);
     proMode.setColour (juce::TextButton::buttonColourId, pro ? Theme::violet : Theme::bg1);
     proMode.setColour (juce::TextButton::textColourOffId, pro ? Theme::textOn (Theme::violet) : Theme::text);
     if (pluginsAllowed)
@@ -1110,7 +1128,7 @@ void SoundPage::layoutModules()
         pluginsTab.setColour (juce::TextButton::textColourOffId, showPlugins ? Theme::textOn (Theme::violet) : Theme::text);
         pluginsTab.setBounds (moduleTabArea.withLeft (moduleTabArea.getRight() - 170));
     }
-    moduleView.setVisible (! showPlugins);
+    moduleView.setVisible (! showPlugins && ! showGroups);
     pluginRack.setVisible (showPlugins);
     if (showPlugins)
     {
@@ -2065,13 +2083,30 @@ void SoundPage::resized()
         {
             // two separate worlds: SpasiX's presets & effects  |  your professional plugins
             auto mr = p.removeFromTop (34);
-            const int mw = juce::jmin (420, mr.getWidth() / 2 - 4);
+            const int mw = juce::jmin (400, (mr.getWidth() - 16) / 3);
             spasixMode.setBounds (mr.removeFromLeft (mw));
+            mr.removeFromLeft (8);
+            groupsMode.setBounds (mr.removeFromLeft (mw));
             mr.removeFromLeft (8);
             proMode.setBounds (mr.removeFromLeft (mw));
             p.removeFromTop (8);
         }
-        const bool pro = showPlugins;
+        const bool pro = showPlugins || showGroups;
+        if (showGroups)
+        {
+            for (juce::Component* c : { (juce::Component*) &addEffect, (juce::Component*) &clearRack, (juce::Component*) &rackTitle,
+                                        (juce::Component*) &touchLabel, (juce::Component*) &suggestTouches, (juce::Component*) &suggestLabel,
+                                        (juce::Component*) &saveVersion, (juce::Component*) &pluginRack })
+                c->setVisible (false);
+            for (auto* t : touches) t->setVisible (false);
+            for (auto& b : suggestButtons) b.setVisible (false);
+            for (auto* b : moduleTabs) b->setVisible (false);
+            moduleTabArea = {};
+            moduleView.setBounds (p);
+            groupMixer.setBounds (p);
+            layoutModules();
+            return;
+        }
         for (juce::Component* c : { (juce::Component*) &addEffect, (juce::Component*) &clearRack, (juce::Component*) &rackTitle,
                                     (juce::Component*) &touchLabel, (juce::Component*) &suggestTouches, (juce::Component*) &suggestLabel })
             c->setVisible (! pro);
@@ -2086,6 +2121,7 @@ void SoundPage::resized()
             layoutModules();
             return;
         }
+        for (auto* b : moduleTabs) b->setVisible (true);
         auto top = p.removeFromTop (30);
         addEffect.setBounds (top.removeFromRight (140).reduced (0, 2));
         top.removeFromRight (6);

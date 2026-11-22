@@ -28,7 +28,8 @@ add_library (spasix_core STATIC
     core/src/Arranger.cpp
     core/src/PresetImport.cpp
     core/src/Presets.cpp
-    core/src/Session.cpp)
+    core/src/Session.cpp
+    core/src/Groups.cpp)
 
 target_include_directories (spasix_core PUBLIC core/include)
 

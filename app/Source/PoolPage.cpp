@@ -1,6 +1,7 @@
 #include "PoolPage.h"
 #include "ExportPlace.h"
 #include "VideoTools.h"
+#include "PartGuess.h"
 #include <map>
 
 namespace
@@ -734,18 +735,7 @@ namespace
             for (auto& f : dest.findChildFiles (juce::File::findFiles, true)) if (isAudioOrVideo (f) && ! f.getFileName().startsWith ("._")) audio.add (f);
     }
 
-    juce::String guessRole (const juce::File& f)
-    {
-        const auto n = f.getFileNameWithoutExtension().toLowerCase();
-        const bool vocal = n.contains ("vox") || n.contains ("vocal") || n.contains ("voice") || n.contains ("lead");
-        const bool guitar = n.contains ("gtr") || n.contains ("guitar");
-        if (n.contains ("master") || n.contains ("production") || n.contains ("with effects") || n.contains ("final") || (vocal && guitar && ! n.contains ("dry"))) return "Full song (stereo)";
-        if (vocal) return "Lead Vocal";
-        if (guitar) return "Guitar";
-        if (n.contains ("mix") || n.contains ("song")) return "Full song (stereo)";
-        if (n.contains ("beat") || n.contains ("instrumental") || n.contains ("backing") || n.contains ("karaoke")) return "Backing / beat";
-        return "Instrument";
-    }
+    juce::String guessRole (const juce::File& f) { return PartGuess::fromName (f); }
 
     /** "My Song - Take 3 - Lead Vocal.wav" -> 3 (0 when the name has no take number). */
     int takeNumberIn (const juce::File& f)
@@ -857,7 +847,7 @@ void PoolPage::importFiles (juce::Array<juce::File> picked)
                                      juce::MessageBoxIconType::QuestionIcon);
     w->addComboBox ("kind", kinds, "These files are:");
     if (auto* cb = w->getComboBoxComponent ("kind")) cb->setSelectedItemIndex (severalTakes && masters * 2 < audio.size() ? 3 : masters * 2 >= audio.size() ? 1 : 0);
-    const juce::StringArray roleNames { "Lead Vocal", "Guitar", "Instrument", "Backing / beat", "Full song (stereo)" };
+    const juce::StringArray roleNames = PartGuess::names();
     const int nRoles = juce::jmin (8, audio.size());
     for (int i = 0; i < nRoles; ++i)
     {

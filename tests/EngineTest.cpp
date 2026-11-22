@@ -357,6 +357,95 @@ int main()
         }
         e.getSongFolder().deleteRecursively();
     }
+    {
+        std::printf ("[15] a whole band: import 6 parts, organise into groups, one shared room\n");
+        AudioEngine e;
+        e.setSongName ("SpasiX Group Test");
+        e.getSongFolder().deleteRecursively();
+        e.setSongName ("SpasiX Group Test");
+        e.testPrepare (fs, block, 2);
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix band parts");
+        dir.deleteRecursively(); dir.createDirectory();
+        const std::vector<std::pair<juce::String, double>> parts { { "Drums", 60 }, { "Bass", 55 }, { "Keys", 262 }, { "Lead Vocal", 330 }, { "Backing Vocal", 415 }, { "Guitar", 196 } };
+        juce::Array<juce::File> files; juce::StringArray roles;
+        for (auto& [name, hz] : parts)
+        {
+            auto f = dir.getChildFile (name + ".wav");
+            juce::AudioBuffer<float> b (1, (int) (fs * 3));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.25f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * hz * i / fs));
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), fs, 1, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            w.reset();
+            files.add (f); roles.add (name);
+        }
+        CHECK (e.importAudioAsTake (files, roles).isEmpty());
+        pumpMessages();
+        const int take = e.getSelectedTake();
+        CHECK (take >= 0);
+        if (take >= 0)
+        {
+            const auto& t = e.getTakes().getReference (take);
+            std::printf ("    tracks in studio order: %s\n", t.trackNames.joinIntoString (", ").toRawUTF8());
+            CHECK (t.trackFiles.size() == 6);
+            CHECK (t.trackNames[0] == "Lead Vocal" && t.trackNames[1] == "Backing Vocal" && t.trackNames[5] == "Drums");
+            CHECK (e.groupOfTrack (take, 1) == (int) spasix::Group::BackingVocals);
+            CHECK (e.groupOfTrack (take, 4) == (int) spasix::Group::Bass);
+            const auto msg = e.organiseSession (take);
+            std::printf ("    %s\n", msg.replace ("\n", "\n    ").toRawUTF8());
+            CHECK (e.getRoomSettings().on);
+            CHECK (e.getGroupSettings ((int) spasix::Group::Drums).glue > 0.3f);
+            CHECK (e.getTrackSettings (4).roomSend == 0.0f);   // bass stays dry
+            auto energy = [] (const juce::AudioBuffer<float>& b, int from, int to)
+            {
+                double s2 = 0; to = juce::jmin (to, b.getNumSamples());
+                for (int i = from; i < to; ++i) s2 += (double) b.getSample (0, i) * b.getSample (0, i);
+                return s2;
+            };
+            // the shared room rings on after the band stops
+            const auto withRoom = e.renderMix (take, nullptr);
+            auto r = e.getRoomSettings(); r.on = false; e.setRoomSettings (r);
+            const auto noRoom = e.renderMix (take, nullptr);
+            const int end = (int) (fs * 3);
+            const double tailRoom = energy (withRoom, end + 2400, end + (int) fs), tailDry = energy (noRoom, end + 2400, end + (int) fs);
+            std::printf ("    tail after the band stops: room %.4f, no room %.6f\n", tailRoom, tailDry);
+            CHECK (tailRoom > tailDry * 10.0 + 1e-6);
+            // muting the drums group takes the 60 Hz kit out; the vocal stays
+            const int n = (int) fs;
+            const double drumsOn = toneDb (noRoom.getReadPointer (0) + (int) fs, n, 60.0);
+            auto gs = e.getGroupSettings ((int) spasix::Group::Drums); gs.mute = true; e.setGroupSettings ((int) spasix::Group::Drums, gs);
+            const auto noDrums = e.renderMix (take, nullptr);
+            const double drumsOff = toneDb (noDrums.getReadPointer (0) + (int) fs, n, 60.0);
+            const double vocalOn = toneDb (noRoom.getReadPointer (0) + (int) fs, n, 330.0), vocalStill = toneDb (noDrums.getReadPointer (0) + (int) fs, n, 330.0);
+            std::printf ("    drums 60 Hz: %.1f dB -> muted group %.1f dB; vocal 330 Hz %.1f -> %.1f dB\n", drumsOn, drumsOff, vocalOn, vocalStill);
+            CHECK (drumsOff < drumsOn - 30.0);
+            CHECK (std::abs (vocalOn - vocalStill) < 0.5);
+            // a group fader moves the whole section by exactly that much (no glue)
+            gs.mute = false; gs.glue = 0; gs.faderDb = -6.0f; e.setGroupSettings ((int) spasix::Group::Drums, gs);
+            const auto drumsDown = e.renderMix (take, nullptr);
+            const double drums6 = toneDb (drumsDown.getReadPointer (0) + (int) fs, n, 60.0);
+            std::printf ("    drums group at -6 dB: %.1f dB (was %.1f)\n", drums6, drumsOn);
+            CHECK (std::abs ((drumsOn - drums6) - 6.0) < 1.5);
+            // the dry export never has groups or the room
+            const auto raw = e.renderMix (take, nullptr, nullptr, true);
+            CHECK (std::abs (toneDb (raw.getReadPointer (0) + (int) fs, n, 60.0) - toneDb (raw.getReadPointer (0) + (int) fs, n, 330.0)) < 3.0);
+            // saved with the song, back after loading
+            e.saveMix();
+            e.setGroupSettings ((int) spasix::Group::Drums, {});
+            e.loadMix();
+            CHECK (std::abs (e.getGroupSettings ((int) spasix::Group::Drums).faderDb + 6.0f) < 0.01f);
+            CHECK (! e.getRoomSettings().on);
+            // live playback goes through the groups too
+            e.startPlayback();
+            const auto live = run (e, 1.0, { 0.0, 0.0 });
+            e.stop();
+            double liveE = 0; for (float v : live) liveE += (double) v * v;
+            std::printf ("    live playback energy %.2f, vocals group peak %.3f\n", liveE, e.getGroupPeak ((int) spasix::Group::Vocals));
+            CHECK (liveE > 1.0);
+        }
+        e.getSongFolder().deleteRecursively();
+        dir.deleteRecursively();
+    }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }

@@ -15,6 +15,7 @@
 #include "spasix/SongPolish.h"
 #include "spasix/Instruments.h"
 #include "spasix/Detect.h"
+#include "spasix/Groups.h"
 
 #include "OutputBridge.h"
 
@@ -231,6 +232,22 @@ public:
     void saveTakeMeta (int takeIndex);
     /** Your own colour for a track of a take (0 = back to the instrument's colour). */
     void setTrackColour (int takeIndex, int track, juce::Colour c);
+
+    // ---- groups (buses) and the shared room: like a console, every track plays through its group
+    /** The group a track of a take plays through (its own choice, or by its kind). */
+    int groupOfTrack (int takeIndex, int track) const;
+    spasix::GroupSettings getGroupSettings (int g) const;
+    void setGroupSettings (int g, const spasix::GroupSettings& s);
+    spasix::RoomSettings getRoomSettings() const;
+    void setRoomSettings (const spasix::RoomSettings& s);
+    float getGroupGainReduction (int g) const { return g >= 0 && g < spasix::numGroups ? groupGr[(size_t) g].load() : 0.0f; }
+    float getGroupPeak (int g) const          { return g >= 0 && g < spasix::numGroups ? groupPeak[(size_t) g].load() : 0.0f; }
+    /** AI: groups by kind, glue per group, the shared room on with the right amount for each track, group colours.
+        Returns what it did, in plain words. */
+    juce::String organiseSession (int takeIndex);
+    /** Put a track in another group (-1 = by its kind). */
+    void setTrackGroup (int track, int group);
+    void refreshLiveGroups();
 
     // ---------------------------------------------------------- plugins (VST3: FabFilter, Ozone, Waves...)
     /** Every installed VST3 plugin SpasiX has found (scanned once, remembered). */
@@ -531,6 +548,14 @@ private:
     std::array<int, maxTracks> liveRoles {};
     Balancer balancer;
     std::array<int, maxTracks> rolesFor (const Take& t) const;
+    std::array<int, maxTracks> groupsFor (const Take& t, const std::array<spasix::ChannelSettings, maxTracks>& cs) const;
+    std::array<spasix::GroupBus, spasix::numGroups> groupBus;
+    std::array<spasix::GroupSettings, spasix::numGroups> groupSettings {};
+    spasix::RoomSettings roomSettings;
+    spasix::SharedRoom sharedRoom;
+    juce::AudioBuffer<float> groupBuf;                 // 2 channels per group
+    std::array<int, maxTracks> liveGroups {};
+    std::array<std::atomic<float>, spasix::numGroups> groupGr {}, groupPeak {};
     bool unsavedChanges = false;
     void writeMix (const juce::File& f);
     spasix::MasterSettings masterSettings;

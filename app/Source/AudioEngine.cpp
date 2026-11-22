@@ -803,9 +803,14 @@ void AudioEngine::prepareProcessors()
 {
     // device callbacks can deliver more than the nominal block size, so leave room
     const int maxBlock = blockSize * 4;
+    sharedRoom.prepare (sampleRate, maxBlock);
+    sharedRoom.set (roomSettings);
+    for (int g = 0; g < spasix::numGroups; ++g) { groupBus[(size_t) g].prepare (sampleRate); groupBus[(size_t) g].set (groupSettings[(size_t) g]); }
+    groupBuf.setSize (2 * spasix::numGroups, maxBlock, false, true, true);
     for (int t = 0; t < maxTracks; ++t)
     {
         strips[(size_t) t].prepare (sampleRate, maxBlock);
+        strips[(size_t) t].setRoomBus (sharedRoom.sendBuffer());
         monitorStrips[(size_t) t].prepare (sampleRate, maxBlock);
         strips[(size_t) t].setSettings (settings[(size_t) t]);
         strips[(size_t) t].setBpm (session.bpm);
@@ -1677,6 +1682,7 @@ bool AudioEngine::selectTake (int index)
     for (auto& st : loadedStems) loadedLength = juce::jmax (loadedLength, (long long) st->buffer.getNumSamples());
     selectedTake = index;
     liveRoles = rolesFor (takes[index]);
+    liveGroups = groupsFor (takes[index], settings);
     liveGuitarMic = false;
     for (int i = 0; i < maxTracks && i < takes[index].sources.size(); ++i)
         if (liveRoles[(size_t) i] == Balancer::Guitar && (SourceType) takes[index].sources[i] == SourceType::AcousticGuitarMic) liveGuitarMic = true;
@@ -1942,6 +1948,23 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
                 for (auto& s2 : trackPlugins[(size_t) i]) if (s2->instance) { s2->instance->prepareToPlay (fs, block); s2->instance->reset(); }
         }
     }
+    // groups and the shared room (not for the dry / raw sound or a single track's render)
+    const bool offGroups = ! raw && onlyTrack < 0;
+    std::array<spasix::GroupBus, spasix::numGroups> offBus;
+    std::array<spasix::GroupSettings, spasix::numGroups> offGs;
+    spasix::SharedRoom offRoom;
+    std::array<int, maxTracks> offGroupOf {};
+    bool offAnyGroupSolo = false;
+    {
+        const juce::ScopedLock sl (lock);
+        offGs = groupSettings;
+        offRoom.prepare (fs, block);
+        offRoom.set (roomSettings);
+        offGroupOf = groupsFor (t, trackSettings != nullptr ? *trackSettings : settings);
+    }
+    for (int g = 0; g < spasix::numGroups; ++g) { offBus[(size_t) g].prepare (fs); offBus[(size_t) g].set (offGs[(size_t) g]); offAnyGroupSolo |= offGs[(size_t) g].solo; }
+    juce::AudioBuffer<float> offGroupBuf (2 * spasix::numGroups, block);
+    if (offGroups) for (int i = 0; i < numT; ++i) offline[(size_t) i].setRoomBus (offRoom.isOn() ? offRoom.sendBuffer() : nullptr);
     std::vector<float> plL ((size_t) block), plR ((size_t) block);
     juce::MidiBuffer plMidi;
     juce::AudioBuffer<float> plWork (8, block);
@@ -1967,10 +1990,17 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             if (guitarMic) vocalOutOfGuitar.process (works[(size_t) refTrack].data(), works[(size_t) micTrack].data(), n);
         }
         if (balance) offlineBalancer.process (ins.data(), roles.data(), numT, n);
+        std::array<bool, spasix::numGroups> used {};
+        if (offGroups) { offGroupBuf.clear(); if (offRoom.isOn()) offRoom.clearSend (n); }
         for (int i = 0; i < numT; ++i)
         {
             if (anySolo && ! trackSolo[(size_t) i].load() && onlyTrack < 0) continue;
             if (onlyTrack >= 0 && i != onlyTrack) continue;
+            const int grp = juce::jlimit (0, spasix::numGroups - 1, offGroupOf[(size_t) i]);
+            if (offGroups && offAnyGroupSolo && ! offGs[(size_t) grp].solo) continue;
+            float* dstL = offGroups ? offGroupBuf.getWritePointer (2 * grp) : out.getWritePointer (0, pos);
+            float* dstR = offGroups ? offGroupBuf.getWritePointer (2 * grp + 1) : out.getWritePointer (1, pos);
+            used[(size_t) grp] = true;
             auto& work = works[(size_t) i];
             if (anyPlugins && ! trackPlugins[(size_t) i].empty())
             {
@@ -1978,11 +2008,22 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
                 std::fill (plR.begin(), plR.end(), 0.0f);
                 offline[(size_t) i].process (work.data(), plL.data(), plR.data(), n);
                 runPlugins (trackPlugins[(size_t) i], plL.data(), plR.data(), n, plMidi, plWork);
-                juce::FloatVectorOperations::add (out.getWritePointer (0, pos), plL.data(), n);
-                juce::FloatVectorOperations::add (out.getWritePointer (1, pos), plR.data(), n);
+                juce::FloatVectorOperations::add (dstL, plL.data(), n);
+                juce::FloatVectorOperations::add (dstR, plR.data(), n);
             }
             else
-                offline[(size_t) i].process (work.data(), out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
+                offline[(size_t) i].process (work.data(), dstL, dstR, n);
+        }
+        if (offGroups)
+        {
+            for (int g = 0; g < spasix::numGroups; ++g)
+            {
+                if (! used[(size_t) g]) continue;
+                offBus[(size_t) g].process (offGroupBuf.getWritePointer (2 * g), offGroupBuf.getWritePointer (2 * g + 1), n);
+                juce::FloatVectorOperations::add (out.getWritePointer (0, pos), offGroupBuf.getReadPointer (2 * g), n);
+                juce::FloatVectorOperations::add (out.getWritePointer (1, pos), offGroupBuf.getReadPointer (2 * g + 1), n);
+            }
+            if (offRoom.isOn()) offRoom.process (out.getWritePointer (0, pos), out.getWritePointer (1, pos), n);
         }
         if (progress && ! progress ((float) pos / (float) (len + tail)))
         {
@@ -2618,8 +2659,19 @@ void AudioEngine::setFxBypass (bool b)
 
 // ============================================================== import + song persistence
 
-juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& files, const juce::StringArray& roles, int preferNumber)
+juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& filesIn, const juce::StringArray& rolesIn, int preferNumber)
 {
+    // studio order, like a console: lead vocal, backing vocals, guitars, keys, horns, other, bass, drums
+    juce::Array<juce::File> files;
+    juce::StringArray roles;
+    {
+        static const juce::StringArray order { "Lead Vocal", "Backing Vocal", "Guitar", "Electric Guitar", "Keys", "Horns", "Instrument", "Bass", "Drums" };
+        std::vector<int> idx ((size_t) filesIn.size());
+        for (int i = 0; i < filesIn.size(); ++i) idx[(size_t) i] = i;
+        auto rank = [&] (int i) { const int r = order.indexOf (i < rolesIn.size() ? rolesIn[i] : juce::String ("Instrument")); return r < 0 ? 100 : r; };
+        std::stable_sort (idx.begin(), idx.end(), [&] (int a, int b) { return rank (a) < rank (b); });
+        for (int i : idx) { files.add (filesIn[i]); roles.add (i < rolesIn.size() ? rolesIn[i] : juce::String ("Instrument")); }
+    }
     if (files.isEmpty()) return "No files chosen.";
     if (state != State::Stopped) stop();
 
@@ -2635,6 +2687,7 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
     t.number = number; t.folder = takeFolder; t.recorded = juce::Time::getCurrentTime();
     juce::WavAudioFormat wav;
     int vocals = 0, guitars = 0, others = 0;
+    int bv = 0, eg = 0, bs = 0, dr = 0, ky = 0, hr = 0;
 
     for (int i = 0; i < files.size(); ++i)
     {
@@ -2653,7 +2706,7 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
         else b = loadResampled (files[i], fs);
         if (b.getNumSamples() == 0) { takeFolder.deleteRecursively(); return "Can't read " + files[i].getFileName(); }
 
-        if (role.startsWith ("Backing") || role.startsWith ("Full song") || (int) s.tracks.size() >= maxTracks)
+        if (role.startsWith ("Backing /") || role.startsWith ("Full song") || (int) s.tracks.size() >= maxTracks)
         {
             auto dir = takeFolder.getChildFile ("Stems");
             dir.createDirectory();
@@ -2667,9 +2720,17 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
         }
 
         TrackSetup tr;
-        if (role == "Lead Vocal")  { tr.source = SourceType::Vocal; tr.name = vocals++ == 0 ? "Lead Vocal" : "Vocal " + std::to_string (vocals); }
-        else if (role == "Guitar") { tr.source = SourceType::AcousticGuitarMic; tr.name = guitars++ == 0 ? "Guitar" : "Guitar " + std::to_string (guitars); }
-        else                       { tr.source = SourceType::Generic; tr.name = "Instrument " + std::to_string (++others); }
+        // every kind of part: it gets its own group, presets and room
+        auto named = [&] (const char* base, int& count) { return count++ == 0 ? std::string (base) : std::string (base) + " " + std::to_string (count); };
+        if (role == "Lead Vocal")            { tr.source = SourceType::Vocal; tr.name = vocals++ == 0 ? "Lead Vocal" : "Vocal " + std::to_string (vocals); }
+        else if (role == "Backing Vocal")    { tr.source = SourceType::BackingVocal; tr.name = named ("Backing Vocal", bv); ++vocals; }
+        else if (role == "Guitar")           { tr.source = SourceType::AcousticGuitarMic; tr.name = guitars++ == 0 ? "Guitar" : "Guitar " + std::to_string (guitars); }
+        else if (role == "Electric Guitar")  { tr.source = SourceType::ElectricGuitarMic; tr.name = named ("Electric Guitar", eg); ++guitars; }
+        else if (role == "Bass")             { tr.source = SourceType::Bass; tr.name = named ("Bass", bs); ++others; }
+        else if (role == "Drums")            { tr.source = SourceType::Drums; tr.name = named ("Drums", dr); ++others; }
+        else if (role == "Keys")             { tr.source = SourceType::Keys; tr.name = named ("Keys", ky); ++others; }
+        else if (role == "Horns")            { tr.source = SourceType::Horns; tr.name = named ("Horns", hr); ++others; }
+        else                                 { tr.source = SourceType::Generic; tr.name = "Instrument " + std::to_string (++others); }
         tr.inputChannel = (int) s.tracks.size();
         s.tracks.push_back (tr);
 
@@ -2726,6 +2787,22 @@ void AudioEngine::writeMix (const juce::File& file)
     SettingsIO::set (o, "balance", balanceOn.load());
     SettingsIO::set (o, "plugins", pluginsToVar());
     SettingsIO::set (o, "pluginSound", pluginSound.load());
+    {
+        const juce::ScopedLock sl (lock);
+        juce::Array<juce::var> groups;
+        for (auto& g : groupSettings)
+        {
+            auto go = SettingsIO::obj();
+            SettingsIO::set (go, "fader", g.faderDb); SettingsIO::set (go, "mute", g.mute); SettingsIO::set (go, "solo", g.solo); SettingsIO::set (go, "glue", g.glue);
+            groups.add (go);
+        }
+        SettingsIO::set (o, "groups", groups);
+        auto ro = SettingsIO::obj();
+        SettingsIO::set (ro, "on", roomSettings.on); SettingsIO::set (ro, "level", roomSettings.levelDb);
+        SettingsIO::set (ro, "size", roomSettings.params.roomSize); SettingsIO::set (ro, "dark", roomSettings.params.damping);
+        SettingsIO::set (ro, "distance", roomSettings.params.distance);
+        SettingsIO::set (o, "room", ro);
+    }
     file.getParentDirectory().createDirectory();
     file.replaceWithText (juce::JSON::toString (o));
 }
@@ -2758,6 +2835,14 @@ void AudioEngine::loadMix()
     const auto autosave = getSongFolder().getChildFile ("mix.autosave.json");
     unsavedChanges = autosave.existsAsFile();
     const auto f = unsavedChanges ? autosave : getSongFolder().getChildFile ("mix.json");
+    {
+        // every song starts with neutral groups and no shared room until it says otherwise
+        const juce::ScopedLock sl (lock);
+        groupSettings = {};
+        roomSettings = {};
+        for (int g = 0; g < spasix::numGroups; ++g) groupBus[(size_t) g].set (groupSettings[(size_t) g]);
+        sharedRoom.set (roomSettings);
+    }
     if (! f.existsAsFile()) return;
     const auto o = juce::JSON::parse (f);
     if (! o.isObject()) return;
@@ -2807,6 +2892,24 @@ void AudioEngine::loadMix()
         }
         masterSettings = SettingsIO::masterFromVar (o["master"]);
         master.setSettings (masterSettings);
+        if (auto* ga = o["groups"].getArray())
+            for (int g = 0; g < juce::jmin (spasix::numGroups, ga->size()); ++g)
+            {
+                const auto& go = ga->getReference (g);
+                auto& gs = groupSettings[(size_t) g];
+                gs.faderDb = SettingsIO::f (go, "fader", 0); gs.mute = SettingsIO::b (go, "mute", false);
+                gs.solo = SettingsIO::b (go, "solo", false); gs.glue = SettingsIO::f (go, "glue", 0);
+                groupBus[(size_t) g].set (gs);
+            }
+        if (const auto ro = o["room"]; ro.isObject())
+        {
+            roomSettings.on = SettingsIO::b (ro, "on", false);
+            roomSettings.levelDb = SettingsIO::f (ro, "level", 0);
+            roomSettings.params.roomSize = SettingsIO::f (ro, "size", roomSettings.params.roomSize);
+            roomSettings.params.damping = SettingsIO::f (ro, "dark", roomSettings.params.damping);
+            roomSettings.params.distance = SettingsIO::f (ro, "distance", roomSettings.params.distance);
+            sharedRoom.set (roomSettings);
+        }
     }
     if (backingPath.isNotEmpty() && juce::File (backingPath).existsAsFile()) loadBackingTrack (juce::File (backingPath));
     pluginsFromVar (o["plugins"]);   // FabFilter, Ozone... back with their settings
@@ -3144,10 +3247,25 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         bool anySolo = false;
         for (int t = 0; t < numStrips; ++t) anySolo |= trackSolo[(size_t) t].load();
         for (auto& ls : loadedStems) anySolo |= ls->info.solo;
+        // groups: when playing, every track goes into its group bus (glue, group fader), then into the mix
+        const bool useGroups = playing && numSamples <= groupBuf.getNumSamples();
+        bool anyGroupSolo = false;
+        std::array<bool, spasix::numGroups> groupUsed {};
+        if (useGroups)
+        {
+            for (auto& gs : groupSettings) anyGroupSolo |= gs.solo;
+            groupBuf.clear (0, numSamples);
+            if (sharedRoom.isOn()) sharedRoom.clearSend (numSamples);
+        }
 
         for (int t = 0; t < numStrips; ++t)
         {
             if (anySolo && ! trackSolo[(size_t) t].load()) continue;
+            const int grp = juce::jlimit (0, spasix::numGroups - 1, liveGroups[(size_t) t]);
+            if (useGroups && anyGroupSolo && ! groupSettings[(size_t) grp].solo) continue;
+            float* outL = useGroups ? groupBuf.getWritePointer (2 * grp) : mixL;
+            float* outR = useGroups ? groupBuf.getWritePointer (2 * grp + 1) : mixR;
+            if (useGroups && (playing || monitorFx)) groupUsed[(size_t) grp] = true;
             if (playing && pluginSound.load() && ! trackPlugins[(size_t) t].empty() && ! fxBypass.load() && ! pluginsOffline.load()
                 && numSamples <= (int) stemTmpL.size())
             {
@@ -3156,8 +3274,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 std::fill (stemTmpR.begin(), stemTmpR.begin() + numSamples, 0.0f);
                 strips[(size_t) t].process (scratch.getReadPointer (t), stemTmpL.data(), stemTmpR.data(), numSamples);
                 runPlugins (trackPlugins[(size_t) t], stemTmpL.data(), stemTmpR.data(), numSamples, pluginMidi, pluginTmp);
-                juce::FloatVectorOperations::add (mixL, stemTmpL.data(), numSamples);
-                juce::FloatVectorOperations::add (mixR, stemTmpR.data(), numSamples);
+                juce::FloatVectorOperations::add (outL, stemTmpL.data(), numSamples);
+                juce::FloatVectorOperations::add (outR, stemTmpR.data(), numSamples);
                 trackPeak[(size_t) t] = strips[(size_t) t].getPeak();
                 trackGr[(size_t) t] = strips[(size_t) t].getGainReductionDb();
             }
@@ -3169,7 +3287,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
             }
             else if (playing || monitorFx)
             {
-                strips[(size_t) t].process (scratch.getReadPointer (t), mixL, mixR, numSamples);
+                strips[(size_t) t].process (scratch.getReadPointer (t), outL, outR, numSamples);
                 trackPeak[(size_t) t] = strips[(size_t) t].getPeak();
                 trackGr[(size_t) t] = strips[(size_t) t].getGainReductionDb();
             }
@@ -3179,6 +3297,21 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 juce::FloatVectorOperations::add (mixL, scratch.getReadPointer (t), numSamples);
                 juce::FloatVectorOperations::add (mixR, scratch.getReadPointer (t), numSamples);
             }
+        }
+        if (useGroups)
+        {
+            for (int g = 0; g < spasix::numGroups; ++g)
+            {
+                if (! groupUsed[(size_t) g]) { groupPeak[(size_t) g] = 0.0f; groupGr[(size_t) g] = 0.0f; continue; }
+                float* gl = groupBuf.getWritePointer (2 * g);
+                float* gr = groupBuf.getWritePointer (2 * g + 1);
+                if (! fxBypass.load()) groupBus[(size_t) g].process (gl, gr, numSamples);
+                juce::FloatVectorOperations::add (mixL, gl, numSamples);
+                juce::FloatVectorOperations::add (mixR, gr, numSamples);
+                groupPeak[(size_t) g] = groupBus[(size_t) g].getPeak();
+                groupGr[(size_t) g] = groupBus[(size_t) g].getGainReductionDb();
+            }
+            if (sharedRoom.isOn() && ! fxBypass.load()) sharedRoom.process (mixL, mixR, numSamples);
         }
 
         // AI backing vocals, AI band and imported beats
@@ -3574,4 +3707,113 @@ void AudioEngine::redoEdit()
     redoEdits.pop_back();
     saveEdits (t);
     selectTake (selectedTake);
+}
+
+// ============================================================== groups (buses) and the shared room
+
+std::array<int, AudioEngine::maxTracks> AudioEngine::groupsFor (const Take& t, const std::array<ChannelSettings, maxTracks>& cs) const
+{
+    std::array<int, maxTracks> g {};
+    for (int i = 0; i < maxTracks; ++i)
+    {
+        const int own = cs[(size_t) i].busGroup;
+        const auto src = i < t.sources.size() ? (SourceType) t.sources[i]
+                       : i < (int) session.tracks.size() ? session.tracks[(size_t) i].source : SourceType::Generic;
+        g[(size_t) i] = own >= 0 && own < spasix::numGroups ? own : (int) spasix::groupOf (src);
+    }
+    return g;
+}
+
+int AudioEngine::groupOfTrack (int takeIndex, int track) const
+{
+    if (takeIndex < 0 || takeIndex >= takes.size() || track < 0 || track >= maxTracks) return (int) spasix::Group::Other;
+    const juce::ScopedLock sl (lock);
+    return groupsFor (takes.getReference (takeIndex), settings)[(size_t) track];
+}
+
+void AudioEngine::refreshLiveGroups()
+{
+    if (selectedTake < 0 || selectedTake >= takes.size()) return;
+    const juce::ScopedLock sl (lock);
+    liveGroups = groupsFor (takes.getReference (selectedTake), settings);
+}
+
+spasix::GroupSettings AudioEngine::getGroupSettings (int g) const
+{
+    const juce::ScopedLock sl (lock);
+    return groupSettings[(size_t) juce::jlimit (0, spasix::numGroups - 1, g)];
+}
+
+void AudioEngine::setGroupSettings (int g, const spasix::GroupSettings& s)
+{
+    if (g < 0 || g >= spasix::numGroups) return;
+    const juce::ScopedLock sl (lock);
+    groupSettings[(size_t) g] = s;
+    groupBus[(size_t) g].set (s);
+    mixDirty = true;
+}
+
+spasix::RoomSettings AudioEngine::getRoomSettings() const
+{
+    const juce::ScopedLock sl (lock);
+    return roomSettings;
+}
+
+void AudioEngine::setRoomSettings (const spasix::RoomSettings& s)
+{
+    const juce::ScopedLock sl (lock);
+    const bool wasOn = roomSettings.on;
+    roomSettings = s;
+    sharedRoom.set (s);
+    if (s.on && ! wasOn) sharedRoom.reset();
+    mixDirty = true;
+}
+
+void AudioEngine::setTrackGroup (int track, int group)
+{
+    if (track < 0 || track >= maxTracks) return;
+    auto cs = getTrackSettings (track);
+    cs.busGroup = group;
+    setTrackSettings (track, cs);
+    refreshLiveGroups();
+    sendChangeMessage();
+}
+
+juce::String AudioEngine::organiseSession (int takeIndex)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return "Open a take first.";
+    const auto t = takes[takeIndex];
+    const int numT = juce::jmin ((int) t.trackFiles.size(), (int) maxTracks);
+    if (numT == 0) return "This take has no recorded tracks.";
+    std::array<juce::StringArray, spasix::numGroups> members;
+    // every track: into the group of its kind, with its share of the room
+    for (int i = 0; i < numT; ++i)
+    {
+        const auto src = i < t.sources.size() ? (SourceType) t.sources[i] : SourceType::Generic;
+        auto cs = getTrackSettings (i);
+        cs.busGroup = -1;
+        cs.roomSend = spasix::organisedRoomSend (src);
+        setTrackSettings (i, cs);
+        const int g = (int) spasix::groupOf (src);
+        members[(size_t) g].add (i < t.trackNames.size() ? t.trackNames[i] : "Track " + juce::String (i + 1));
+    }
+    juce::StringArray lines;
+    int used = 0;
+    for (int g = 0; g < spasix::numGroups; ++g)
+    {
+        if (members[(size_t) g].isEmpty()) { setGroupSettings (g, {}); continue; }
+        auto gs = spasix::organisedGroupSettings ((spasix::Group) g);
+        if (members[(size_t) g].size() == 1 && g != (int) spasix::Group::Drums) gs.glue *= 0.5f;   // one part: just a touch
+        setGroupSettings (g, gs);
+        ++used;
+        lines.add (juce::String (spasix::groupName ((spasix::Group) g)) + ":  " + members[(size_t) g].joinIntoString (", ")
+                   + "   (glue " + juce::String (juce::roundToInt (gs.glue * 100)) + " %)");
+    }
+    auto room = getRoomSettings();
+    room.on = true;
+    setRoomSettings (room);
+    refreshLiveGroups();
+    sendChangeMessage();
+    return juce::String (numT) + (numT == 1 ? " track" : " tracks") + " in " + juce::String (used) + (used == 1 ? " group" : " groups") + ":\n"
+           + lines.joinIntoString ("\n") + "\n\nOne room for the whole band: ON - every part sounds like it was played in the same space.";
 }

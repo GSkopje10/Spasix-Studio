@@ -91,6 +91,7 @@ namespace SettingsIO
         for (auto& m : s.inserts) ins.add (toVar (m));
         set (o, "inserts", ins); set (o, "chain", juce::String (s.chainName));
         set (o, "pan", s.pan); set (o, "fader", s.faderDb); set (o, "mute", s.mute);
+        set (o, "room", s.roomSend); set (o, "bus", s.busGroup);
         return o;
     }
 
@@ -112,6 +113,7 @@ namespace SettingsIO
         if (auto* arr = o["inserts"].getArray()) for (auto& m : *arr) s.inserts.push_back (moduleFromVar (m));
         s.chainName = o["chain"].toString().toStdString();
         s.pan = f (o, "pan", 0); s.faderDb = f (o, "fader", 0); s.mute = b (o, "mute", false);
+        s.roomSend = f (o, "room", 0); s.busGroup = (int) f (o, "bus", -1);
         return s;
     }
 

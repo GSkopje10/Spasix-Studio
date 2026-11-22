@@ -59,6 +59,9 @@ struct ChannelSettings
     float pan = 0.0f;       // -1..1
     float faderDb = 0.0f;
     bool  mute = false;
+
+    float roomSend = 0.0f;  // 0..1: into the ONE room the whole band shares (post-fader)
+    int   busGroup = -1;    // the group bus it plays through: -1 = by its kind (vocal -> Vocals...)
 };
 
 struct Preset
@@ -102,12 +105,15 @@ public:
 
     /** Bypass every effect (dry A/B listening): only gain, pan and fader stay. */
     void setBypassed (bool b) { bypassed = b; }
+    /** The shared room's send buffer (the engine's), or nullptr: no room send. */
+    void setRoomBus (float* buffer) { roomBus = buffer; }
 
     float getPeak() const noexcept               { return peak; }
     float getGainReductionDb() const noexcept    { return grDb; }
     float getDeEssReductionDb() const noexcept   { return deEsser.getReductionDb(); }
 
 private:
+    float* roomBus = nullptr;
     void updateFilters();
 
     ChannelSettings settings;
