@@ -131,12 +131,19 @@ private:
     previous >= 0: the new studio asks 'Keep this look?' and goes back to `previous` if you say no. */
 void rebuildStudioWindow (int theme, int previous);
 
-class MainComponent : public juce::Component, private juce::Timer, private juce::ChangeListener, private juce::FocusChangeListener
+class MainComponent : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer, private juce::ChangeListener, private juce::FocusChangeListener
 {
 public:
     enum class Mode { Home, Record, Import };
     MainComponent();
     ~MainComponent() override;
+    // drop recordings from Windows anywhere on SpasiX: they go into the Pool of the open song
+    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    void fileDragEnter (const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
+    void fileDragExit (const juce::StringArray&) override { dropHover = false; repaint(); }
+    void filesDropped (const juce::StringArray& paths, int, int) override;
+    void drawDrop (juce::Graphics&);
+    bool dropHover = false;
     /** Closing: asks to save the song if it has changes (Save / Don't save / Cancel), then calls quit. */
     void requestQuit (std::function<void()> quit);
     void saveProject();

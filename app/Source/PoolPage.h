@@ -37,7 +37,9 @@ public:
         }
     }
 
-    std::function<void()> onOpenTake;   // "Open in Sound"
+    std::function<void()> onOpenTake;
+    /** Files, folders or zips into the open song (asks what they are). */
+    void importFiles (juce::Array<juce::File> picked);   // "Open in Sound"
 
     // drop files / folders / zips from Windows straight onto the Pool
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
@@ -71,7 +73,6 @@ private:
     void deleteSong();
     void deleteTake();
     void chooseImport();
-    void importFiles (juce::Array<juce::File> picked);
     void importAs (const juce::Array<juce::File>& audio, int kind, const juce::StringArray& roles);
     int copyOldTakes (const juce::Array<juce::File>& takeDirs);
     juce::TextButton importButton { "+ Import files, folders or zips..." };

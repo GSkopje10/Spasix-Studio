@@ -466,6 +466,7 @@ void PoolPage::refreshFiles()
         auto exports = engine.getSongFolder().getChildFile ("Exports").findChildFiles (juce::File::findFiles, true);   // Mastered / Dry / ... folders
         exports.removeIf ([] (const juce::File& f) { return f.getFileName().startsWithChar ('.') || f.hasFileExtension ("json"); });
         std::sort (exports.begin(), exports.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
+        // exports of songs you deleted: still here, never lost
         for (auto& f : exports)
         {
             const auto n = f.getFileName();
@@ -475,6 +476,10 @@ void PoolPage::refreshFiles()
                                   : folder == "Exports" ? juce::String ("Export") : folder });
         }
     }
+    if (showExports)
+        for (auto& f : root().getChildFile ("Kept exports").findChildFiles (juce::File::findFiles, true))
+            if (! f.getFileName().startsWithChar ('.') && ! f.hasFileExtension ("json"))
+                files.push_back ({ f, "Kept" });
     fileSel = -1;
     fileList.updateContent();
     fileList.deselectAllRows();
@@ -657,7 +662,12 @@ void PoolPage::deleteSong()
             engine.consumeMixDirty();   // nothing to save for a song that is going away
             juce::String other;
             for (auto& s : songs) if (s != f) { other = s.getFileName(); break; }
-            if (other.isEmpty()) { other = "New song"; root().getChildFile (other).createDirectory(); }
+            if (other.isEmpty())
+            {
+                other = "My Song";
+                for (int n = 2; other == f.getFileName() || root().getChildFile (other).exists(); ++n) other = "My Song " + juce::String (n);
+                root().getChildFile (other).createDirectory();
+            }
             engine.setSongName (other);
         }
         // the exports stay: they move to "Kept exports" before the song goes
@@ -729,7 +739,7 @@ namespace
         const auto n = f.getFileNameWithoutExtension().toLowerCase();
         const bool vocal = n.contains ("vox") || n.contains ("vocal") || n.contains ("voice") || n.contains ("lead");
         const bool guitar = n.contains ("gtr") || n.contains ("guitar");
-        if (n.contains ("master") || n.contains ("production") || (vocal && guitar)) return "Full song (stereo)";
+        if (n.contains ("master") || n.contains ("production") || n.contains ("with effects") || n.contains ("final") || (vocal && guitar && ! n.contains ("dry"))) return "Full song (stereo)";
         if (vocal) return "Lead Vocal";
         if (guitar) return "Guitar";
         if (n.contains ("mix") || n.contains ("song")) return "Full song (stereo)";

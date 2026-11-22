@@ -394,6 +394,33 @@ void MainComponent::requestQuit (std::function<void()> quit)
     }), true);
 }
 
+void MainComponent::filesDropped (const juce::StringArray& paths, int, int)
+{
+    dropHover = false;
+    repaint();
+    juce::Array<juce::File> files;
+    for (auto& p : paths) files.add (juce::File (p));
+    CrashReport::step ("dropped " + juce::String (files.size()) + " file(s)");
+    if (mode == Mode::Home) setMode (Mode::Record);
+    goTo (&pool);
+    pool.importFiles (files);
+}
+
+void MainComponent::drawDrop (juce::Graphics& g)
+{
+    if (! dropHover) return;
+    auto r = getLocalBounds().reduced (12).toFloat();
+    g.setColour (Theme::bg0.withAlpha (0.78f));
+    g.fillRoundedRectangle (r, 16.0f);
+    g.setColour (Theme::gold);
+    g.drawRoundedRectangle (r.reduced (2), 16.0f, 3.0f);
+    g.setFont (Theme::font (32.0f, true));
+    g.drawText ("Drop to import into '" + engine.getSongName() + "'", r.withTrimmedBottom (40), juce::Justification::centred);
+    g.setFont (Theme::font (16.0f));
+    g.setColour (Theme::text);
+    g.drawText ("Recordings, masters, videos, whole folders or zips - SpasiX asks what they are", r.withTrimmedTop (60), juce::Justification::centred);
+}
+
 void MainComponent::rememberPlace()
 {
     if (mode == Mode::Home) return;
@@ -848,6 +875,7 @@ void MainComponent::updateNextStep()
 
 void MainComponent::paintOverChildren (juce::Graphics& g)
 {
+    struct DropLast { MainComponent& m; juce::Graphics& g; ~DropLast() { m.drawDrop (g); } } dropLast { *this, g };   // the drop overlay is always on top
     const auto st = engine.getState();
     if (st != AudioEngine::State::Recording && st != AudioEngine::State::CountIn) return;
 
