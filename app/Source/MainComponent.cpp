@@ -336,6 +336,8 @@ MainComponent::MainComponent()
     keysButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);
     keysButton.onClick = [this] { showShortcuts(); };
     addAndMakeVisible (keysButton);
+    addAndMakeVisible (windowButtons);
+    deviceInfo.setInterceptsMouseClicks (false, false);   // the header drags the window
     record.onImported = [this] (const juce::File& songFile)
     {
         if (songFile == juce::File()) return;   // separate tracks: stay on the timeline
@@ -912,6 +914,24 @@ void MainComponent::paint (juce::Graphics& g)
     orb (b.getWidth() * (0.82f + 0.03f * std::cos (t * 0.25f)), b.getHeight() * 0.7f, b.getWidth() * 0.32f, Theme::magenta);
     orb (b.getWidth() * 0.55f, b.getHeight() * (0.1f + 0.03f * std::sin (t * 0.4f)), b.getWidth() * 0.22f, Theme::gold);
 
+    // header = the window's title bar: a soft colour fade blended into the studio
+    {
+        auto hb = header.toFloat();
+        juce::ColourGradient hg (Theme::bg1.interpolatedWith (Theme::violet, 0.18f), hb.getX(), 0,
+                                 Theme::bg1.interpolatedWith (Theme::magenta, 0.14f), hb.getRight(), 0, false);
+        hg.addColour (0.5, Theme::bg1.interpolatedWith (Theme::gold, 0.08f));
+        g.setGradientFill (hg);
+        g.fillRect (hb);
+        juce::ColourGradient fade (juce::Colours::black.withAlpha (0.0f), 0, hb.getY(), Theme::bg0.withAlpha (0.55f), 0, hb.getBottom(), false);
+        g.setGradientFill (fade);
+        g.fillRect (hb);
+        juce::ColourGradient glow (Theme::violet.withAlpha (0.0f), 0, 0, Theme::gold.withAlpha (0.0f), hb.getRight(), 0, false);
+        glow.addColour (0.25, Theme::violet.withAlpha (0.7f));
+        glow.addColour (0.55, Theme::gold.withAlpha (0.75f));
+        glow.addColour (0.8, Theme::magenta.withAlpha (0.6f));
+        g.setGradientFill (glow);
+        g.fillRect (hb.withTop (hb.getBottom() - 1.5f));
+    }
     // header: logo
     auto h = header.toFloat().reduced (20, 0);
     auto logo = h.removeFromLeft (340);
@@ -932,7 +952,7 @@ void MainComponent::paint (juce::Graphics& g)
     if (engine.getState() == AudioEngine::State::Recording)
     {
         const float a = 0.55f + 0.45f * std::sin (t * 6.0f);
-        auto dot = juce::Rectangle<float> (12, 12).withCentre ({ header.toFloat().getRight() - 30.0f, header.toFloat().getCentreY() });
+        auto dot = juce::Rectangle<float> (12, 12).withCentre ({ (float) windowButtons.getX() - 18.0f, header.toFloat().getCentreY() });
         Theme::drawGlow (g, dot, Theme::red, 8.0f, a);
         g.setColour (Theme::red.withAlpha (a));
         g.fillEllipse (dot);
@@ -946,12 +966,22 @@ void MainComponent::paint (juce::Graphics& g)
     g.setColour (Theme::violet);
     g.fillRoundedRectangle (nextBar.toFloat().removeFromLeft (4.0f), 2.0f);
 
-    // transport bar
+    // transport bar: the same colour fade as the header, a glowing line on top
     auto tr = transport.toFloat();
-    g.setColour (Theme::bg1.withAlpha (0.95f));
+    juce::ColourGradient tg (Theme::bg1.interpolatedWith (Theme::magenta, 0.12f), tr.getX(), 0,
+                             Theme::bg1.interpolatedWith (Theme::violet, 0.18f), tr.getRight(), 0, false);
+    tg.addColour (0.5, Theme::bg1.interpolatedWith (Theme::gold, 0.07f));
+    g.setGradientFill (tg);
     g.fillRect (tr);
-    g.setColour (Theme::line);
-    g.drawHorizontalLine (transport.getY(), 0, (float) getWidth());
+    juce::ColourGradient tf (Theme::bg0.withAlpha (0.5f), 0, tr.getY(), juce::Colours::black.withAlpha (0.0f), 0, tr.getBottom(), false);
+    g.setGradientFill (tf);
+    g.fillRect (tr);
+    juce::ColourGradient tl (Theme::magenta.withAlpha (0.0f), 0, 0, Theme::violet.withAlpha (0.0f), tr.getRight(), 0, false);
+    tl.addColour (0.2, Theme::magenta.withAlpha (0.55f));
+    tl.addColour (0.5, Theme::gold.withAlpha (0.7f));
+    tl.addColour (0.8, Theme::violet.withAlpha (0.6f));
+    g.setGradientFill (tl);
+    g.fillRect (tr.withHeight (1.5f));
 }
 
 void MainComponent::resized()
@@ -973,6 +1003,9 @@ void MainComponent::resized()
     home.setBounds (getLocalBounds().withTrimmedTop (64));
 
     auto h = header.reduced (20, 0);
+    windowButtons.setBounds (header.withTrimmedLeft (header.getWidth() - 150).reduced (6, 10));
+    windowButtons.toFront (false);
+    h.removeFromRight (140);
     guideButton.setBounds (h.removeFromRight (150).withSizeKeepingCentre (150, 34).translated (-30, 0));
     homeButton.setBounds (guideButton.getBounds().translated (guideButton.isVisible() ? -162 : 0, 0).withWidth (110).translated (guideButton.isVisible() ? 40 : 40, 0));
     saveButton.setBounds (homeButton.getBounds().translated (-122, 0));
@@ -1109,4 +1142,27 @@ void HomeScreen::mouseMove (const juce::MouseEvent& e)
 void HomeScreen::mouseUp (const juce::MouseEvent& e)
 {
     for (int i = 0; i < 3; ++i) if (cards[i].contains (e.position) && onChoose) { onChoose (i); return; }
+}
+
+// ============================================================== the header is the title bar
+void MainComponent::mouseDown (const juce::MouseEvent& e)
+{
+    draggingWindow = false;
+    auto* w = getTopLevelComponent();
+    if (w == nullptr || e.eventComponent != this || ! header.contains (e.getPosition())) return;
+    if (WindowFrame::isEnlarged (*w)) return;   // enlarged: double-click to restore first
+    draggingWindow = true;
+    windowDragger.startDraggingComponent (w, e.getEventRelativeTo (w));
+}
+
+void MainComponent::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! draggingWindow) return;
+    if (auto* w = getTopLevelComponent()) windowDragger.dragComponent (w, e.getEventRelativeTo (w), nullptr);
+}
+
+void MainComponent::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (e.eventComponent != this || ! header.contains (e.getPosition())) return;
+    if (auto* w = getTopLevelComponent()) { WindowFrame::toggle (*w); windowButtons.repaint(); }
 }

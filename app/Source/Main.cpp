@@ -2,6 +2,7 @@
 #include <BinaryData.h>
 #include "StudioTheme.h"
 #include "CrashReport.h"
+#include "WindowFrame.h"
 
 class SpasiXApplication : public juce::JUCEApplication
 {
@@ -49,13 +50,14 @@ public:
         explicit MainWindow (const juce::String& name)
             : DocumentWindow (name, Theme::bg0, DocumentWindow::allButtons)
         {
-            setUsingNativeTitleBar (true);
-            setContentOwned (new MainComponent(), true);
-            setResizable (true, true);
-            setResizeLimits (1180, 760, 4000, 3000);
-            centreWithSize (getWidth(), getHeight());
+            // SpasiX's own frame: the studio header is the title bar (no white Windows bar)
+            setUsingNativeTitleBar (false);
+            setTitleBarHeight (0);
+            setContentOwned (new MainComponent(), false);
+            setResizable (true, false);   // drag any edge to resize
+            setResizeLimits (1180, 760, 8000, 5000);
+            setBounds (WindowFrame::userArea (*this));   // always opens enlarged: the whole screen above the taskbar
             setVisible (true);
-            setFullScreen (true);   // opens maximised; the title bar stays so it can be restored
             setIcon (juce::ImageCache::getFromMemory (BinaryData::logo_header_png, BinaryData::logo_header_pngSize));
         }
 

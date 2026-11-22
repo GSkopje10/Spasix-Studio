@@ -8,6 +8,7 @@
 #include "Producer.h"
 #include "StylePage.h"
 #include "CrashReport.h"
+#include "WindowFrame.h"
 
 /** Animated tab strip: 01 SETUP  02 RECORD  03 AI PRODUCER  04 MIX  05 MASTER */
 class TabStrip : public juce::Component, private juce::Timer
@@ -143,6 +144,13 @@ public:
     void fileDragExit (const juce::StringArray&) override { dropHover = false; repaint(); }
     void filesDropped (const juce::StringArray& paths, int, int) override;
     void drawDrop (juce::Graphics&);
+    // the header is the window's title bar: drag to move, double-click to enlarge / restore
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    juce::ComponentDragger windowDragger;
+    bool draggingWindow = false;
+    WindowFrame::Buttons windowButtons;
     bool dropHover = false;
     /** Closing: asks to save the song if it has changes (Save / Don't save / Cancel), then calls quit. */
     void requestQuit (std::function<void()> quit);
