@@ -131,7 +131,7 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         if (r < 0 || r >= (int) files.size()) return;
         const auto& f = files[(size_t) r];
         rowBackground (g, w, h, sel, false);
-        g.setColour (f.kind == "Master" ? Theme::gold : f.kind == "Dry original" || f.kind == "Dry export" ? Theme::cyan
+        g.setColour (f.kind == "Master" ? Theme::gold : f.kind == "Dry" || f.kind == "Dry original" || f.kind == "Dry export" ? Theme::cyan
                      : f.kind == "Cleaned" ? Theme::green : f.kind == "Export" ? Theme::goldDeep : Theme::magenta);
         if (f.file == loadedPreview && engine.isPreviewPlaying())
         {
@@ -201,6 +201,15 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
                           "the dry guitar on the right, kept separate. Drag that one file into the Claude chat.");
     forClaude.onClick = [this] { makeClaudeFile(); };
     addAndMakeVisible (forClaude);
+    forClaudeWav.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.6f));
+    forClaudeWav.setTooltip ("Copies the original recordings of this take - full quality WAV, exactly as recorded - into one folder and opens it. "
+                             "Big files (about 9 MB per minute per track): drag them into the Claude chat if they fit, or use the small MP3.");
+    forClaudeWav.onClick = [this] { copyWavsForClaude(); };
+    addAndMakeVisible (forClaudeWav);
+    dryNote.setFont (Theme::font (11.5f));
+    dryNote.setColour (juce::Label::textColourId, Theme::textDim);
+    dryNote.setText ("Exactly as recorded: no effects, no clean-up, no levels - nothing.", juce::dontSendNotification);
+    addAndMakeVisible (dryNote);
     for (auto* t : { &dryTab, &exportsTab })
     {
         t->setClickingTogglesState (true);
@@ -208,8 +217,8 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         t->setColour (juce::TextButton::buttonOnColourId, Theme::violet.darker (0.2f));
     }
     dryTab.setToggleState (true, juce::dontSendNotification);
-    dryTab.onClick = [this] { showExports = false; refreshFiles(); };
-    exportsTab.onClick = [this] { showExports = true; refreshFiles(); };
+    dryTab.onClick = [this] { showExports = false; refreshFiles(); resized(); };
+    exportsTab.onClick = [this] { showExports = true; refreshFiles(); resized(); };
     fileSeek.setSliderStyle (juce::Slider::LinearHorizontal);
     fileSeek.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     fileSeek.setRange (0.0, 1.0);
@@ -466,11 +475,9 @@ void PoolPage::refreshFiles()
         const auto& t = engine.getTakes().getReference (sel);
         if (! showExports)
         {
-            // the dry recordings, always saved as recorded (and the cleaned copies, if you cleaned the take)
-            const bool cleaned = engine.hasOriginalsBackup (sel);
-            for (auto& f : engine.dryOriginals (sel)) files.push_back ({ f, "Dry original" });
-            if (cleaned) for (auto& f : t.trackFiles) files.push_back ({ f, "Cleaned" });
-            for (auto& st : t.stems) if (st.file.existsAsFile()) files.push_back ({ st.file, st.group == "vocals" ? juce::String ("AI vocal") : st.group == "song" ? juce::String ("Song") : juce::String ("Backing") });
+            // DRY: only the recordings exactly as recorded - never a cleaned or processed copy
+            for (auto& f : engine.dryOriginals (sel)) files.push_back ({ f, "Dry" });
+            juce::ignoreUnused (t);
         }
     }
     if (showExports)
@@ -578,6 +585,28 @@ void PoolPage::exportDryTo (juce::File dest)
             safe->refreshFiles();
         });
     });
+}
+
+void PoolPage::copyWavsForClaude()
+{
+    const int sel = engine.getSelectedTake();
+    if (sel < 0 || busy) return;
+    const auto dry = engine.dryOriginals (sel);
+    if (dry.isEmpty()) return;
+    const auto& t = engine.getTakes()[sel];
+    auto dir = engine.getSongFolder().getChildFile ("Exports").getChildFile ("For Claude").getChildFile (juce::File::createLegalFileName (engine.getSongName() + " - Take " + juce::String (t.number)));
+    dir.createDirectory();
+    juce::StringArray names;
+    for (auto& f : dry)
+    {
+        const auto dest = dir.getChildFile (f.getFileName());
+        if (! dest.existsAsFile() || dest.getSize() != f.getSize()) { dest.deleteFile(); f.copyFileTo (dest); }
+        names.add (f.getFileName() + "  (" + juce::File::descriptionOfSizeInBytes (f.getSize()) + ")");
+    }
+    overlay.start ("Original WAVs for Claude", false, true);
+    overlay.finish (true, "The original recordings, exactly as recorded:\n" + names.joinIntoString ("\n")
+                          + "\n\nThe folder opens now: drag the files into the Claude chat. Too big? Use 'For Claude: small MP3'.", false);
+    dir.revealToUser();
 }
 
 void PoolPage::makeClaudeFile()
@@ -1044,9 +1073,21 @@ void PoolPage::resized()
         auto tabs = p.removeFromTop (30);
         dryTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2).reduced (2, 0));
         exportsTab.setBounds (tabs.reduced (2, 0));
-        p.removeFromTop (6);
-        forClaude.setBounds (p.removeFromBottom (34));
-        p.removeFromBottom (6);
+        p.removeFromTop (2);
+        // the 'for Claude' buttons belong to the DRY recordings
+        forClaude.setVisible (! showExports);
+        forClaudeWav.setVisible (! showExports);
+        dryNote.setVisible (! showExports);
+        if (! showExports)
+        {
+            dryNote.setBounds (p.removeFromTop (18));
+            auto cl = p.removeFromBottom (34);
+            forClaude.setBounds (cl.removeFromLeft ((cl.getWidth() - 8) / 2));
+            cl.removeFromLeft (8);
+            forClaudeWav.setBounds (cl);
+            p.removeFromBottom (6);
+        }
+        p.removeFromTop (4);
         auto row = p.removeFromBottom (34);
         playFileButton.setBounds (row.removeFromLeft ((row.getWidth() - 8) / 2));
         row.removeFromLeft (8);

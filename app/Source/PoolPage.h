@@ -102,7 +102,7 @@ private:
     juce::TextButton newSongButton { "+ New song" }, openSong { "Open" }, renameSongButton { "Rename" }, deleteSongButton { "Delete" };
     juce::TextButton playTake { "Play" }, openTake { "Open in Sound" }, deleteTakeButton { "Delete take" }, takeFolder { "Show in folder" };
     juce::TextButton playFileButton { "Play" }, showFile { "Show in folder" }, exportDry { "Export dry" };
-    juce::TextButton dryTab { "Dry recordings" }, exportsTab { "Exports" };
+    juce::TextButton dryTab { "DRY - as recorded" }, exportsTab { "FINISHED - exports" };
     bool showExports = false;
     juce::Slider fileSeek;
     juce::Label nowPlaying;
@@ -111,7 +111,9 @@ private:
     void exportDryNow();
     void exportDryTo (juce::File dest);
     void makeClaudeFile();
-    juce::TextButton forClaude { "Small file for Claude  (vocal + guitar, one MP3)" };
+    juce::TextButton forClaude { "For Claude: small MP3" }, forClaudeWav { "For Claude: original WAVs" };
+    void copyWavsForClaude();
+    juce::Label dryNote;
     std::unique_ptr<juce::FileChooser> saveChooser;
     BusyOverlay overlay;
     juce::Label hint;
