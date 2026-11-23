@@ -666,7 +666,22 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     cleanButton.setColour (juce::TextButton::buttonColourId, Theme::cyan.darker (0.6f));
     cleanButton.setTooltip ("Removes clicks, short dropouts and background hiss / hum from your recorded tracks - "
                             "without changing your voice or guitar. The untouched originals are kept.");
-    cleanButton.onClick = [this] { cleanUp(); };
+    cleanButton.onClick = [this]
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "Fix cuts and clicks  (the guitar stays in the vocal mic - natural, full voice)");
+        m.addItem (2, "Fix cuts + take the guitar out of the vocal mic  (cleaner, but the voice can get thinner)");
+        m.addSeparator();
+        const bool aiRemoves = Theme::settings() != nullptr && Theme::settings()->getBoolValue ("removeBleed", false);
+        m.addItem (3, "AI Producer also takes the guitar out of the vocal mic", true, aiRemoves);
+        juce::Component::SafePointer<SoundPage> safe (this);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&cleanButton), [safe, aiRemoves] (int r)
+        {
+            if (safe == nullptr || r <= 0) return;
+            if (r == 3) { if (auto* p = Theme::settings()) p->setValue ("removeBleed", ! aiRemoves); return; }
+            safe->cleanUp (r == 2);
+        });
+    };
     produceButton.setColour (juce::TextButton::buttonColourId, Theme::gold.darker (0.15f));
     produceButton.setTooltip ("One click and the AI does the studio work: trims the silence, cleans clicks and hiss, puts your VIP presets on every track "
                               "(fitted to this recording), sets the levels, masters the song and exports it with a dry copy. Everything stays undoable.");
@@ -1895,7 +1910,7 @@ void SoundPage::profileMenu()
     });
 }
 
-void SoundPage::cleanUp()
+void SoundPage::cleanUp (bool removeBleed)
 {
     const int ti = engine.getSelectedTake();
     if (busy || ti < 0) return;
@@ -1905,9 +1920,9 @@ void SoundPage::cleanUp()
     auto* eng = &engine;
     auto* ov = &overlay;
     const int number = engine.getTakes()[ti].number;
-    juce::Thread::launch ([safe, eng, ov, ti, number]
+    juce::Thread::launch ([safe, eng, ov, ti, number, removeBleed]
     {
-        const auto msg = eng->repairTake (ti, 0.5f, [ov] (float p, const juce::String& what) { ov->setProgress (p, what); return ov->keepGoing(); });
+        const auto msg = eng->repairTake (ti, 0.5f, [ov] (float p, const juce::String& what) { ov->setProgress (p, what); return ov->keepGoing(); }, removeBleed);
         juce::MessageManager::callAsync ([safe, msg, number]
         {
             if (safe == nullptr) return;

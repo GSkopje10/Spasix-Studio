@@ -456,7 +456,8 @@ public:
     ExportResult exportTake (int takeIndex, const ExportOptions& options, std::function<bool (float, const juce::String&)> progress);
     /** Clean up a take's recordings: clicks, short dropouts, background hiss. The untouched originals are kept
         in "Original recordings" next to them and can be put back any time. Returns a plain-words summary. */
-    juce::String repairTake (int takeIndex, float strength, std::function<bool (float, const juce::String&)> progress);
+    /** Fixes cuts and clicks; removeGuitarBleed also takes the guitar out of the vocal mic (cleaner but thinner - optional). */
+    juce::String repairTake (int takeIndex, float strength, std::function<bool (float, const juce::String&)> progress, bool removeGuitarBleed = false);
     bool hasOriginalsBackup (int takeIndex) const;
     /** Reads a take's files from disk again (message thread) and selects it. */
     void reloadTake (int number);

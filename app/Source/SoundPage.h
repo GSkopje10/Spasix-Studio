@@ -113,7 +113,7 @@ private:
     BusyOverlay overlay;
     std::vector<std::pair<TrackRef, float>> levelUndo;   // the volumes before "AI: perfect levels"
     juce::TextButton undoLevels { "Undo AI levels" }, cleanButton { "Clean up recording" }, restoreButton { "Restore original" };
-    void cleanUp();
+    void cleanUp (bool removeBleed = false);
 
     // AI suggestions for the selected track: three presets to try, one click each
     void requestSuggestions();

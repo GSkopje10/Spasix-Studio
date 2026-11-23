@@ -436,7 +436,18 @@ void PoolPage::renameSelectedVersion()
 void PoolPage::refreshSongs()
 {
     songs = root().findChildFiles (juce::File::findDirectories, false);
-    songs.removeIf ([] (const juce::File& f) { const auto n = f.getFileName(); return n == "Crash reports" || n == "Kept exports" || n.startsWithChar ('.'); });
+    // only real songs: a folder with takes or a mix (export folders like 'Mastered' / 'Dry' saved here are not songs)
+    const auto open = engine.getSongName();
+    songs.removeIf ([open] (const juce::File& f)
+    {
+        const auto n = f.getFileName();
+        if (n == "Crash reports" || n == "Kept exports" || n.startsWithChar ('.')) return true;
+        if (n == open) return false;
+        const bool hasTakes = f.getNumberOfChildFiles (juce::File::findDirectories, "Take *") > 0;
+        const bool hasMix = f.getChildFile ("mix.json").existsAsFile() || f.getChildFile ("mix.autosave.json").existsAsFile();
+        const bool empty = f.getNumberOfChildFiles (juce::File::findFilesAndDirectories, "*") == 0;   // a new song you just created
+        return ! (hasTakes || hasMix || empty);
+    });
     std::sort (songs.begin(), songs.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
     songTakeCounts.clear();
     for (auto& f : songs) songTakeCounts.add (f.getNumberOfChildFiles (juce::File::findDirectories, "Take *"));

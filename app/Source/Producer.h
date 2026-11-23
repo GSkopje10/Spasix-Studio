@@ -175,9 +175,11 @@ private:
             }
 
             // ---- 2. clean-up
-            if (! progress (0.08f, "Fixing cuts and clicks, taking the guitar out of the vocal mic (your originals are kept)...")) return "Stopped.";
+            const bool removeBleed = Theme::settings() != nullptr && Theme::settings()->getBoolValue ("removeBleed", false);
+            if (! progress (0.08f, removeBleed ? "Fixing cuts and clicks, taking the guitar out of the vocal mic (your originals are kept)..."
+                                               : "Fixing cuts and clicks (the guitar stays in the vocal mic: natural depth - your originals are kept)...")) return "Stopped.";
             ti = indexOf (number);
-            const auto cleaned = engine.repairTake (ti, 0.5f, [&] (float p, const juce::String& w) { return progress (0.08f + 0.22f * p, w); });
+            const auto cleaned = engine.repairTake (ti, 0.5f, [&] (float p, const juce::String& w) { return progress (0.08f + 0.22f * p, w); }, removeBleed);
             if (cleaned.startsWith ("Stopped")) return "Stopped.";
             onMessageThread ([this, number] { engine.reloadTake (number); });
             done.add ("Clean-up: " + cleaned.upToFirstOccurrenceOf ("\n", false, false));

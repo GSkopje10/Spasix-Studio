@@ -1849,7 +1849,9 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     std::vector<juce::AudioBuffer<float>> tracks;
     double fs = sampleRate;
     int len = 0;
-    for (auto& f : t.trackFiles)
+    // the dry sound is the recording EXACTLY as recorded: the originals, never the AI's cleaned copies
+    const auto sourceFiles = raw ? dryOriginals (takeIndex) : t.trackFiles;
+    for (auto& f : sourceFiles)
     {
         std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) };
         juce::AudioBuffer<float> b;
@@ -1898,9 +1900,10 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             if (raw)
             {
                 // the recording as it is: no effects at all, only its volume, pan and mute
+                // (one track on its own - the dry track files for a producer - not even that: as recorded, centred)
                 ChannelSettings clean;
                 clean.hpfOn = false; clean.compOn = false;
-                clean.faderDb = cs.faderDb; clean.pan = cs.pan; clean.mute = cs.mute;
+                clean.faderDb = onlyTrack >= 0 ? 0.0f : cs.faderDb; clean.pan = onlyTrack >= 0 ? 0.0f : cs.pan; clean.mute = cs.mute;
                 cs = clean;
             }
             if (withPlugins && ! raw && pluginSound.load() && ! trackPlugins[(size_t) i].empty())
@@ -2100,7 +2103,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     return out;
 }
 
-juce::String AudioEngine::repairTake (int takeIndex, float strength, std::function<bool (float, const juce::String&)> progress)
+juce::String AudioEngine::repairTake (int takeIndex, float strength, std::function<bool (float, const juce::String&)> progress, bool removeGuitarBleed)
 {
     if (takeIndex < 0 || takeIndex >= takes.size()) return "Pick a take first.";
     if (state != State::Stopped) stop();
@@ -2145,7 +2148,9 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
         lines.add (l + (parts.isEmpty() ? juce::String ("already clean - nothing to fix") : parts.joinIntoString (", ")));
     }
 
-    // ---- the guitar out of the vocal mic: the guitar's own track is the reference (only when both were recorded)
+    // ---- the guitar out of the vocal mic: the guitar's own track is the reference (only when both were recorded, and only if you ask:
+    //      the guitar in the vocal mic is part of a natural live sound - taking it out can make the voice thin)
+    if (removeGuitarBleed)
     {
         using S = spasix::SourceType;
         auto isVoice = [] (int s) { return s == (int) S::Vocal || s == (int) S::BackingVocal; };

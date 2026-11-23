@@ -478,6 +478,7 @@ void MasterPage::exportTo (juce::File dest)
     updateExportButton();
     static const char* titles[] = { "Mastering & exporting", "Exporting the mix", "Exporting the dry original", "Exporting dry tracks", "Exporting tracks with presets" };
     overlay.start (titles[juce::jlimit (0, 4, (int) o.what)], true);
+    overlay.setProgress (0.0f, "Exporting - you can keep listening meanwhile: Play / Space works.");
     juce::Component::SafePointer<MasterPage> safe (this);
     auto* eng = &engine;
     auto* ov = &overlay;
@@ -568,7 +569,8 @@ void MasterPage::songLoaded (const juce::File& file)
 
 void MasterPage::runJob (std::function<AudioEngine::ExportResult (std::function<bool (float)>)> job, juce::File video)
 {
-    if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
+    // the export renders on its own: the song keeps playing, and Play / Space works while it exports
+    if (engine.getState() == AudioEngine::State::Recording || engine.getState() == AudioEngine::State::CountIn) engine.stop();
 
     busy = true;
     exportButton.setEnabled (false);
