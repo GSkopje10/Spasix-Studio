@@ -15,6 +15,10 @@ void ChannelStrip::prepare (double sampleRate, int maxBlockSize)
     stL.assign ((size_t) maxBlockSize, 0.0f);
     stR.assign ((size_t) maxBlockSize, 0.0f);
     gainRamp.assign ((size_t) maxBlockSize, 0.0f);
+    oldL.assign ((size_t) maxBlockSize, 0.0f);
+    oldR.assign ((size_t) maxBlockSize, 0.0f);
+    fadeLen = std::max (1, (int) (sampleRate * 0.04));
+    fadeLeft = 0;
     lastGain = -1.0f;
     maxBlock = maxBlockSize;
 
@@ -39,21 +43,8 @@ void ChannelStrip::reset()
     peak = 0; grDb = 0;
 }
 
-void ChannelStrip::setSettings (const ChannelSettings& s)
+std::vector<ModuleSettings> ChannelStrip::extrasFor (const ChannelSettings& s)
 {
-    settings = s;
-    updateFilters();
-    gate.setParams (s.gate);
-    ampSim.setModel (s.amp, s.ampDrive, s.ampTone);
-    acoustic.setAmount (s.acousticBody);
-    deEsser.setParams (s.deEss);
-    comp.setParams (s.comp);
-    comp2.setParams (s.comp2);
-    saturator.setAmount (s.warmth);
-    delay.setParams (s.delay);
-    reverb.setParams (s.reverb);
-
-    chain.set (s.inserts, fs, maxBlock);
     std::vector<ModuleSettings> ex;
     if (s.exciter > 0.0f)
     {
@@ -65,7 +56,48 @@ void ChannelStrip::setSettings (const ChannelSettings& s)
         ModuleSettings m; m.type = ModuleType::Doubler; m.mix = s.doubler * 0.6f;
         ex.push_back (m);
     }
-    extras.set (ex, fs, maxBlock);
+    return ex;
+}
+
+ChannelStrip::Prepared ChannelStrip::prepareChains (const ChannelSettings& s) const
+{
+    Prepared p;
+    if (! chain.matches (s.inserts)) { p.chain.set (s.inserts, fs, maxBlock); p.newChain = true; }
+    const auto ex = extrasFor (s);
+    if (! extras.matches (ex)) { p.extras.set (ex, fs, maxBlock); p.newExtras = true; }
+    return p;
+}
+
+void ChannelStrip::applySettings (const ChannelSettings& s, Prepared&& p)
+{
+    const bool hadRack = ! settings.inserts.empty();
+    settings = s;
+    updateFilters();
+    gate.setParams (s.gate);
+    ampSim.setModel (s.amp, s.ampDrive, s.ampTone);
+    acoustic.setAmount (s.acousticBody);
+    deEsser.setParams (s.deEss);
+    comp.setParams (s.comp);
+    comp2.setParams (s.comp2);
+    saturator.setAmount (s.warmth);
+    delay.setParams (s.delay);
+    reverb.setParams (s.reverb);
+    if (p.newChain)
+    {
+        // the old effects fade out while the new ones fade in
+        oldChain = std::move (chain);
+        chain = std::move (p.chain);
+        fadeLeft = (hadRack && ! s.inserts.empty() && ! oldChain.empty()) ? fadeLen : 0;
+        if (fadeLeft == 0) oldChain.clear();
+    }
+    else chain.update (s.inserts);
+    if (p.newExtras) extras = std::move (p.extras);
+    else extras.update (extrasFor (s));
+}
+
+void ChannelStrip::setSettings (const ChannelSettings& s)
+{
+    applySettings (s, prepareChains (s));
 }
 
 void ChannelStrip::updateFilters()
@@ -138,7 +170,22 @@ void ChannelStrip::process (const float* in, float* outL, float* outR, int n) no
         for (int i = 0; i < n; ++i) { stL[(size_t) i] = dry[(size_t) i] * gl; stR[(size_t) i] = dry[(size_t) i] * gr; }
     if (! bypassed)
     {
-        if (rack) chain.process (stL.data(), stR.data(), n, bpm);
+        if (rack && fadeLeft > 0 && (int) oldL.size() >= n)
+        {
+            // just changed: the old effects keep playing and fade out under the new ones (no click, no gap)
+            std::copy (stL.begin(), stL.begin() + n, oldL.begin());
+            std::copy (stR.begin(), stR.begin() + n, oldR.begin());
+            oldChain.process (oldL.data(), oldR.data(), n, bpm);
+            chain.process (stL.data(), stR.data(), n, bpm);
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = 1.0f - (float) std::max (0, fadeLeft - i) / (float) fadeLen;   // 0 -> 1
+                stL[(size_t) i] = stL[(size_t) i] * a + oldL[(size_t) i] * (1.0f - a);
+                stR[(size_t) i] = stR[(size_t) i] * a + oldR[(size_t) i] * (1.0f - a);
+            }
+            fadeLeft = std::max (0, fadeLeft - n);
+        }
+        else if (rack) chain.process (stL.data(), stR.data(), n, bpm);
         extras.process (stL.data(), stR.data(), n, bpm);
     }
 

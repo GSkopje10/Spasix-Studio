@@ -837,6 +837,8 @@ void AudioEngine::prepareProcessors()
     midiCollector.reset (sampleRate);
     inputBuf.setSize (maxTracks, maxBlock, false, true, true);
     mixBuffer.setSize (2, maxBlock, false, true, true);
+    missedInput.setSize (16, (int) (sampleRate * 2.0), false, true, true);   // up to 2 s of busy moments
+    missedLen = 0;
 }
 
 int AudioEngine::activeIndexFor (int physical) const
@@ -898,9 +900,12 @@ juce::File AudioEngine::getSongFolder() const
 void AudioEngine::setTrackSettings (int track, const ChannelSettings& s)
 {
     if (track < 0 || track >= maxTracks) return;
+    // new effects are built HERE, outside the audio lock (that takes time); the swap under the lock is instant -
+    // the sound never drops out and a recording never loses a block while you change a preset
+    auto prepared = strips[(size_t) track].prepareChains (s);
     const juce::ScopedLock sl (lock);
     settings[(size_t) track] = s;
-    strips[(size_t) track].setSettings (s);
+    strips[(size_t) track].applySettings (s, std::move (prepared));
     mixDirty = true;
 }
 
@@ -1033,6 +1038,8 @@ bool AudioEngine::startRecording()
     comparePlaying = false;
     previewPlaying = false;
     if (state != State::Stopped) stop();
+    droppedBlocks = 0;
+    rescuedBlocks = 0;
 
     const juce::ScopedLock sl (lock);
     auto folder = getSongFolder();
@@ -3005,7 +3012,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         if (out[c] != nullptr) juce::FloatVectorOperations::clear (out[c], numSamples);
 
     const juce::ScopedTryLock sl (lock);
-    if (! sl.isLocked() || numSamples > scratch.getNumSamples()) return;
+    if (! sl.isLocked())
+    {
+        // the message thread is busy with the lock: never lose what you're recording - keep the inputs for the next block
+        if (state.load() == State::Recording && missedInput.getNumChannels() > 0 && missedLen + numSamples <= missedInput.getNumSamples())
+        {
+            missedChannels = juce::jmin (numIn, missedInput.getNumChannels());
+            for (int c = 0; c < missedChannels; ++c)
+                if (in[c] != nullptr) missedInput.copyFrom (c, missedLen, in[c], numSamples);
+                else missedInput.clear (c, missedLen, numSamples);
+            missedLen += numSamples;
+            ++rescuedBlocks;
+        }
+        else if (state.load() == State::Recording || state.load() == State::Playing) ++droppedBlocks;
+        return;
+    }
+    if (numSamples > scratch.getNumSamples()) return;
+    if (missedLen > 0) writeMissedInput();
 
     float* outL = numOut > 0 ? out[0] : nullptr;
     float* outR = numOut > 1 ? out[1] : nullptr;
@@ -4067,4 +4090,27 @@ void AudioEngine::setAutomation (int track, AutoParam p, std::vector<AutoPoint> 
     }
     saveAutomation();
     mixDirty = true;
+}
+
+// ============================================================== recording safety: inputs kept while the lock was busy
+
+void AudioEngine::writeMissedInput()
+{
+    // called from the audio thread with the lock held: the kept inputs go into the take, in order, before this block
+    if (state.load() != State::Recording) { missedLen = 0; return; }
+    const int numTracks = juce::jmin (maxTracks, (int) session.tracks.size());
+    const long long pos = position.load();
+    const int skip = (int) juce::jlimit (0LL, (long long) missedLen, recordSkip - (pos - recordStart));
+    if (skip < missedLen)
+        for (int t = 0; t < numTracks; ++t)
+        {
+            if (writers[(size_t) t] == nullptr) continue;
+            const int idx = activeIndexFor (session.tracks[(size_t) t].inputChannel);
+            if (idx < 0 || idx >= missedChannels) continue;
+            const float* chans[1] = { missedInput.getReadPointer (idx) + skip };
+            writers[(size_t) t]->write (chans, missedLen - skip);
+        }
+    recordedSamples += missedLen - skip;
+    position += missedLen;
+    missedLen = 0;
 }

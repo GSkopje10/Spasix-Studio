@@ -84,6 +84,8 @@ public:
     void prepare (double sampleRate, int maxBlock);
     void process (float* l, float* r, int n, double bpm) noexcept;
     const ModuleSettings& getSettings() const { return settings; }
+    /** New knob values on the running effect - no reset, the reverb / echo tails keep ringing. */
+    void update (const ModuleSettings& s) { settings = s; configure(); }
     /** How much it is holding down right now (dB) - compressors, limiter, de-esser; band = multiband band 0..2. */
     float getMeterDb (int band = -1) const noexcept { return band >= 0 && band < 3 ? meterBand[(size_t) band].load() : meter.load(); }
 
@@ -132,6 +134,15 @@ class FxChain
 {
 public:
     void set (const std::vector<ModuleSettings>& modules, double sampleRate, int maxBlock);
+    /** Same effects in the same order (only their settings differ)? Then update() is enough - no rebuild. */
+    bool matches (const std::vector<ModuleSettings>& list) const
+    {
+        if (list.size() != modules.size()) return false;
+        for (size_t i = 0; i < list.size(); ++i) if (modules[i]->getSettings().type != list[i].type) return false;
+        return true;
+    }
+    void update (const std::vector<ModuleSettings>& list) { for (size_t i = 0; i < list.size() && i < modules.size(); ++i) modules[i]->update (list[i]); }
+    void clear() { modules.clear(); }
     void process (float* l, float* r, int n, double bpm) noexcept;
     bool empty() const { return modules.empty(); }
     int size() const { return (int) modules.size(); }

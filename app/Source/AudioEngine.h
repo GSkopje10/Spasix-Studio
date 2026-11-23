@@ -269,6 +269,9 @@ public:
     /** Put a track in another group (-1 = by its kind). */
     void setTrackGroup (int track, int group);
     void refreshLiveGroups();
+    /** Audio blocks the computer couldn't process in time since the last REC (0 = a clean recording). */
+    int getDroppedBlocks() const { return droppedBlocks.load(); }
+    int getRescuedBlocks() const { return rescuedBlocks.load(); }
 
     // ---- automation (per take: volume / pan / room of each track, changing over the song)
     using AutoLanes = std::array<std::array<std::vector<AutoPoint>, numAutoParams>, maxTracks>;
@@ -607,6 +610,11 @@ private:
     void saveAutomation();
     void applyAutomation (std::array<spasix::ChannelStrip, maxTracks>& strips, const AutoLanes& lanes, int numTracks, double timeSec);
     std::atomic<int> analyserTrack { -1 };
+    // a busy moment (the lock held by the message thread) must never cut a recording: the inputs are kept and written next block
+    juce::AudioBuffer<float> missedInput;   // raw device inputs [channel][sample]
+    int missedLen = 0, missedChannels = 0;
+    std::atomic<int> droppedBlocks { 0 }, rescuedBlocks { 0 };
+    void writeMissedInput();
     static constexpr int analyserSize = 8192;
     std::vector<float> anaPre = std::vector<float> ((size_t) analyserSize, 0.0f), anaPost = std::vector<float> ((size_t) analyserSize, 0.0f);
     std::atomic<int> anaPos { 0 };

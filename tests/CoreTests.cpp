@@ -95,6 +95,43 @@ static void test (const char* name, const std::function<void()>& fn)
 
 int main()
 {
+    test ("changing effects while playing: no click, no gap (the old sound fades out under the new one)", []
+    {
+        ChannelSettings a; a.hpfOn = false; a.compOn = false;
+        ModuleSettings eq; eq.type = ModuleType::EQ; eq.bands[0] = { true, EqBand::Peak, 1000.0f, 6.0f, 1.0f, 1 };
+        a.inserts = { eq };
+        ChannelSettings b = a;
+        ModuleSettings rv; rv.type = ModuleType::Reverb; rv.mix = 0.3f;
+        ModuleSettings cp; cp.type = ModuleType::Compressor; cp.comp = { -30.0f, 6.0f, 6.0f, 5.0f, 100.0f, 6.0f };
+        b.inserts = { cp, rv };   // a whole different preset
+        ChannelStrip st; st.prepare (fs, 512); st.setSettings (a);
+        std::vector<float> in (512), L (512), R (512);
+        long long t = 0; float worst = 0, prev = 0; bool first = true;
+        for (int blk = 0; blk < 40; ++blk)
+        {
+            if (blk == 20)
+            {
+                auto p = st.prepareChains (b);      // built outside the audio lock
+                CHECK (p.newChain);
+                st.applySettings (b, std::move (p)); // the swap
+            }
+            for (int i = 0; i < 512; ++i, ++t) in[(size_t) i] = 0.3f * (float) std::sin (2 * 3.14159265 * 220 * (double) t / fs);
+            std::fill (L.begin(), L.end(), 0.0f); std::fill (R.begin(), R.end(), 0.0f);
+            st.process (in.data(), L.data(), R.data(), 512);
+            for (int i = 0; i < 512; ++i)
+            {
+                if (! first && blk >= 18 && blk <= 24) worst = std::max (worst, std::abs (L[(size_t) i] - prev));
+                prev = L[(size_t) i]; first = false;
+            }
+        }
+        // a 220 Hz tone at this level moves at most ~0.02 per sample: anything far bigger would be a click
+        std::printf ("    biggest sample step around the switch: %.4f\n", worst);
+        CHECK (worst < 0.06f);
+        // the same effects with new knob values: no rebuild at all (the reverb tail keeps ringing)
+        ChannelSettings c = b; c.inserts[1].mix = 0.4f;
+        CHECK (! st.prepareChains (c).newChain);
+    });
+
     test ("automation on a track: volume glides without clicks, -40 = silent, pan and room move", []
     {
         ChannelSettings cs; cs.hpfOn = false; cs.compOn = false;

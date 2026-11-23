@@ -97,6 +97,13 @@ public:
     void prepare (double sampleRate, int maxBlockSize);
     void reset();
     void setSettings (const ChannelSettings& s);
+
+    /** Changing effects while the song plays, without a click or a gap:
+        prepareChains() builds any NEW effects (call it outside the audio lock - it allocates),
+        applySettings() then swaps them in (cheap) and crossfades from the old sound over ~40 ms. */
+    struct Prepared { FxChain chain, extras; bool newChain = false, newExtras = false; };
+    Prepared prepareChains (const ChannelSettings& s) const;
+    void applySettings (const ChannelSettings& s, Prepared&& p);
     const ChannelSettings& getSettings() const { return settings; }
 
     /** Processes `in` (mono, untouched) and ADDS the stereo result into outL/outR. */
@@ -132,6 +139,10 @@ private:
     double fs = 48000.0;
     std::vector<float> dry, wetL, wetR, send, stL, stR;
     FxChain chain, extras;   // inserts; exciter + doubler
+    FxChain oldChain;        // the previous inserts, fading out after a change
+    int fadeLeft = 0, fadeLen = 0;
+    std::vector<float> oldL, oldR;
+    static std::vector<ModuleSettings> extrasFor (const ChannelSettings& s);
     int maxBlock = 512;
     double bpm = 0.0;
     bool bypassed = false;
