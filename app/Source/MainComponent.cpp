@@ -596,11 +596,13 @@ void MainComponent::startProducer (juce::File dest, bool exportToo)
     producerOverlay.setBounds (getLocalBounds());
     producerOverlay.toFront (false);
     juce::Component::SafePointer<MainComponent> safe (this);
-    producer.run (exportToo, dest, [safe] (const juce::String&)
+    producer.run (exportToo, dest, [safe] (const juce::String& report)
     {
         if (safe == nullptr) return;
         safe->engine.setFxBypass (false);
         safe->sound.refreshAfterProducer();
+        // the take is produced: the next step is the mix (the Record tab is one click away to re-record or cut)
+        if (! report.startsWith ("Stopped") && safe->record.isShowing()) safe->goTo (&safe->sound);
     });
 }
 
