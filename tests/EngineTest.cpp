@@ -473,6 +473,55 @@ int main()
                 const auto spec = e.trackSpectrum (take, 4);
                 CHECK (spec.at (55.0f) > spec.at (2000.0f) + 30.0f);   // the bass file lives low
             }
+
+            std::printf ("[17] automation: the vocal fades out at 1.0-1.5 s - in the export, live, saved with the take\n");
+            {
+                // back to a plain bass (no notch) so nothing else changes
+                e.setTrackSettings (4, spasix::ChannelSettings());
+                e.setAutomation (0, AutoParam::Volume, { { 1.0, 0.0f }, { 1.5, -40.0f } });
+                const auto mix = e.renderMix (take, nullptr);
+                const double early = toneDb (mix.getReadPointer (0) + (int) (0.2 * fs), (int) (0.6 * fs), 330.0);
+                const double late = toneDb (mix.getReadPointer (0) + (int) (1.8 * fs), (int) (0.8 * fs), 330.0);
+                const double guitarLate = toneDb (mix.getReadPointer (0) + (int) (1.8 * fs), (int) (0.8 * fs), 196.0);
+                std::printf ("    vocal 330 Hz: %.1f dB before, %.1f dB after the fade; guitar stays %.1f dB\n", early, late, guitarLate);
+                CHECK (late < early - 40.0);
+                CHECK (guitarLate > -40.0);
+                // switched off: the vocal is back
+                e.setAutomationOn (false);
+                const auto off = e.renderMix (take, nullptr);
+                CHECK (toneDb (off.getReadPointer (0) + (int) (1.8 * fs), (int) (0.8 * fs), 330.0) > early - 2.0);
+                e.setAutomationOn (true);
+                // the dry export never moves
+                const auto raw = e.renderMix (take, nullptr, nullptr, true);
+                CHECK (toneDb (raw.getReadPointer (0) + (int) (1.8 * fs), (int) (0.8 * fs), 330.0) > -40.0);
+                // saved with the take: a fresh look at the take folder has it
+                CHECK (e.getTakes()[take].folder.getChildFile ("automation.json").existsAsFile());
+                const int number = e.getTakes()[take].number;
+                e.deselectTake();
+                for (int i = 0; i < e.getTakes().size(); ++i) if (e.getTakes()[i].number == number) e.selectTake (i);
+                CHECK (e.getAutomation (0, AutoParam::Volume).size() == 2);
+                // live playback follows it too
+                e.setPositionSec (0.0);
+                e.startPlayback();
+                const auto live = run (e, 2.5, { 0.0, 0.0 });
+                e.stop();
+                const double liveEarly = toneDb (live.data() + (int) (0.2 * fs), (int) (0.6 * fs), 330.0);
+                const double liveLate = toneDb (live.data() + (int) (1.7 * fs), (int) (0.7 * fs), 330.0);
+                std::printf ("    live: vocal %.1f dB before, %.1f dB after\n", liveEarly, liveLate);
+                CHECK (liveLate < liveEarly - 30.0);
+                // a cut of the whole song moves the points with the music; undo puts them back
+                e.setAutomation (0, AutoParam::Volume, { { 2.0, -10.0f } });
+                TimelineEdit cut; cut.type = TimelineEdit::Cut; cut.start = 0.5; cut.end = 1.0; cut.track = -1;
+                e.addEdit (cut);
+                auto moved = e.getAutomation (0, AutoParam::Volume);
+                bool at15 = false; for (auto& p : moved) at15 |= std::abs (p.t - 1.5) < 1e-6 && std::abs (p.v + 10.0f) < 1e-4f;
+                std::printf ("    after cutting 0.5-1.0 s the point at 2.0 s is at 1.5 s: %s\n", at15 ? "yes" : "NO");
+                CHECK (at15);
+                e.undoEdit();
+                const auto back = e.getAutomation (0, AutoParam::Volume);
+                CHECK (back.size() == 1 && std::abs (back[0].t - 2.0) < 1e-6);
+                e.setAutomation (0, AutoParam::Volume, {});
+            }
         }
         e.getSongFolder().deleteRecursively();
         dir.deleteRecursively();

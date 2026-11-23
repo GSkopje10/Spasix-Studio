@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include "Dynamics.h"
 #include "Effects.h"
 #include "Modules.h"
@@ -107,6 +109,11 @@ public:
     void setBypassed (bool b) { bypassed = b; }
     /** The shared room's send buffer (the engine's), or nullptr: no room send. */
     void setRoomBus (float* buffer) { roomBus = buffer; }
+
+    /** Automation for the next block (set before process): volume change in dB on top of the fader,
+        pan and room send that replace the track's own (NaN = not automated). Changes glide over the block - no clicks. */
+    void setAutomation (float volumeDb, float pan, float room) noexcept { autoDb = volumeDb; autoPan = pan; autoRoom = room; }
+    void clearAutomation() noexcept { autoDb = 0.0f; autoPan = autoRoom = std::numeric_limits<float>::quiet_NaN(); }
     /** A rack effect's meter (dB held down) - for the compressor / limiter / multiband graphs. */
     float getModuleMeterDb (int module, int band = -1) const noexcept { return chain.getMeterDb (module, band); }
 
@@ -116,6 +123,9 @@ public:
 
 private:
     float* roomBus = nullptr;
+    float autoDb = 0.0f, autoPan = std::numeric_limits<float>::quiet_NaN(), autoRoom = std::numeric_limits<float>::quiet_NaN();
+    float lastGain = -1.0f, lastPan = 0.0f, lastRoom = 0.0f;   // where the previous block ended (for gliding)
+    std::vector<float> gainRamp;
     void updateFilters();
 
     ChannelSettings settings;

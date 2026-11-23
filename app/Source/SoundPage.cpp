@@ -745,8 +745,12 @@ SoundPage::SoundPage (AudioEngine& e) : engine (e)
     proMode.setTooltip ("Your installed professional plugins (FabFilter, Ozone, Waves...) with their own panels - kept separate from SpasiX's presets");
     groupsMode.setTooltip ("The whole band at once: every track in its group (vocals, backing vocals, guitars, bass, drums, keys...), "
                            "one fader and glue per group, and ONE shared room. 'AI: organise my session' sets it all up.");
-    for (auto* b : { &spasixMode, &proMode, &groupsMode }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
+    autoMode.setTooltip ("Make the mix move with the song: volume, pan and reverb of every track over time - draw it, record your moves, "
+                         "or let the AI ride the vocal.");
+    for (auto* b : { &spasixMode, &proMode, &groupsMode, &autoMode }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
     addChildComponent (groupMixer);
+    addChildComponent (automation);
+    autoMode.onClick = [this] { showAutomationPage(); };
     groupsMode.onClick = [this] { showGroupsPage(); };
     spasixMode.onClick = [this] { setProMode (false); };
     proMode.onClick = [this] { setProMode (true); };
@@ -1167,6 +1171,7 @@ void SoundPage::setProMode (bool pro)
     if (pro && (! selected.valid() || selected.track < 0)) { setStatus ("Click a track first - then its plugins open.", Theme::amber); return; }
     showPlugins = pro;
     showGroups = false;
+    showAutomation = false;
     // what you see is what you hear: the pro plugins page plays your plugins, the SpasiX page plays SpasiX
     engine.setPluginSound (pro && selected.valid() && selected.track >= 0 && engine.getNumPlugins (selected.track) > 0);
     resized();
@@ -1174,6 +1179,7 @@ void SoundPage::setProMode (bool pro)
 
 bool SoundPage::showingProView()
 {
+    if (showAutomation) return true;   // the automation lines need room too
     if (showGroups || showPlugins || ! selected.valid() || selected.track < 0 || songMode) return false;
     const auto rack = rackOf (selected);
     if (shownModule < 0 || shownModule >= (int) rack.size()) return false;
@@ -1225,8 +1231,19 @@ void SoundPage::runMixAssistant()
     });
 }
 
+void SoundPage::showAutomationPage()
+{
+    showAutomation = true;
+    showGroups = false;
+    showPlugins = false;
+    engine.setPluginSound (false);
+    automation.refresh();
+    resized();
+}
+
 void SoundPage::showGroupsPage()
 {
+    showAutomation = false;
     showGroups = true;
     showPlugins = false;
     engine.setPluginSound (false);
@@ -1242,12 +1259,15 @@ void SoundPage::layoutModules()
     pluginsTab.setVisible (false);   // the mode buttons on top lead there now
     proMode.setEnabled (pluginsAllowed);
     const bool pro = showPlugins;
-    const bool sp = ! pro && ! showGroups;
+    const bool sp = ! pro && ! showGroups && ! showAutomation;
+    autoMode.setColour (juce::TextButton::buttonColourId, showAutomation ? Theme::violet.darker (0.1f) : Theme::bg1);
+    autoMode.setColour (juce::TextButton::textColourOffId, showAutomation ? Theme::textOn (Theme::violet.darker (0.1f)) : Theme::text);
+    automation.setVisible (showAutomation);
     spasixMode.setColour (juce::TextButton::buttonColourId, sp ? Theme::cyan.darker (0.25f) : Theme::bg1);
     spasixMode.setColour (juce::TextButton::textColourOffId, sp ? Theme::textOn (Theme::cyan.darker (0.25f)) : Theme::text);
     groupsMode.setColour (juce::TextButton::buttonColourId, showGroups ? Theme::gold.darker (0.3f) : Theme::bg1);
     groupsMode.setColour (juce::TextButton::textColourOffId, showGroups ? Theme::textOn (Theme::gold.darker (0.3f)) : Theme::text);
-    groupMixer.setVisible (showGroups);
+    groupMixer.setVisible (showGroups && ! showAutomation);
     proMode.setColour (juce::TextButton::buttonColourId, pro ? Theme::violet : Theme::bg1);
     proMode.setColour (juce::TextButton::textColourOffId, pro ? Theme::textOn (Theme::violet) : Theme::text);
     if (pluginsAllowed)
@@ -1262,7 +1282,7 @@ void SoundPage::layoutModules()
         pluginsTab.setColour (juce::TextButton::textColourOffId, showPlugins ? Theme::textOn (Theme::violet) : Theme::text);
         pluginsTab.setBounds (moduleTabArea.withLeft (moduleTabArea.getRight() - 170));
     }
-    moduleView.setVisible (! showPlugins && ! showGroups);
+    moduleView.setVisible (! showPlugins && ! showGroups && ! showAutomation);
     pluginRack.setVisible (showPlugins);
     if (showPlugins)
     {
@@ -2221,16 +2241,18 @@ void SoundPage::resized()
         {
             // two separate worlds: SpasiX's presets & effects  |  your professional plugins
             auto mr = p.removeFromTop (34);
-            const int mw = juce::jmin (400, (mr.getWidth() - 16) / 3);
+            const int mw = juce::jmin (340, (mr.getWidth() - 24) / 4);
             spasixMode.setBounds (mr.removeFromLeft (mw));
             mr.removeFromLeft (8);
             groupsMode.setBounds (mr.removeFromLeft (mw));
             mr.removeFromLeft (8);
+            autoMode.setBounds (mr.removeFromLeft (mw));
+            mr.removeFromLeft (8);
             proMode.setBounds (mr.removeFromLeft (mw));
             p.removeFromTop (8);
         }
-        const bool pro = showPlugins || showGroups;
-        if (showGroups)
+        const bool pro = showPlugins || showGroups || showAutomation;
+        if (showGroups || showAutomation)
         {
             for (juce::Component* c : { (juce::Component*) &addEffect, (juce::Component*) &clearRack, (juce::Component*) &rackTitle,
                                         (juce::Component*) &touchLabel, (juce::Component*) &suggestTouches, (juce::Component*) &suggestLabel,
@@ -2242,6 +2264,7 @@ void SoundPage::resized()
             moduleTabArea = {};
             moduleView.setBounds (p);
             groupMixer.setBounds (p);
+            automation.setBounds (p);
             layoutModules();
             return;
         }

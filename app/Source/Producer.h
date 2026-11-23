@@ -7,6 +7,7 @@
 #include "spasix/ToneMatch.h"
 #include "spasix/Detect.h"
 #include "MixAssistant.h"
+#include "Automation.h"
 #include "Styles.h"
 
 /** The AI Producer: one click (or none - hands-free) from a dry take to a finished, exported song.
@@ -259,6 +260,24 @@ private:
                           + (std::abs (pan) > 0.01f ? juce::String (pan < 0 ? ", placed left" : ", placed right") : juce::String())
                           + ", level " + (fader >= 0 ? "+" : "") + juce::String (fader, 1) + " dB");
             }
+        }
+
+        // ---- 4a. the vocal ride: an engineer's hand on the lead vocal fader (unless you drew your own)
+        {
+            juce::StringArray rode;
+            onMessageThread ([this, number, &rode]
+            {
+                const int i = indexOf (number);
+                if (i < 0 || i != engine.getSelectedTake()) return;
+                const auto& tk = engine.getTakes().getReference (i);
+                for (int t = 0; t < tk.sources.size() && t < tk.trackFiles.size(); ++t)
+                    if ((spasix::SourceType) tk.sources[t] == spasix::SourceType::Vocal && ! engine.hasAutomation (t, AutoParam::Volume))
+                    {
+                        const auto msg = Automation::rideVocal (engine, t, 3.0f);
+                        if (msg.startsWith ("Vocal ride")) rode.add (t < tk.trackNames.size() ? tk.trackNames[t] : juce::String ("vocal"));
+                    }
+            });
+            if (! rode.isEmpty()) done.add ("Vocal ride on " + rode.joinIntoString (", ") + ": quiet phrases up, loud ones down (up to 3 dB) - see Mix > Automation");
         }
 
         // ---- 4b. a band (3 parts or more): groups and one shared room - unless you set your own already

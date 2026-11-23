@@ -1651,7 +1651,7 @@ void AudioEngine::syncDryFolder()
 bool AudioEngine::selectTake (int index)
 {
     if (index < 0 || index >= takes.size()) return false;
-    if (index != selectedTake) redoEdits.clear();
+    if (index != selectedTake) { redoEdits.clear(); autoUndo.clear(); autoRedo.clear(); }
 
     std::array<juce::AudioBuffer<float>, maxTracks> fresh;
     long long len = 0;
@@ -1683,6 +1683,11 @@ bool AudioEngine::selectTake (int index)
     selectedTake = index;
     liveRoles = rolesFor (takes[index]);
     liveGroups = groupsFor (takes[index], settings);
+    {
+        auto lanes = loadAutomation (takes[index]);
+        const juce::ScopedLock sl (lock);
+        autoLanes = std::move (lanes);
+    }
     liveGuitarMic = false;
     for (int i = 0; i < maxTracks && i < takes[index].sources.size(); ++i)
         if (liveRoles[(size_t) i] == Balancer::Guitar && (SourceType) takes[index].sources[i] == SourceType::AcousticGuitarMic) liveGuitarMic = true;
@@ -1965,6 +1970,14 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
     for (int g = 0; g < spasix::numGroups; ++g) { offBus[(size_t) g].prepare (fs); offBus[(size_t) g].set (offGs[(size_t) g]); offAnyGroupSolo |= offGs[(size_t) g].solo; }
     juce::AudioBuffer<float> offGroupBuf (2 * spasix::numGroups, block);
     if (offGroups) for (int i = 0; i < numT; ++i) offline[(size_t) i].setRoomBus (offRoom.isOn() ? offRoom.sendBuffer() : nullptr);
+    // automation of THIS take (the dry / raw sound and single-track renders don't move)
+    const bool offAuto = ! raw && onlyTrack < 0 && automationOn.load();
+    AutoLanes offLanes;
+    if (offAuto)
+    {
+        if (takeIndex == selectedTake) { const juce::ScopedLock sl (lock); offLanes = autoLanes; }
+        else offLanes = loadAutomation (t);
+    }
     std::vector<float> plL ((size_t) block), plR ((size_t) block);
     juce::MidiBuffer plMidi;
     juce::AudioBuffer<float> plWork (8, block);
@@ -1990,6 +2003,7 @@ juce::AudioBuffer<float> AudioEngine::renderMix (int takeIndex, std::function<bo
             if (guitarMic) vocalOutOfGuitar.process (works[(size_t) refTrack].data(), works[(size_t) micTrack].data(), n);
         }
         if (balance) offlineBalancer.process (ins.data(), roles.data(), numT, n);
+        if (offAuto) applyAutomation (offline, offLanes, numT, (double) (pos + n / 2) / fs);
         std::array<bool, spasix::numGroups> used {};
         if (offGroups) { offGroupBuf.clear(); if (offRoom.isOn()) offRoom.clearSend (n); }
         for (int i = 0; i < numT; ++i)
@@ -3172,9 +3186,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
     const bool layering = st == State::Recording && overdubTake >= 0;
     const bool playing = st == State::Playing || layering;
     int numStrips = numTracks;
+    double autoTime = -1.0;
     if (playing)
     {
         const long long pos = layering ? position.load() - numSamples : position.load();
+        autoTime = (double) (pos + numSamples / 2) / sampleRate;
         for (int t = 0; t < maxTracks; ++t)
         {
             float* dst = scratch.getWritePointer (t);
@@ -3247,6 +3263,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         bool anySolo = false;
         for (int t = 0; t < numStrips; ++t) anySolo |= trackSolo[(size_t) t].load();
         for (auto& ls : loadedStems) anySolo |= ls->info.solo;
+        // automation: each track's volume / pan / room at this moment of the song
+        if (playing && autoTime >= 0.0 && automationOn.load() && ! fxBypass.load()) applyAutomation (strips, autoLanes, numStrips, autoTime);
+        else for (int t = 0; t < numStrips; ++t) strips[(size_t) t].clearAutomation();
         // groups: when playing, every track goes into its group bus (glue, group fader), then into the mix
         const bool useGroups = playing && numSamples <= groupBuf.getNumSamples();
         bool anyGroupSolo = false;
@@ -3690,8 +3709,49 @@ void AudioEngine::addEdit (const TimelineEdit& e)
     if (state != State::Stopped) stop();
     takes.getReference (ti).edits.push_back (e);
     redoEdits.clear();
+    { const juce::ScopedLock sl (lock); autoUndo.push_back (autoLanes); }
+    autoRedo.clear();
+    moveAutomationFor (e);
     saveEdits (takes[ti]);
     selectTake (ti);
+}
+
+void AudioEngine::moveAutomationFor (const TimelineEdit& e)
+{
+    // only edits on the whole song move the timeline
+    if (e.track >= 0 || (e.type != TimelineEdit::Cut && e.type != TimelineEdit::KeepOnly)) return;
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& tr : autoLanes)
+            for (auto& pts : tr)
+            {
+                if (pts.empty()) continue;
+                std::vector<AutoPoint> out;
+                const float atStart = automationAt (pts, e.start, 0.0f), atEnd = automationAt (pts, e.end, 0.0f);
+                if (e.type == TimelineEdit::Cut)
+                {
+                    const double gap = e.end - e.start;
+                    for (auto& p : pts)
+                    {
+                        if (p.t < e.start) out.push_back (p);
+                        else if (p.t > e.end) out.push_back ({ p.t - gap, p.v });
+                    }
+                    // the join keeps both sides' values
+                    out.push_back ({ e.start - 0.001, atStart });
+                    out.push_back ({ e.start, atEnd });
+                }
+                else
+                {
+                    out.push_back ({ 0.0, atStart });
+                    for (auto& p : pts) if (p.t > e.start && p.t < e.end) out.push_back ({ p.t - e.start, p.v });
+                    out.push_back ({ e.end - e.start, atEnd });
+                }
+                std::sort (out.begin(), out.end(), [] (const AutoPoint& a, const AutoPoint& b) { return a.t < b.t; });
+                out.erase (std::remove_if (out.begin(), out.end(), [] (const AutoPoint& p) { return p.t < 0.0; }), out.end());
+                pts = std::move (out);
+            }
+    }
+    saveAutomation();
 }
 
 bool AudioEngine::canUndoEdit() const
@@ -3706,6 +3766,16 @@ void AudioEngine::undoEdit()
     auto& t = takes.getReference (selectedTake);
     redoEdits.push_back (t.edits.back());
     t.edits.pop_back();
+    if (! autoUndo.empty())
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            autoRedo.push_back (autoLanes);
+            autoLanes = autoUndo.back();
+        }
+        autoUndo.pop_back();
+        saveAutomation();
+    }
     saveEdits (t);
     selectTake (selectedTake);
 }
@@ -3717,6 +3787,16 @@ void AudioEngine::redoEdit()
     auto& t = takes.getReference (selectedTake);
     t.edits.push_back (redoEdits.back());
     redoEdits.pop_back();
+    if (! autoRedo.empty())
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            autoUndo.push_back (autoLanes);
+            autoLanes = autoRedo.back();
+        }
+        autoRedo.pop_back();
+        saveAutomation();
+    }
     saveEdits (t);
     selectTake (selectedTake);
 }
@@ -3901,4 +3981,85 @@ spasix::Spectrum AudioEngine::othersSpectrum (int takeIndex, int track)
     }
     for (int k = 0; k < spasix::Spectrum::bands; ++k) sum.db[(size_t) k] = (float) (10.0 * std::log10 (power[(size_t) k] + 1e-14));
     return sum;
+}
+
+// ============================================================== automation
+
+void AudioEngine::applyAutomation (std::array<spasix::ChannelStrip, maxTracks>& st, const AutoLanes& lanes, int numTracks, double timeSec)
+{
+    for (int t = 0; t < juce::jmin (numTracks, (int) maxTracks); ++t)
+    {
+        const auto& l = lanes[(size_t) t];
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        st[(size_t) t].setAutomation (automationAt (l[(size_t) AutoParam::Volume], timeSec, 0.0f),
+                                      l[(size_t) AutoParam::Pan].empty() ? nan : automationAt (l[(size_t) AutoParam::Pan], timeSec, 0.0f),
+                                      l[(size_t) AutoParam::Room].empty() ? nan : automationAt (l[(size_t) AutoParam::Room], timeSec, 0.0f));
+    }
+}
+
+AudioEngine::AutoLanes AudioEngine::loadAutomation (const Take& t) const
+{
+    AutoLanes lanes;
+    const auto v = juce::JSON::parse (t.folder.getChildFile ("automation.json"));
+    if (auto* arr = v.getArray())
+        for (auto& lane : *arr)
+        {
+            const int tr = (int) lane.getProperty ("track", -1), p = (int) lane.getProperty ("param", -1);
+            if (tr < 0 || tr >= maxTracks || p < 0 || p >= numAutoParams) continue;
+            auto& pts = lanes[(size_t) tr][(size_t) p];
+            if (auto* ps = lane["points"].getArray())
+                for (auto& pt : *ps)
+                    if (auto* xy = pt.getArray(); xy != nullptr && xy->size() == 2) pts.push_back ({ (double) (*xy)[0], (float) (double) (*xy)[1] });
+            std::sort (pts.begin(), pts.end(), [] (const AutoPoint& a, const AutoPoint& b) { return a.t < b.t; });
+        }
+    return lanes;
+}
+
+void AudioEngine::saveAutomation()
+{
+    if (selectedTake < 0 || selectedTake >= takes.size()) return;
+    juce::Array<juce::var> arr;
+    {
+        const juce::ScopedLock sl (lock);
+        for (int tr = 0; tr < maxTracks; ++tr)
+            for (int p = 0; p < numAutoParams; ++p)
+            {
+                const auto& pts = autoLanes[(size_t) tr][(size_t) p];
+                if (pts.empty()) continue;
+                auto o = SettingsIO::obj();
+                SettingsIO::set (o, "track", tr);
+                SettingsIO::set (o, "param", p);
+                juce::Array<juce::var> ps;
+                for (auto& pt : pts) ps.add (juce::Array<juce::var> { std::round (pt.t * 1000.0) / 1000.0, std::round ((double) pt.v * 1000.0) / 1000.0 });
+                SettingsIO::set (o, "points", ps);
+                arr.add (o);
+            }
+    }
+    const auto f = takes.getReference (selectedTake).folder.getChildFile ("automation.json");
+    if (arr.isEmpty()) f.deleteFile();
+    else f.replaceWithText (juce::JSON::toString (juce::var (arr)));
+}
+
+std::vector<AutoPoint> AudioEngine::getAutomation (int track, AutoParam p) const
+{
+    if (track < 0 || track >= maxTracks) return {};
+    const juce::ScopedLock sl (lock);
+    return autoLanes[(size_t) track][(size_t) p];
+}
+
+void AudioEngine::setAutomation (int track, AutoParam p, std::vector<AutoPoint> pts)
+{
+    if (track < 0 || track >= maxTracks) return;
+    std::sort (pts.begin(), pts.end(), [] (const AutoPoint& a, const AutoPoint& b) { return a.t < b.t; });
+    {
+        const juce::ScopedLock sl (lock);
+        autoLanes[(size_t) track][(size_t) p] = std::move (pts);
+    }
+    // room automation needs the shared room
+    if (p == AutoParam::Room && ! getAutomation (track, p).empty() && ! getRoomSettings().on)
+    {
+        auto r = getRoomSettings(); r.on = true; setRoomSettings (r);
+    }
+    saveAutomation();
+    mixDirty = true;
 }

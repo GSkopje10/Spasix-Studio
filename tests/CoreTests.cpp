@@ -3,6 +3,7 @@
 #include "spasix/Tonal.h"
 #include "spasix/Modules.h"
 #include <algorithm>
+#include <limits>
 // Core engine tests - no framework needed, run with ctest or directly.
 
 #include "spasix/Analysis.h"
@@ -94,6 +95,46 @@ static void test (const char* name, const std::function<void()>& fn)
 
 int main()
 {
+    test ("automation on a track: volume glides without clicks, -40 = silent, pan and room move", []
+    {
+        ChannelSettings cs; cs.hpfOn = false; cs.compOn = false;
+        ChannelStrip st; st.prepare (fs, 512); st.setSettings (cs);
+        std::vector<float> in (512), L (512), R (512);
+        long long t = 0;
+        auto block = [&] (float db, float pan, float room)
+        {
+            for (int i = 0; i < 512; ++i, ++t) in[(size_t) i] = 0.5f * (float) std::sin (2 * 3.14159265 * 200 * (double) t / fs);
+            std::fill (L.begin(), L.end(), 0.0f); std::fill (R.begin(), R.end(), 0.0f);
+            st.setAutomation (db, pan, room);
+            st.process (in.data(), L.data(), R.data(), 512);
+        };
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        for (int k = 0; k < 8; ++k) block (0.0f, nan, nan);
+        float before = 0; for (float v : L) before = std::max (before, std::abs (v));
+        // a sudden -20 dB: the change glides over the block - the biggest step between samples stays tiny
+        block (-20.0f, nan, nan);
+        float jump = 0; for (int i = 1; i < 512; ++i) jump = std::max (jump, std::abs (L[(size_t) i] - L[(size_t) i - 1]));
+        block (-20.0f, nan, nan);
+        float after = 0; for (float v : L) after = std::max (after, std::abs (v));
+        std::printf ("    peak %.3f -> %.3f (%.1f dB), biggest sample step %.4f\n", before, after, 20 * std::log10 (after / before), jump);
+        CHECK (std::abs (20 * std::log10 (after / before) + 20.0) < 0.3);
+        CHECK (jump < 0.05f);
+        block (-40.0f, nan, nan); block (-40.0f, nan, nan);
+        float silent = 0; for (float v : L) silent = std::max (silent, std::abs (v));
+        CHECK (silent < 1.0e-6f);
+        // pan hard left: the right side goes quiet
+        block (0.0f, -1.0f, nan); block (0.0f, -1.0f, nan);
+        float r = 0, l = 0; for (int i = 0; i < 512; ++i) { r = std::max (r, std::abs (R[(size_t) i])); l = std::max (l, std::abs (L[(size_t) i])); }
+        CHECK (r < 1.0e-4f && l > 0.5f);
+        // room automation sends into the room bus even when the track's own send is 0
+        std::vector<float> bus (512, 0.0f);
+        st.setRoomBus (bus.data());
+        block (0.0f, nan, 0.5f); std::fill (bus.begin(), bus.end(), 0.0f); block (0.0f, nan, 0.5f);
+        float sent = 0; for (float v : bus) sent = std::max (sent, std::abs (v));
+        CHECK (sent > 0.1f);
+        st.clearAutomation();
+    });
+
     test ("master: band width keeps a mono bass and opens the highs; flat when neutral", []
     {
         auto sideOut = [] (MasterSettings m, double hz)

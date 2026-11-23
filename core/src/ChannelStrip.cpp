@@ -14,6 +14,8 @@ void ChannelStrip::prepare (double sampleRate, int maxBlockSize)
     send.assign ((size_t) maxBlockSize, 0.0f);
     stL.assign ((size_t) maxBlockSize, 0.0f);
     stR.assign ((size_t) maxBlockSize, 0.0f);
+    gainRamp.assign ((size_t) maxBlockSize, 0.0f);
+    lastGain = -1.0f;
     maxBlock = maxBlockSize;
 
     gate.prepare (fs);
@@ -107,14 +109,33 @@ void ChannelStrip::process (const float* in, float* outL, float* outR, int n) no
         dry[(size_t) i] = x;
     }
 
-    const float fader = s.mute ? 0.0f : dbToGain (s.faderDb);
+    // fader (+ automation), gliding from where the last block ended so moves never click
+    const float target = (s.mute || autoDb <= -40.0f) ? 0.0f : dbToGain (s.faderDb + autoDb);
+    const float panNow = std::clamp (std::isnan (autoPan) ? s.pan : autoPan, -1.0f, 1.0f);
+    const float roomNow = std::isnan (autoRoom) ? s.roomSend : std::clamp (autoRoom, 0.0f, 1.0f);
+    if (lastGain < 0.0f) { lastGain = target; lastPan = panNow; lastRoom = roomNow; }
+    const int rampN = std::min (n, (int) gainRamp.size());
+    for (int i = 0; i < rampN; ++i) gainRamp[(size_t) i] = lastGain + (target - lastGain) * (float) (i + 1) / (float) n;
+    const float roomFrom = lastRoom;
+    const bool panMoves = std::abs (panNow - lastPan) > 1.0e-4f;
+    const float panFrom = lastPan;
+    lastGain = target; lastPan = panNow; lastRoom = roomNow;
+
     // constant-power pan law
-    const float angle = (std::clamp (s.pan, -1.0f, 1.0f) + 1.0f) * 0.25f * (float) kPi;
+    const float angle = (panNow + 1.0f) * 0.25f * (float) kPi;
     const float gl = std::cos (angle) * 1.41421356f;
     const float gr = std::sin (angle) * 1.41421356f;
 
     // stereo stage: inserts (imported chains), exciter, doubler
-    for (int i = 0; i < n; ++i) { stL[(size_t) i] = dry[(size_t) i] * gl; stR[(size_t) i] = dry[(size_t) i] * gr; }
+    if (panMoves)
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = (panFrom + (panNow - panFrom) * (float) (i + 1) / (float) n + 1.0f) * 0.25f * (float) kPi;
+            stL[(size_t) i] = dry[(size_t) i] * std::cos (a) * 1.41421356f;
+            stR[(size_t) i] = dry[(size_t) i] * std::sin (a) * 1.41421356f;
+        }
+    else
+        for (int i = 0; i < n; ++i) { stL[(size_t) i] = dry[(size_t) i] * gl; stR[(size_t) i] = dry[(size_t) i] * gr; }
     if (! bypassed)
     {
         if (rack) chain.process (stL.data(), stR.data(), n, bpm);
@@ -127,22 +148,26 @@ void ChannelStrip::process (const float* in, float* outL, float* outR, int n) no
     // sends are post-fader, fed from the processed signal
     if (! bypassed && s.delaySend > 0.0f)
     {
-        for (int i = 0; i < n; ++i) send[(size_t) i] = 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.delaySend * fader;
+        for (int i = 0; i < n; ++i) send[(size_t) i] = 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.delaySend * gainRamp[(size_t) i];
         delay.process (send.data(), wetL.data(), wetR.data(), n);
     }
     if (! bypassed && s.reverbSend > 0.0f)
     {
-        for (int i = 0; i < n; ++i) send[(size_t) i] = 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.reverbSend * fader;
+        for (int i = 0; i < n; ++i) send[(size_t) i] = 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.reverbSend * gainRamp[(size_t) i];
         reverb.process (send.data(), wetL.data(), wetR.data(), n);
     }
 
-    if (roomBus != nullptr && ! bypassed && s.roomSend > 0.0f)
-        for (int i = 0; i < n; ++i) roomBus[i] += 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * s.roomSend * fader;
+    if (roomBus != nullptr && ! bypassed && (roomNow > 0.0f || roomFrom > 0.0f))
+        for (int i = 0; i < n; ++i)
+        {
+            const float rs = roomFrom + (roomNow - roomFrom) * (float) (i + 1) / (float) n;
+            roomBus[i] += 0.5f * (stL[(size_t) i] + stR[(size_t) i]) * rs * gainRamp[(size_t) i];
+        }
 
     for (int i = 0; i < n; ++i)
     {
-        const float l = stL[(size_t) i] * fader + wetL[(size_t) i];
-        const float r = stR[(size_t) i] * fader + wetR[(size_t) i];
+        const float l = stL[(size_t) i] * gainRamp[(size_t) i] + wetL[(size_t) i];
+        const float r = stR[(size_t) i] * gainRamp[(size_t) i] + wetR[(size_t) i];
         outL[i] += l;
         outR[i] += r;
         blockPeak = std::max (blockPeak, std::max (std::abs (l), std::abs (r)));

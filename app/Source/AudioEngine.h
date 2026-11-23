@@ -47,6 +47,22 @@ struct StemAudio
 
 /** One edit on the timeline. Never changes the recorded files: it's applied when the take is played or exported.
     Times are in seconds on the timeline as it was when the edit was made (edits apply in order). */
+/** Automation: a parameter that changes over the song - points in time, joined by straight lines. */
+struct AutoPoint { double t = 0; float v = 0; };
+enum class AutoParam { Volume, Pan, Room };   // volume: dB on top of the fader (-40 = silent); pan -1..1; room send 0..1
+inline constexpr int numAutoParams = 3;
+/** The value at time t (holds before the first and after the last point); def when there are no points. */
+inline float automationAt (const std::vector<AutoPoint>& pts, double t, float def)
+{
+    if (pts.empty()) return def;
+    if (t <= pts.front().t) return pts.front().v;
+    if (t >= pts.back().t) return pts.back().v;
+    auto it = std::upper_bound (pts.begin(), pts.end(), t, [] (double x, const AutoPoint& p) { return x < p.t; });
+    const auto& b = *it; const auto& a = *(it - 1);
+    const double f = (t - a.t) / juce::jmax (1.0e-9, b.t - a.t);
+    return (float) (a.v + (b.v - a.v) * f);
+}
+
 struct TimelineEdit
 {
     enum Type { Cut, Silence, KeepOnly, FadeIn, FadeOut, Move, Copy };
@@ -253,6 +269,15 @@ public:
     /** Put a track in another group (-1 = by its kind). */
     void setTrackGroup (int track, int group);
     void refreshLiveGroups();
+
+    // ---- automation (per take: volume / pan / room of each track, changing over the song)
+    using AutoLanes = std::array<std::array<std::vector<AutoPoint>, numAutoParams>, maxTracks>;
+    std::vector<AutoPoint> getAutomation (int track, AutoParam p) const;
+    /** Replaces a lane (sorted by time) and saves it with the take. */
+    void setAutomation (int track, AutoParam p, std::vector<AutoPoint> pts);
+    bool hasAutomation (int track, AutoParam p) const { return ! getAutomation (track, p).empty(); }
+    void setAutomationOn (bool on) { automationOn = on; }
+    bool isAutomationOn() const { return automationOn.load(); }
 
     // ---- analysers (Pro EQ / dynamics graphs / clash detection)
     /** Which track the live analyser listens to (-1 = none). */
@@ -551,6 +576,8 @@ private:
     int finishedTakes = 0;
     juce::Array<int> sessionTakes;
     std::vector<TimelineEdit> redoEdits;
+    std::vector<AutoLanes> autoUndo, autoRedo;   // the automation before each edit (a cut moves the points with the music)
+    void moveAutomationFor (const TimelineEdit& e);
     void saveEdits (const Take& t);
     /** Scanning devices can block for seconds while Windows is busy (Bluetooth headphones sleeping / waking):
         never more than once every few seconds per device type. */
@@ -573,6 +600,11 @@ private:
     spasix::SharedRoom sharedRoom;
     juce::AudioBuffer<float> groupBuf;                 // 2 channels per group
     std::array<int, maxTracks> liveGroups {};
+    AutoLanes autoLanes;                 // the selected take's automation
+    std::atomic<bool> automationOn { true };
+    AutoLanes loadAutomation (const Take& t) const;
+    void saveAutomation();
+    void applyAutomation (std::array<spasix::ChannelStrip, maxTracks>& strips, const AutoLanes& lanes, int numTracks, double timeSec);
     std::atomic<int> analyserTrack { -1 };
     static constexpr int analyserSize = 8192;
     std::vector<float> anaPre = std::vector<float> ((size_t) analyserSize, 0.0f), anaPost = std::vector<float> ((size_t) analyserSize, 0.0f);
