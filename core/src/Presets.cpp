@@ -570,6 +570,74 @@ namespace
             }
             st.inserts = keep;
         }
+
+        // ================= Your studio mic + pickup (23 Nov 2026 session, song 1): depth and air back =================
+        // Measured on the dry files: the studio mic is boxy at 250-400 Hz with an 800 Hz honk and a very dark top
+        // (3-4 kHz 16 dB down, air 22-31 dB down); the pickup piles up 100-400 Hz by 20-26 dB. These chains bring the
+        // words and the shine back, keep the voice steady and put it in a deep hall with a soft echo - added AFTER the
+        // natural pass on purpose: their echo, air and width are what gives your voice its depth.
+        {
+            auto rv = [] (float size, float damp, float pre, float mix, float dist, float bass)
+            {
+                ModuleSettings m; m.type = ModuleType::Reverb; m.label = "Soul hall";
+                m.reverb.roomSize = size; m.reverb.damping = damp; m.reverb.preDelayMs = pre; m.reverb.lowCutHz = 260; m.reverb.highCutHz = 8500;
+                m.reverb.distance = dist; m.reverb.bassDecay = bass; m.reverb.movement = 0.55f;
+                m.mix = mix; m.outputDb = -20.0f * std::log10 (1.0f - mix);
+                return m;
+            };
+            auto echo = []
+            {
+                ModuleSettings m; m.type = ModuleType::Delay; m.label = "Soft echo";
+                m.delayMs = 465.0f; m.feedback = 0.28f; m.mix = 0.09f; m.lowCutHz = 450; m.highCutHz = 3800; m.pingPong = true;
+                m.outputDb = -20.0f * std::log10 (1.0f - m.mix);
+                return m;
+            };
+            auto airMod = [] (float drive, float hz) { ModuleSettings m; m.type = ModuleType::Exciter; m.drive = drive; m.freqHz = hz; m.label = "Air"; return m; };
+            auto eqs = [] (std::initializer_list<EqBand> b, const char* label) { return eqModule (b, label); };
+            using K = EqBand;
+
+            Builder voc; voc.chain ("VIP Vocal - Studio Mic Soul Depth");
+            voc.s.hpfOn = false; voc.s.compOn = false;
+            voc.insert (eqs ({ { true, K::LowCut, 85, 0, 0.707f, 2 }, { true, K::Peak, 400, -3.0f, 1.0f, 1 }, { true, K::Peak, 820, -4.5f, 1.6f, 1 },
+                               { true, K::Peak, 3200, 7.5f, 0.8f, 1 }, { true, K::Peak, 5500, 3.0f, 1.0f, 1 }, { true, K::HighShelf, 9500, 9.5f, 0.7f, 1 } }, "Voice tone"))
+               .insert (airMod (0.4f, 3500.0f))
+               .insert (compModule (-24, 3.0f, 10, 120, 4.0f, "Leveler"))
+               .insert (deEssModule (6500, -32, 7))
+               .insert (compModule (-10, 6.0f, 2, 60, 0.0f, "Peak catcher"))
+               .insert (colourModule (ModuleType::Saturation, 0.2f, 0.6f, 0, "Tape"))
+               .insert (rv (0.80f, 0.55f, 70.0f, 0.24f, 0.45f, 0.75f))
+               .insert (echo());
+            v.push_back (mine ("VIP Vocal - Studio Mic Soul Depth",
+                               "Made from your studio-mic session: the box and the 800 Hz honk out, your words and the shine of your voice back, "
+                               "steady level, a deep soul hall with a soft echo. For the studio mic on your voice (with the pickup on the guitar).", S::Vocal, voc));
+
+            Builder gtr; gtr.chain ("VIP Guitar - Pickup Natural Depth");
+            gtr.s.hpfOn = false; gtr.s.compOn = false; gtr.s.acousticBody = 0.35f; gtr.s.doubler = 0.25f; gtr.s.pan = -0.12f;
+            gtr.insert (eqs ({ { true, K::LowCut, 75, 0, 0.707f, 2 }, { true, K::LowShelf, 180, -4.0f, 0.7f, 1 }, { true, K::Peak, 290, -5.5f, 0.8f, 1 },
+                               { true, K::Peak, 3800, 7.0f, 0.8f, 1 }, { true, K::HighShelf, 8000, 9.0f, 0.7f, 1 } }, "Pickup tone"))
+               .insert (airMod (0.3f, 4000.0f))
+               .insert (compModule (-28, 2.0f, 25, 180, 2.0f, "Gentle leveler"))
+               .insert (rv (0.80f, 0.55f, 30.0f, 0.15f, 0.55f, 0.70f));
+            v.push_back (mine ("VIP Guitar - Pickup Natural Depth",
+                               "Made from your pickup: the piezo boom (100-400 Hz) out, the strings' sparkle in, a little width and the same hall as your voice.",
+                               S::AcousticGuitarDI, gtr));
+
+            Builder one; one.chain ("VIP One Mic - Studio Mic Live Depth");
+            one.s.hpfOn = false; one.s.compOn = false;
+            one.insert (eqs ({ { true, K::LowCut, 65, 0, 0.707f, 2 }, { true, K::Peak, 260, -2.5f, 0.9f, 1 }, { true, K::Peak, 410, -2.5f, 1.2f, 1 },
+                               { true, K::Peak, 820, -4.0f, 1.6f, 1 }, { true, K::Peak, 3000, 7.0f, 0.8f, 1 }, { true, K::Peak, 5500, 3.0f, 1.0f, 1 },
+                               { true, K::HighShelf, 9000, 9.0f, 0.7f, 1 } }, "One-mic tone"))
+               .insert (airMod (0.35f, 3500.0f))
+               .insert (compModule (-24, 2.5f, 15, 160, 3.5f, "Leveler"))
+               .insert (deEssModule (6800, -32, 6))
+               .insert (compModule (-10, 5.0f, 2, 60, 0.0f, "Peak catcher"))
+               .insert (colourModule (ModuleType::Saturation, 0.18f, 0.6f, 0, "Tape"))
+               .insert (rv (0.80f, 0.55f, 70.0f, 0.24f, 0.45f, 0.75f))
+               .insert (echo());
+            v.push_back (mine ("VIP One Mic - Studio Mic Live Depth",
+                               "Made from your studio-mic session: voice and guitar on one mic - box and honk out, words and air back, a deep hall and a soft echo.",
+                               S::OneMicCombined, one));
+        }
         return v;
     }
 }

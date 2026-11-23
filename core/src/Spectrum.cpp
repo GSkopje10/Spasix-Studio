@@ -49,26 +49,38 @@ namespace
     /** Power per FFT bin -> dB per log band (each band averages the bins between its edges). */
     Spectrum toBands (const std::vector<double>& power, double fs)
     {
+        // the ENERGY in each band (like a 1/3-octave meter): bins summed across the band's width, fractional at the edges.
+        // A pure tone reads at its real level; real music reads the same way at the bottom and at the top.
         Spectrum s;
         const double binHz = fs / N;
+        const double hannEnbw = 1.5;   // a Hann window spreads one tone over ~1.5 bins of energy
+        auto density = [&] (double kf)   // interpolated power at a fractional bin
+        {
+            kf = std::clamp (kf, 1.0, (double) (N / 2 - 2));
+            const int k = (int) kf; const double fr = kf - k;
+            return power[(size_t) k] * (1.0 - fr) + power[(size_t) k + 1] * fr;
+        };
         for (int b = 0; b < Spectrum::bands; ++b)
         {
             const double f = Spectrum::freqOf (b);
-            const double lo = f / std::pow (1000.0, 0.5 / (Spectrum::bands - 1)), hi = f * std::pow (1000.0, 0.5 / (Spectrum::bands - 1));
-            double p = 0;
-            if (hi - lo < 2.0 * binHz)
+            const double half = std::pow (1000.0, 0.5 / (Spectrum::bands - 1));
+            const double lo = f / half / binHz, hi = f * half / binHz;   // in bins
+            double e = 0;
+            if (hi - lo < 1.0)
             {
-                // low down a band is narrower than the FFT bins: read the spectrum at the band's own frequency
-                const double kf = std::clamp (f / binHz, 1.0, (double) (N / 2 - 2));
-                const int k = (int) kf; const double fr = kf - k;
-                p = std::max (power[(size_t) k] * (1.0 - fr) + power[(size_t) k + 1] * fr, std::max (power[(size_t) k], power[(size_t) k + 1]) * (fr < 0.5 ? 1.0 - fr : fr) * 0.98);
+                // narrower than a bin (the deep lows): the band's share of the nearest bins
+                e = std::max (density (f / binHz), std::max (density (std::floor (f / binHz)), density (std::ceil (f / binHz))) * 0.98) * std::max (hi - lo, 1.0);
             }
             else
             {
-                const int k0 = std::clamp ((int) std::lround (lo / binHz), 1, N / 2 - 1), k1 = std::clamp ((int) std::lround (hi / binHz), k0, N / 2 - 1);
-                for (int k = k0; k <= k1; ++k) p = std::max (p, power[(size_t) k]);   // the strongest bin: a note reads at its real level
+                const int k0 = std::max (1, (int) std::floor (lo)), k1 = std::min (N / 2 - 1, (int) std::ceil (hi));
+                for (int k = k0; k <= k1; ++k)
+                {
+                    const double cover = std::clamp (std::min ((double) k + 0.5, hi) - std::max ((double) k - 0.5, lo), 0.0, 1.0);
+                    e += power[(size_t) k] * cover;
+                }
             }
-            s.db[(size_t) b] = (float) (10.0 * std::log10 (p + 1e-14));
+            s.db[(size_t) b] = (float) (10.0 * std::log10 (e / hannEnbw + 1e-14));
         }
         return s;
     }

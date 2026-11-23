@@ -89,11 +89,12 @@ private:
         const char* name = nullptr;
         switch (source)
         {
-            case S::Vocal:            name = slow ? "VIP Vocal - Warm Ballad" : fast ? "VIP Vocal - Clear Pop" : "VIP Vocal - Natural Depth"; break;
+            // your studio mic + pickup session: depth, words and air back (made from your own dry files)
+            case S::Vocal:            name = fast ? "VIP Vocal - Clear Pop" : "VIP Vocal - Studio Mic Soul Depth"; break;
             case S::AcousticGuitarDI:
             case S::AcousticGuitarMic:   // your takes are often marked "mic" while the guitar is on its pickup: the VIP fit adapts either way
-                                      name = slow ? "VIP Guitar - Warm Ballad" : fast ? "VIP Guitar - Bright Strum" : "VIP Guitar - Real Acoustic"; break;
-            case S::OneMicCombined:   name = "Signature Unplugged Deep"; break;
+                                      name = fast ? "VIP Guitar - Bright Strum" : "VIP Guitar - Pickup Natural Depth"; break;
+            case S::OneMicCombined:   name = "VIP One Mic - Studio Mic Live Depth"; break;
             default: break;
         }
         {
@@ -275,11 +276,11 @@ private:
                 for (int t = 0; t < tk.sources.size() && t < tk.trackFiles.size(); ++t)
                     if ((spasix::SourceType) tk.sources[t] == spasix::SourceType::Vocal && ! engine.hasAutomation (t, AutoParam::Volume))
                     {
-                        const auto msg = Automation::rideVocal (engine, t, 3.0f);
+                        const auto msg = Automation::rideVocal (engine, t, 5.0f);   // live sessions: you move closer / further - up to 5 dB
                         if (msg.startsWith ("Vocal ride")) rode.add (t < tk.trackNames.size() ? tk.trackNames[t] : juce::String ("vocal"));
                     }
             });
-            if (! rode.isEmpty()) done.add ("Vocal ride on " + rode.joinIntoString (", ") + ": quiet phrases up, loud ones down (up to 3 dB) - see Mix > Automation");
+            if (! rode.isEmpty()) done.add ("Vocal ride on " + rode.joinIntoString (", ") + ": quiet phrases up, loud ones down (up to 5 dB) - see Mix > Automation");
         }
 
         // ---- 4b. a band (3 parts or more): groups and one shared room - unless you set your own already

@@ -206,7 +206,7 @@ int main()
             const double w = ((double) (seed >> 8) / 16777216.0) * 2.0 - 1.0;
             b0 = 0.99765 * b0 + w * 0.0990460; b1 = 0.96300 * b1 + w * 0.2965164; b2 = 0.57000 * b2 + w * 1.0526913;
             const double pink = (b0 + b1 + b2 + w * 0.1848) * 0.05;
-            lp += 0.15 * (pink - lp);   // dull: ~1.2 kHz roll-off
+            lp += 0.06 * (pink - lp);   // dull: ~460 Hz roll-off
             v = (float) lp;
         }
         const auto sp = averageSpectrum (x.data(), (int) x.size(), fs);
