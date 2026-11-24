@@ -5,6 +5,8 @@
 #include "ExportPlace.h"
 #include "spasix/SongPolish.h"
 #include "spasix/ToneMatch.h"
+#include "spasix/Tonal.h"
+#include "spasix/Spectrum.h"
 #include "spasix/Detect.h"
 #include "MixAssistant.h"
 #include "Automation.h"
@@ -90,10 +92,10 @@ private:
         switch (source)
         {
             // your studio mic + pickup session: depth, words and air back (made from your own dry files)
-            case S::Vocal:            name = fast ? "VIP Vocal - Clear Pop" : "VIP Vocal - Studio Mic Soul Depth"; break;
+            case S::Vocal:            name = "VIP Vocal - Studio Mic Soul Depth"; break;   // whatever the tempo (120 is only the default)
             case S::AcousticGuitarDI:
             case S::AcousticGuitarMic:   // your takes are often marked "mic" while the guitar is on its pickup: the VIP fit adapts either way
-                                      name = fast ? "VIP Guitar - Bright Strum" : "VIP Guitar - Pickup Natural Depth"; break;
+                                      name = "VIP Guitar - Pickup Natural Depth"; break;
             case S::OneMicCombined:   name = "VIP One Mic - Studio Mic Live Depth"; break;
             default: break;
         }
@@ -223,10 +225,17 @@ private:
                 const bool laptop = source == S::PhoneOrLaptopMic && Styles::current() >= 0;
                 const auto* preset = presetFor (laptop ? S::Vocal : source, take.bpm);
                 auto s = preset != nullptr ? preset->settings : spasix::ChannelSettings();
-                const auto fit = juce::String (spasix::fitToneToRecording (s, x, fs, laptop ? S::OneMicCombined : source));
-                // natural space: a starting point, not a cathedral
-                s.reverbSend = juce::jmin (s.reverbSend, 0.30f);
-                for (auto& m : s.inserts) if (m.type == spasix::ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
+                // the 'Depth' presets were tuned by ear on your own sessions (EQ, de-esser, hall): the old per-track fit pulled
+                // their presence and air down by up to 9 dB and halved the hall - they keep their sound, and the tone match
+                // of the whole mix (4c) adapts them to a new guitar, mic or room instead
+                const bool tuned = preset != nullptr && juce::String (preset->name).contains ("Depth");
+                const auto fit = tuned ? juce::String() : juce::String (spasix::fitToneToRecording (s, x, fs, laptop ? S::OneMicCombined : source));
+                if (! tuned)
+                {
+                    // natural space: a starting point, not a cathedral
+                    s.reverbSend = juce::jmin (s.reverbSend, 0.30f);
+                    for (auto& m : s.inserts) if (m.type == spasix::ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
+                }
                 const float rms = activeRmsDb (x, fs);
                 const float fader = rms > -90.0f ? juce::jlimit (-12.0f, 12.0f, std::round ((levelTarget (source) - rms) * 2.0f) / 2.0f) : 0.0f;
                 const auto presetName = preset != nullptr ? juce::String (preset->name) : juce::String ("Clean");
@@ -234,7 +243,7 @@ private:
                 {
                     const auto cur = engine.getTrackSettings (t);
                     auto r = spasix::toRack (s);
-                    r.faderDb = fader; r.pan = std::abs (cur.pan) > 0.01f ? cur.pan : pan; r.mute = cur.mute;
+                    r.faderDb = fader; r.pan = std::abs (cur.pan) > 0.01f ? cur.pan : std::abs (pan) > 0.01f ? pan : r.pan; r.mute = cur.mute;   // yours, the band layout, or the preset's own
                     if (laptop)
                     {
                         // built-in mics: rumble, a boxy middle and a harsh fizz - cleaned before the voice preset
@@ -312,6 +321,13 @@ private:
             if (applied > 0) done.add ("Mix check: " + juce::String (applied) + (applied == 1 ? " fix" : " fixes") + " (EQ room between parts, rumble, placement) - see 'AI mix EQ' on the tracks");
         }
 
+        // ---- 4c. tone match: the whole mix measured against released songs - adapts to any guitar, mic, voice or room
+        if (! progress (0.715f, "Tone match: your mix against released songs...")) return "Stopped.";
+        {
+            const auto note = toneMatch (indexOf (number));
+            if (note.isNotEmpty()) done.add (note);
+        }
+
         // ---- 5. master
         if (! progress (0.72f, "Mastering: loudness, tone, glue, width...")) return "Stopped.";
         ti = indexOf (number);
@@ -327,6 +343,8 @@ private:
                 // your song style decides the flavour of the finish; the AI's measurements stay underneath
                 const int style = Styles::current();
                 if (style >= 0) Styles::applyTemplate (m, Styles::styles[style].master);
+                if (style >= 0 && Styles::styles[style].master == Styles::studioSoulMaster)
+                    m.bandWidth = { 0.75f, 1.0f, 1.2f };   // tight, centred lows; open, wide highs
                 onMessageThread ([this, m] { engine.setMasterSettings (m); engine.setMasterPreview (true); });
                 done.add (Styles::current() >= 0 ? "Mastered in your style: " + juce::String (Styles::styles[Styles::current()].name)
                                                  + " (" + Styles::masterTemplates[Styles::styles[Styles::current()].master].name + ")"
@@ -373,6 +391,73 @@ private:
         return report;
     }
 
+public:
+    static constexpr const char* toneMatchLabel = "AI tone match";
+
+    /** Measures the mix (before the master) against released songs and puts the same gentle EQ at the end of every track,
+        which is the same as one EQ on the mix (an engineer's mix-bus EQ). Re-running replaces it. Returns what it did. */
+    juce::String toneMatch (int ti)
+    {
+        if (ti < 0) return {};
+        const auto take = engine.getTakes()[ti];
+        const int tracks = juce::jmin ((int) AudioEngine::maxTracks, take.trackFiles.size());
+        // the old match comes out first, so it is measured from scratch
+        onMessageThread ([this, tracks]
+        {
+            for (int t = 0; t < tracks; ++t)
+            {
+                auto r = engine.getTrackSettings (t);
+                const auto n = r.inserts.size();
+                r.inserts.erase (std::remove_if (r.inserts.begin(), r.inserts.end(),
+                                                 [] (const spasix::ModuleSettings& m) { return m.label == toneMatchLabel; }), r.inserts.end());
+                if (r.inserts.size() != n) engine.setTrackSettings (t, r);
+            }
+        });
+        const auto mix = engine.renderMix (ti);
+        if (mix.getNumSamples() < (int) (engine.getSampleRate() * 4.0)) return {};
+        std::vector<float> mono ((size_t) mix.getNumSamples());
+        const float* l = mix.getReadPointer (0);
+        const float* r = mix.getReadPointer (mix.getNumChannels() > 1 ? 1 : 0);
+        for (size_t i = 0; i < mono.size(); ++i) mono[i] = 0.5f * (l[i] + r[i]);
+        // a voice + guitar (or one mic) is measured as an acoustic song; anything with a band as a pop / soul production
+        bool band = false;
+        for (int t = 0; t < tracks; ++t)
+        {
+            const auto src = t < take.sources.size() ? (S) take.sources[t] : S::Generic;
+            band |= src == S::Drums || src == S::Bass || src == S::Keys || src == S::Horns || src == S::ElectricGuitarDI || src == S::ElectricGuitarMic;
+        }
+        const auto rep = spasix::analyseTonal (spasix::averageSpectrum (mono.data(), (int) mono.size(), engine.getSampleRate()),
+                                               band ? spasix::TonalStyle::SoulRnB : spasix::TonalStyle::Acoustic);
+        auto lim = [] (float d) { return juce::jlimit (-8.0f, 8.0f, -d); };
+        spasix::ModuleSettings m;
+        m.type = spasix::ModuleType::EQ;
+        m.label = toneMatchLabel;
+        // the body comes back too (acoustic records have it, from the guitar and the chest: Take 2 measured 19 dB short);
+        // presence and air are only trimmed a little - the shine of a record stays
+        const float low = juce::jlimit (-6.0f, 6.0f, lim (rep.deviationDb[0]) * 0.5f);
+        const float lowMid = juce::jlimit (-4.0f, 4.0f, lim (rep.deviationDb[1]) * 0.7f);
+        const float pres = juce::jlimit (-2.5f, 4.0f, lim (rep.deviationDb[3]) * 0.9f), air = juce::jlimit (-2.5f, 4.0f, lim (rep.deviationDb[4]) * 0.9f);
+        m.bands[0] = { true, spasix::EqBand::LowShelf, 120.0f, low, 0.7f, 1 };
+        m.bands[1] = { true, spasix::EqBand::Peak, 250.0f, lowMid, 0.7f, 1 };
+        m.bands[2] = { true, spasix::EqBand::Peak, 3500.0f, pres, 0.6f, 1 };
+        m.bands[3] = { true, spasix::EqBand::HighShelf, 8000.0f, air, 0.7f, 1 };
+        if (std::abs (low) < 0.5f && std::abs (lowMid) < 0.5f && std::abs (pres) < 0.5f && std::abs (air) < 0.5f)
+            return "Tone match: your mix already sits like a released " + juce::String (band ? "production" : "acoustic song");
+        onMessageThread ([this, tracks, m]
+        {
+            for (int t = 0; t < tracks; ++t)
+            {
+                auto rs = engine.getTrackSettings (t);
+                rs.inserts.push_back (m);
+                engine.setTrackSettings (t, rs);
+            }
+        });
+        auto f = [] (float v) { return (v >= 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
+        return "Tone match against released " + juce::String (band ? "productions" : "acoustic songs") + ": lows " + f (low) + ", body " + f (lowMid)
+             + ", presence " + f (pres) + ", air " + f (air) + " ('" + toneMatchLabel + "' on every track)";
+    }
+
+private:
     AudioEngine& engine;
     BusyOverlay& overlay;
     bool busy = false;

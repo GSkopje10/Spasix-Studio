@@ -22,7 +22,9 @@ namespace Styles
         { "Clean & Open (gentle, dynamic)",          spasix::MasterTarget::Spotify,     -16.0f, -1.0f, 0.15f, 0.10f,  0.10f,  0.00f, 1.05f },
         { "Social media / phone speakers",           spasix::MasterTarget::SocialMedia, -14.0f, -1.0f, 0.55f, 0.25f,  0.20f, -0.20f, 1.00f },
         { "Dark & Vintage (tape)",                   spasix::MasterTarget::Spotify,     -14.0f, -1.0f, 0.45f, 0.60f, -0.30f,  0.10f, 1.10f },
+        { "VIP Studio Soul - your sound",            spasix::MasterTarget::Spotify,     -14.0f, -1.0f, 0.30f, 0.25f,  0.10f,  0.00f, 1.15f },
     };
+    constexpr int studioSoulMaster = 8;
     constexpr int masterTemplateCount = (int) (sizeof (masterTemplates) / sizeof (masterTemplates[0]));
 
     inline void applyTemplate (spasix::MasterSettings& s, int index)
@@ -51,9 +53,12 @@ namespace Styles
         { "Live & Unplugged",  "Natural and honest, like you're in the room - little processing",               "VIP Vocal - Natural Depth",        "VIP Guitar - Real Acoustic", 2, 0xff2fb67c },
         { "Intimate",          "Close, soft and breathy - for quiet, personal songs",                            "VIP Vocal - Intimate",             "VIP Guitar - Warm Ballad",  5, 0xff21b5b0 },
         { "Pop / Social",      "Bright and loud enough for phones, Reels and TikTok",                            "VIP Vocal - Clear Pop",            "VIP Guitar - Bright Strum",  6, 0xfff08c2e },
+        { "Studio Soul (your sound)", "NEW - made from your studio mic + pickup sessions: depth, words and air, a soul hall",
+                                                                                                            "VIP Vocal - Studio Mic Soul Depth", "VIP Guitar - Pickup Natural Depth", 8, 0xffe8735a },
     };
     constexpr int styleCount = (int) (sizeof (styles) / sizeof (styles[0]));
 
+    constexpr int studioSoulStyle = 8;
     /** -1 = none chosen (the AI decides by itself). */
     inline int current()            { auto* p = Theme::settings(); return p == nullptr ? -1 : juce::jlimit (-1, styleCount - 1, p->getIntValue ("songStyle", -1)); }
     inline juce::String currentName() { const int i = current(); return i >= 0 ? juce::String (styles[i].name) : juce::String ("AI decides"); }

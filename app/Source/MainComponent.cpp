@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Styles.h"
 
 // ======================================================================= tab strip
 
@@ -141,6 +142,13 @@ MainComponent::MainComponent()
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
     pages = { &style, &setup, &record, &sound, &master, &pool };
+    // once, on this update: your studio sound (made from your own sessions) becomes the AI's choice - pick another Style any time
+    if (auto* p = Theme::settings(); p != nullptr && ! p->getBoolValue ("studioSoulOnce", false))
+    {
+        Styles::choose (Styles::studioSoulStyle);
+        p->setValue ("studioSoulOnce", true);
+        p->saveIfNeeded();
+    }
     style.onNext = [this] { goTo (mode == Mode::Import ? (juce::Component*) &sound : (juce::Component*) &setup); };
     pool.onOpenTake = [this] { goTo (&sound); };
     for (auto* p : pages) addChildComponent (p);
@@ -489,6 +497,11 @@ void MainComponent::showWhatsNew()
         "     No interface? Choose 'Laptop mic' in Setup (one track). 'My vocal mic' in Setup shows how to set your mic up.\n\n"
         "3.  After each take the AI produces it by itself (cuts fixed, preset, levels, master) and takes you to Mix.\n"
         "     NEW: removing the guitar from the vocal mic is now OFF (it thinned the voice) - turn it on in Mix > Clean up.\n"
+        "     NEW STYLE 'Studio Soul (your sound)' - now chosen for you: the exact sound of the Take 2 version Claude made,\n"
+        "     produced right here (your presets kept exactly as tuned + a tone match against released songs + the Studio Soul master).\n"
+        "     After export: 'Open folder' takes you straight to the files.\n"
+        "     MORE DEPTH: your vocal gets its chest back, a vocal plate in front of the soul hall and a thick 'record' density;\n"
+        "     the guitar keeps its body and gets a wide stereo double; the tone match now adds missing body, not only cuts.\n"
         "     NEW presets made from your own sessions: 'VIP Vocal - Studio Mic Soul Depth', 'VIP Guitar - Pickup Natural Depth'\n"
         "     and 'VIP One Mic - Studio Mic Live Depth' (one mic for voice + guitar: more guitar body, no echo, no pumping).\n"
         "     NEW: no clicks or noise when you change presets or knobs; a busy computer no longer cuts the recording.\n"

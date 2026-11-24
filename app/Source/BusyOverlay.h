@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include "StudioTheme.h"
+#include "LastExport.h"
 
 /** "Something is happening" made obvious: a big card over the page with what's being done, an animated
     progress bar, percent and time, optional Pause / Cancel, and a clear DONE (or error) at the end.
@@ -22,7 +23,9 @@ public:
         cancelButton.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.4f));
         okButton.onClick = [this] { hideNow(); };
         okButton.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.4f));
-        for (auto* b : { &pauseButton, &cancelButton, &okButton }) addChildComponent (b);
+        openButton.onClick = [this] { if (openFolder.isDirectory()) openFolder.startAsProcess(); };
+        openButton.setColour (juce::TextButton::buttonColourId, Theme::cyan.darker (0.5f));
+        for (auto* b : { &pauseButton, &cancelButton, &okButton, &openButton }) addChildComponent (b);
         setVisible (false);
     }
 
@@ -41,6 +44,7 @@ public:
         pauseButton.setVisible (canPauseAndCancel);
         cancelButton.setVisible (canPauseAndCancel);
         okButton.setVisible (false);
+        openButton.setVisible (false);
         setVisible (true);
         toFront (false);
         startTimerHz (30);
@@ -63,6 +67,10 @@ public:
         pauseButton.setVisible (false);
         cancelButton.setVisible (false);
         okButton.setVisible (true);
+        // an export finished during this job: one click opens the folder with the files
+        openFolder = ok ? LastExport::since (startMs) : juce::File();
+        openButton.setVisible (openFolder.isDirectory());
+        if (openFolder.isDirectory()) autoHide = false;
         hideAtMs = autoHide ? juce::Time::getMillisecondCounterHiRes() + 2600.0 : 0.0;
         resized();
         repaint();
@@ -124,7 +132,7 @@ public:
         { const juce::ScopedLock sl (textLock); s = stage; }
         g.setColour (Theme::text.withAlpha (0.9f));
         g.setFont (Theme::font (16.0f));
-        g.drawFittedText (s.isEmpty() ? juce::String ("Working...") : s, r.removeFromTop (finished ? 110 : 48).toNearestInt(), juce::Justification::topLeft, finished ? 6 : 2);
+        g.drawFittedText (s.isEmpty() ? juce::String ("Working...") : s, r.removeFromTop (finished ? juce::jmax (110.0f, r.getHeight() - 60.0f) : 48.0f).toNearestInt(), juce::Justification::topLeft, finished ? 40 : 2, 1.0f);
 
         if (! finished)
         {
@@ -160,9 +168,18 @@ public:
 
     void resized() override
     {
-        card = getLocalBounds().withSizeKeepingCentre (juce::jmin (640, getWidth() - 40), finished ? 290 : 250);
+        // a long report (the AI Producer's) gets a taller card, so the buttons never cover the text
+        int lines = 0;
+        { const juce::ScopedLock sl (textLock); lines = juce::StringArray::fromLines (stage).size(); }
+        const int textH = finished ? juce::jlimit (110, getHeight() - 260, lines * 21 + 20) : 48;
+        card = getLocalBounds().withSizeKeepingCentre (juce::jmin (finished ? 760 : 640, getWidth() - 40), finished ? textH + 180 : 250);
         auto b = card.reduced (30, 22).removeFromBottom (40);
-        if (finished) okButton.setBounds (b.removeFromRight (140));
+        if (finished)
+        {
+            okButton.setBounds (b.removeFromRight (140));
+            b.removeFromRight (12);
+            openButton.setBounds (b.removeFromRight (220));
+        }
         else
         {
             cancelButton.setBounds (b.removeFromRight (130));
@@ -189,5 +206,6 @@ private:
     double startMs = 0, hideAtMs = 0;
     float phase = 0;
     juce::Rectangle<int> card;
-    juce::TextButton pauseButton { "Pause" }, cancelButton { "Cancel" }, okButton { "OK" };
+    juce::TextButton pauseButton { "Pause" }, cancelButton { "Cancel" }, okButton { "OK" }, openButton { "Open folder" };
+    juce::File openFolder;
 };

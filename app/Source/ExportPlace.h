@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "LastExport.h"
 #include "StudioTheme.h"
 
 /** Where exported files go. Every export is always kept in the song's Exports folder (so the Pool can play it and
@@ -80,6 +81,12 @@ namespace ExportPlace
             const auto target = folder.getChildFile (f.getFileName());
             if (target == f) { ++ok; continue; }
             if (f.copyFileTo (target)) ++ok; else failed << f.getFileName() << " ";
+        }
+        if (ok > 0)   // "Open folder" opens where the files went: the Mastered / Dry folder inside it when they all went to one
+        {
+            const auto kind = files.getFirst().getParentDirectory().getFileName();
+            const auto sub = kind == "Exports" ? dest : dest.getChildFile (kind);
+            LastExport::set (sub.isDirectory() ? sub : dest);
         }
         juce::String s = "Saved to " + dest.getFullPathName() + "  (masters in 'Mastered', dry files in 'Dry' - a copy stays in the Pool)";
         if (failed.isNotEmpty()) s << "\nCould not copy: " << failed << "- is the folder read-only or the file open?";

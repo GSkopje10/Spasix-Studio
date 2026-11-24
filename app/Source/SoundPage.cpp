@@ -1,4 +1,5 @@
 #include "SoundPage.h"
+#include "Producer.h"
 #include "ProEq.h"
 #include "ProDynamics.h"
 #include "KnobHelp.h"
@@ -1596,6 +1597,14 @@ namespace
             juce::StringArray w; for (auto& x : notes) w.add (juce::String (x));
             why = w.joinIntoString ("  ");
         }
+        else if (const auto* yours = Producer::bestPresetFor (source, 0.0);
+                 yours != nullptr && juce::String (yours->name).contains ("Depth")
+                 && std::any_of (cands.begin(), cands.end(), [yours] (const PresetLibrary::Entry& e) { return e.name == juce::String (yours->name); }))
+        {
+            // your studio preset, tuned by ear on your own sessions - the same one the AI Producer uses
+            for (auto& e : cands) if (e.name == juce::String (yours->name)) pick = e;
+            why = "Your studio sound, tuned on your own studio-mic + pickup sessions (the same one the AI Producer uses).";
+        }
         else if (source == SourceType::AcousticGuitarMic || source == SourceType::AcousticGuitarDI)
         {
             const auto t = measureGuitar (b.getReadPointer (0), n, fs);
@@ -2067,10 +2076,14 @@ void SoundPage::autoPickTake()
                 for (auto& e : j.cands) if (fav.isNotEmpty() && e.name == fav) pick = e;   // your favourite wins
             }
             if (pick.name.isEmpty()) continue;
-            fitToTrack (pick.settings, fileOf (take, j.ref), j.source);   // the preset meets THIS recording
-            // a starting point, not a cathedral: keep the reverb natural - turn it up on the track if you want more
-            for (auto& m : pick.settings.inserts) if (m.type == ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
-            pick.settings.reverbSend = juce::jmin (pick.settings.reverbSend, 0.32f);
+            // the 'Depth' presets were tuned by ear on your own sessions: they keep their EQ, de-esser and hall exactly
+            if (! pick.name.contains ("Depth"))
+            {
+                fitToTrack (pick.settings, fileOf (take, j.ref), j.source);   // the preset meets THIS recording
+                // a starting point, not a cathedral: keep the reverb natural - turn it up on the track if you want more
+                for (auto& m : pick.settings.inserts) if (m.type == ModuleType::Reverb) m.mix = juce::jmin (m.mix, 0.14f);
+                pick.settings.reverbSend = juce::jmin (pick.settings.reverbSend, 0.32f);
+            }
             picks.push_back ({ j, pick });
         }
         juce::MessageManager::callAsync ([safe, picks, number]

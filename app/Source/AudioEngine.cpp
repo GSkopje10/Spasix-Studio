@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 #include "VideoTools.h"
 #include "SettingsIO.h"
+#include "LastExport.h"
 #include "spasix/Repair.h"
 #include "spasix/BleedRemoval.h"
 
@@ -2392,6 +2393,7 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
     }
     if (o.what == W::Master) markTake (takeIndex, takes[takeIndex].chainApplied, takes[takeIndex].bandDone, true);
     res.ok = true;
+    LastExport::set (res.files.isEmpty() ? exports : res.files.getFirst().getParentDirectory());
     res.message << "Saved in " << exports.getFullPathName();
     return res;
 }
@@ -2450,6 +2452,7 @@ AudioEngine::ExportResult AudioEngine::writeMaster (std::vector<float>& l, std::
     if (progress) progress (1.0f);
 
     res.ok = true;
+    LastExport::set (res.wav.getParentDirectory());
     res.message = "Exported to " + exports.getFullPathName();
     return res;
 }
