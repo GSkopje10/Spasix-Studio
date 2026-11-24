@@ -624,16 +624,17 @@ namespace
 
             Builder one; one.chain ("VIP One Mic - Studio Mic Live Depth");
             one.s.hpfOn = false; one.s.compOn = false;
-            one.insert (eqs ({ { true, K::LowCut, 55, 0, 0.707f, 2 }, { true, K::LowShelf, 150, 2.5f, 0.7f, 1 }, { true, K::Peak, 260, -1.0f, 0.9f, 1 }, { true, K::Peak, 410, -1.5f, 1.2f, 1 },
+            // one mic = voice and guitar share every effect: no echo (it repeats the chord endings), light slow compression
+            // (a fast one ducks the guitar every time you sing), more body, a lighter air
+            one.insert (eqs ({ { true, K::LowCut, 55, 0, 0.707f, 2 }, { true, K::LowShelf, 150, 5.0f, 0.7f, 1 }, { true, K::Peak, 260, -1.0f, 0.9f, 1 }, { true, K::Peak, 410, -1.5f, 1.2f, 1 },
                                { true, K::Peak, 820, -4.0f, 1.6f, 1 }, { true, K::Peak, 3000, 7.0f, 0.8f, 1 }, { true, K::Peak, 5500, 3.0f, 1.0f, 1 },
                                { true, K::HighShelf, 9000, 9.0f, 0.7f, 1 } }, "One-mic tone"))
-               .insert (airMod (0.35f, 3500.0f))
-               .insert (compModule (-24, 2.5f, 15, 160, 3.5f, "Leveler"))
+               .insert (airMod (0.2f, 3500.0f))
+               .insert (compModule (-12, 1.6f, 45, 450, 1.0f, "Gentle leveler"))
                .insert (deEssModule (6800, -32, 6))
-               .insert (compModule (-10, 5.0f, 2, 60, 0.0f, "Peak catcher"))
+               .insert (compModule (-4, 3.0f, 8, 200, 0.0f, "Peak catcher"))
                .insert (colourModule (ModuleType::Saturation, 0.18f, 0.6f, 0, "Tape"))
-               .insert (rv (0.80f, 0.55f, 70.0f, 0.24f, 0.45f, 0.75f))
-               .insert (echo());
+               .insert (rv (0.80f, 0.55f, 70.0f, 0.24f, 0.45f, 0.75f));
             v.push_back (mine ("VIP One Mic - Studio Mic Live Depth",
                                "Made from your studio-mic session: voice and guitar on one mic - the guitar keeps its body, the honk goes, words and air back, a deep hall and a soft echo.",
                                S::OneMicCombined, one));
