@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "Styles.h"
+#include "KeepAwake.h"
 
 // ======================================================================= tab strip
 
@@ -142,6 +143,7 @@ MainComponent::MainComponent()
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
     pages = { &style, &setup, &record, &sound, &master, &pool };
+    KeepAwake::on();   // the screen never goes dark while you play and sing
     // once, on this update: your studio sound (made from your own sessions) becomes the AI's choice - pick another Style any time
     if (auto* p = Theme::settings(); p != nullptr && ! p->getBoolValue ("studioSoulOnce", false))
     {
@@ -374,6 +376,7 @@ void MainComponent::saveSettings()
 
 MainComponent::~MainComponent()
 {
+    KeepAwake::off();
     props().setValue ("running", false);   // a normal close: nothing to recover next time
     props().saveIfNeeded();
     PluginRack::closeAllWindows();   // the plugins' own panels go before the plugins (and the engine) do
@@ -500,6 +503,7 @@ void MainComponent::showWhatsNew()
         "     NEW STYLE 'Studio Soul (your sound)' - now chosen for you: the exact sound of the Take 2 version Claude made,\n"
         "     produced right here (your presets kept exactly as tuned + a tone match against released songs + the Studio Soul master).\n"
         "     After export: 'Open folder' takes you straight to the files.\n"
+        "     NEW: the screen no longer turns off while SpasiX is open (you play for minutes without touching the mouse).\n"
         "     MORE DEPTH: your vocal gets its chest back, a vocal plate in front of the soul hall and a thick 'record' density;\n"
         "     the guitar keeps its body and gets a wide stereo double; the tone match now adds missing body, not only cuts.\n"
         "     NEW presets made from your own sessions: 'VIP Vocal - Studio Mic Soul Depth', 'VIP Guitar - Pickup Natural Depth'\n"
