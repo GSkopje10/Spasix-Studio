@@ -624,7 +624,7 @@ namespace
 
             Builder one; one.chain ("VIP One Mic - Studio Mic Live Depth");
             one.s.hpfOn = false; one.s.compOn = false;
-            one.insert (eqs ({ { true, K::LowCut, 65, 0, 0.707f, 2 }, { true, K::Peak, 260, -2.5f, 0.9f, 1 }, { true, K::Peak, 410, -2.5f, 1.2f, 1 },
+            one.insert (eqs ({ { true, K::LowCut, 55, 0, 0.707f, 2 }, { true, K::LowShelf, 150, 2.5f, 0.7f, 1 }, { true, K::Peak, 260, -1.0f, 0.9f, 1 }, { true, K::Peak, 410, -1.5f, 1.2f, 1 },
                                { true, K::Peak, 820, -4.0f, 1.6f, 1 }, { true, K::Peak, 3000, 7.0f, 0.8f, 1 }, { true, K::Peak, 5500, 3.0f, 1.0f, 1 },
                                { true, K::HighShelf, 9000, 9.0f, 0.7f, 1 } }, "One-mic tone"))
                .insert (airMod (0.35f, 3500.0f))
@@ -635,7 +635,7 @@ namespace
                .insert (rv (0.80f, 0.55f, 70.0f, 0.24f, 0.45f, 0.75f))
                .insert (echo());
             v.push_back (mine ("VIP One Mic - Studio Mic Live Depth",
-                               "Made from your studio-mic session: voice and guitar on one mic - box and honk out, words and air back, a deep hall and a soft echo.",
+                               "Made from your studio-mic session: voice and guitar on one mic - the guitar keeps its body, the honk goes, words and air back, a deep hall and a soft echo.",
                                S::OneMicCombined, one));
         }
         return v;
