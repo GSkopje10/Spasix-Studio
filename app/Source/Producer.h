@@ -92,7 +92,7 @@ private:
         switch (source)
         {
             // your studio mic + pickup session: depth, words and air back (made from your own dry files)
-            case S::Vocal:            name = "VIP Vocal - Modern Commercial"; break;   // whatever the tempo (120 is only the default)
+            case S::Vocal:            name = "VIP Vocal - Studio Mic Soul Depth"; break;   // whatever the tempo (120 is only the default)
             case S::AcousticGuitarDI:
             case S::AcousticGuitarMic:   // your takes are often marked "mic" while the guitar is on its pickup: the VIP fit adapts either way
                                       name = "VIP Guitar - Pickup Natural Depth"; break;
@@ -228,7 +228,7 @@ private:
                 // the 'Depth' presets were tuned by ear on your own sessions (EQ, de-esser, hall): the old per-track fit pulled
                 // their presence and air down by up to 9 dB and halved the hall - they keep their sound, and the tone match
                 // of the whole mix (4c) adapts them to a new guitar, mic or room instead
-                const bool tuned = preset != nullptr && (juce::String (preset->name).contains ("Depth") || juce::String (preset->name).contains ("Modern Commercial"));
+                const bool tuned = preset != nullptr && juce::String (preset->name).contains ("Depth");
                 const auto fit = tuned ? juce::String() : juce::String (spasix::fitToneToRecording (s, x, fs, laptop ? S::OneMicCombined : source));
                 if (! tuned)
                 {
@@ -325,13 +325,6 @@ private:
         if (! progress (0.715f, "Tone match: your mix against released songs...")) return "Stopped.";
         {
             const auto note = toneMatch (indexOf (number));
-            if (note.isNotEmpty()) done.add (note);
-        }
-
-        // ---- 4d. the balance of a record: your voice a set distance above the music (measured on the finished parts)
-        if (! progress (0.718f, "Balance: your voice on top of the music...")) return "Stopped.";
-        {
-            const auto note = balanceVoice (indexOf (number), 4.5f);
             if (note.isNotEmpty()) done.add (note);
         }
 
@@ -462,68 +455,6 @@ public:
         auto f = [] (float v) { return (v >= 0 ? "+" : "") + juce::String (v, 1) + " dB"; };
         return "Tone match against released " + juce::String (band ? "productions" : "acoustic songs") + ": lows " + f (low) + ", body " + f (lowMid)
              + ", presence " + f (pres) + ", air " + f (air) + " ('" + toneMatchLabel + "' on every track)";
-    }
-
-    /** How loud a part is while it plays: the average of its louder half (0.4 s blocks) - pauses and bleed don't count. */
-    static float playLevelDb (const juce::AudioBuffer<float>& b, double fs)
-    {
-        const int w = juce::jmax (1, (int) (fs * 0.4)), n = b.getNumSamples(), chs = b.getNumChannels();
-        std::vector<double> p;
-        for (int s0 = 0; s0 + w <= n; s0 += w)
-        {
-            double e = 0;
-            for (int c = 0; c < chs; ++c) { const float* x = b.getReadPointer (c); for (int i = 0; i < w; ++i) e += (double) x[s0 + i] * x[s0 + i]; }
-            p.push_back (e / w);
-        }
-        if (p.empty()) return -100.0f;
-        std::sort (p.begin(), p.end());
-        double sum = 0; int k = 0;
-        for (size_t i = p.size() / 2; i < p.size(); ++i) { sum += p[i]; ++k; }
-        return (float) (10.0 * std::log10 (sum / juce::jmax (1, k) + 1e-12));
-    }
-
-    /** One lead vocal over the music: the music's faders move so the voice sits `aboveDb` over it, like on a record. */
-    juce::String balanceVoice (int ti, float aboveDb)
-    {
-        if (ti < 0) return {};
-        const auto take = engine.getTakes()[ti];
-        const int tracks = juce::jmin ((int) AudioEngine::maxTracks, take.trackFiles.size());
-        int lead = -1, leads = 0;
-        juce::Array<int> music;
-        for (int t = 0; t < tracks; ++t)
-        {
-            if (engine.getTrackSettings (t).mute) continue;
-            const auto src = t < take.sources.size() ? (S) take.sources[t] : S::Generic;
-            if (src == S::Vocal) { lead = t; ++leads; }
-            else if (src != S::BackingVocal) music.add (t);
-        }
-        if (leads != 1 || music.isEmpty()) return {};
-        const double fs = engine.getSampleRate();
-        const auto voice = engine.renderMix (ti, {}, nullptr, false, lead, true);
-        juce::AudioBuffer<float> rest;
-        for (int t : music)
-        {
-            const auto b = engine.renderMix (ti, {}, nullptr, false, t, true);
-            if (b.getNumSamples() == 0) continue;
-            if (rest.getNumSamples() == 0) { rest.makeCopyOf (b); continue; }
-            for (int c = 0; c < juce::jmin (rest.getNumChannels(), b.getNumChannels()); ++c)
-                rest.addFrom (c, 0, b, c, 0, juce::jmin (rest.getNumSamples(), b.getNumSamples()));
-        }
-        if (voice.getNumSamples() == 0 || rest.getNumSamples() == 0) return {};
-        const float above = playLevelDb (voice, fs) - playLevelDb (rest, fs);
-        const float move = juce::jlimit (-8.0f, 8.0f, std::round ((above - aboveDb) * 2.0f) / 2.0f);
-        if (std::abs (move) < 0.5f) return "Balance: your voice already sits " + juce::String (above, 1) + " dB over the music";
-        onMessageThread ([this, music, move]
-        {
-            for (int t : music)
-            {
-                auto r = engine.getTrackSettings (t);
-                r.faderDb = juce::jlimit (-24.0f, 12.0f, r.faderDb + move);
-                engine.setTrackSettings (t, r);
-            }
-        });
-        return "Balance: your voice " + juce::String (aboveDb, 1) + " dB over the music (it was " + juce::String (above, 1) + " dB) - music "
-             + (move >= 0 ? "+" : "") + juce::String (move, 1) + " dB";
     }
 
 private:

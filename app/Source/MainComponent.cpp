@@ -145,10 +145,10 @@ MainComponent::MainComponent()
     pages = { &style, &setup, &record, &sound, &master, &pool };
     KeepAwake::on();   // the screen never goes dark while you play and sing
     // once, on this update: your studio sound (made from your own sessions) becomes the AI's choice - pick another Style any time
-    if (auto* p = Theme::settings(); p != nullptr && ! p->getBoolValue ("studioSoulModernOnce", false))
+    if (auto* p = Theme::settings(); p != nullptr && ! p->getBoolValue ("studioSoulOnce", false))
     {
         Styles::choose (Styles::studioSoulStyle);
-        p->setValue ("studioSoulModernOnce", true);
+        p->setValue ("studioSoulOnce", true);
         p->saveIfNeeded();
     }
     style.onNext = [this] { goTo (mode == Mode::Import ? (juce::Component*) &sound : (juce::Component*) &setup); };

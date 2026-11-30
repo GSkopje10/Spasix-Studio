@@ -1598,7 +1598,7 @@ namespace
             why = w.joinIntoString ("  ");
         }
         else if (const auto* yours = Producer::bestPresetFor (source, 0.0);
-                 yours != nullptr && (juce::String (yours->name).contains ("Depth") || juce::String (yours->name).contains ("Modern Commercial"))
+                 yours != nullptr && juce::String (yours->name).contains ("Depth")
                  && std::any_of (cands.begin(), cands.end(), [yours] (const PresetLibrary::Entry& e) { return e.name == juce::String (yours->name); }))
         {
             // your studio preset, tuned by ear on your own sessions - the same one the AI Producer uses
@@ -2077,7 +2077,7 @@ void SoundPage::autoPickTake()
             }
             if (pick.name.isEmpty()) continue;
             // the 'Depth' presets were tuned by ear on your own sessions: they keep their EQ, de-esser and hall exactly
-            if (! pick.name.contains ("Depth") && ! pick.name.contains ("Modern Commercial"))
+            if (! pick.name.contains ("Depth"))
             {
                 fitToTrack (pick.settings, fileOf (take, j.ref), j.source);   // the preset meets THIS recording
                 // a starting point, not a cathedral: keep the reverb natural - turn it up on the track if you want more

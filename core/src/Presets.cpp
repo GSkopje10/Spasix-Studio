@@ -617,31 +617,6 @@ namespace
                                "Made from your studio-mic session: the box and the 800 Hz honk out, your words and the shine of your voice back, "
                                "steady level, a close plate and a soft hall behind it - no echo. For the studio mic on your voice (with the pickup on the guitar).", S::Vocal, voc));
 
-            // ================= Modern commercial (Take 1 + Take 2, 30 Nov 2026): today's records on your voice =================
-            // up front and dense, gently tuned on held notes, bright with air, a close plate and a short room - no echo
-            Builder mod; mod.chain ("VIP Vocal - Modern Commercial");
-            mod.s.hpfOn = false; mod.s.compOn = false;
-            {
-                ModuleSettings tune; tune.type = ModuleType::PitchCorrect; tune.label = "Gentle tuning";
-                tune.tuneAmount = 0.5f; tune.tuneSpeed = 0.55f;   // held notes land in tune, runs and slides stay yours
-                auto room = rv (0.62f, 0.62f, 30.0f, 0.12f, 0.35f, 0.65f); room.label = "Short room";
-                ModuleSettings plateM = plate(); plateM.mix = 0.10f; plateM.outputDb = -20.0f * std::log10 (1.0f - plateM.mix);
-                mod.insert (eqs ({ { true, K::LowCut, 70, 0, 0.707f, 2 }, { true, K::LowShelf, 200, 2.0f, 0.7f, 1 }, { true, K::Peak, 400, -2.5f, 1.0f, 1 }, { true, K::Peak, 820, -4.5f, 1.6f, 1 },
-                                   { true, K::Peak, 3200, 8.0f, 0.8f, 1 }, { true, K::Peak, 5500, 3.0f, 1.0f, 1 }, { true, K::HighShelf, 10000, 10.5f, 0.7f, 1 } }, "Voice tone"))
-                   .insert (tune)
-                   .insert (airMod (0.45f, 3500.0f))
-                   .insert (compModule (-24, 3.0f, 8, 110, 4.0f, "Leveler"))
-                   .insert (deEssModule (6500, -33, 8))
-                   .insert (compModule (-10, 6.0f, 1.5f, 50, 0.0f, "Peak catcher"))
-                   .insert (compModule (-34, 5.0f, 3, 70, 7.0f, "Density (parallel)", 0.45f))
-                   .insert (colourModule (ModuleType::Saturation, 0.25f, 0.6f, 0, "Tape"))
-                   .insert (plateM)
-                   .insert (room);
-            }
-            v.push_back (mine ("VIP Vocal - Modern Commercial",
-                               "Today's records on your voice: up front and dense, gently tuned on held notes (runs stay yours), bright with air, "
-                               "a close plate and a short room - no echo. Made from your Take 1 + Take 2 sessions.", S::Vocal, mod));
-
             Builder gtr; gtr.chain ("VIP Guitar - Pickup Natural Depth");
             // v2 (Take 2): body and width - the low end of the guitar stays (only the piezo box goes), a wide stereo double
             gtr.s.hpfOn = false; gtr.s.compOn = false; gtr.s.acousticBody = 0.5f; gtr.s.doubler = 0.5f; gtr.s.pan = -0.12f;
