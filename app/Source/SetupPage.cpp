@@ -39,11 +39,12 @@ void ModeCard::paint (juce::Graphics& g)
     g.setColour (selected ? accent : Theme::text);
     g.setFont (Theme::display (19.0f));
     const char* title = mode == RecordingMode::Band ? "Full studio / band" : mode == RecordingMode::SplitRig ? "Vocals + Guitar" : mode == RecordingMode::VocalOnly ? "Vocals only"
-                      : mode == RecordingMode::GuitarOnly ? "Guitar only" : mode == RecordingMode::OneMic ? "One mic for both" : "Laptop mic";
+                      : mode == RecordingMode::GuitarOnly ? "Guitar only" : mode == RecordingMode::GuitarFirst ? "Guitar first, then vocal" : mode == RecordingMode::OneMic ? "One mic for both" : "Laptop mic";
     const char* sub = mode == RecordingMode::Band ? "Any instruments, as many tracks as you need - record together, then add parts"
                     : mode == RecordingMode::SplitRig ? "Vocal mic and guitar on two Scarlett inputs - two clean tracks"
                     : mode == RecordingMode::VocalOnly ? "Just your voice (or sing over a backing track)"
                     : mode == RecordingMode::GuitarOnly ? "Just the guitar - add vocals in the next take"
+                    : mode == RecordingMode::GuitarFirst ? "Best quality: guitar on mic + pickup (2 lines), then your vocal alone"
                     : mode == RecordingMode::OneMic ? "Voice and guitar together on one mic"
                                                     : "No interface needed - one track, demo quality";
     g.drawText (title, inner.removeFromTop (26), juce::Justification::centred);
@@ -194,7 +195,7 @@ static int sessionSignature (const SessionSetup& s)
 
 SetupPage::SetupPage (AudioEngine& e) : engine (e)
 {
-    for (auto m : { RecordingMode::Band, RecordingMode::SplitRig, RecordingMode::VocalOnly, RecordingMode::GuitarOnly, RecordingMode::OneMic, RecordingMode::QuickSketch })
+    for (auto m : { RecordingMode::GuitarFirst, RecordingMode::Band, RecordingMode::SplitRig, RecordingMode::VocalOnly, RecordingMode::GuitarOnly, RecordingMode::OneMic, RecordingMode::QuickSketch })
     {
         auto* c = cards.add (new ModeCard (m));
         c->onClick = [this, m] { selectMode (m); };
@@ -878,6 +879,14 @@ juce::String SetupPage::tipsFor (RecordingMode m) const
                    "4.  Record. Then on the Record tab, '+ Add a part to this take' records the next instrument while you hear the others - "
                    "bass, keys, drums, sax, harmonies, up to " + juce::String (AudioEngine::maxTracks) + " tracks per song.\n"
                    "5.  Mix tab: every track gets its own presets. AI PRODUCER mixes, masters and exports the whole band.";
+        case RecordingMode::GuitarFirst:
+            return "GUITAR FIRST, THEN VOCAL  (the way studios record)\n"
+                   "1.  Studio mic -> Input 1 (XLR), about 20 cm from the 12th fret, aimed where the neck meets the body.\n"
+                   "2.  Guitar pickup -> Input 2 (jack cable), press INST.  Guitar volume about 3/4.\n"
+                   "3.  Record the guitar: BOTH inputs record at once - two dry lines of one guitar (the mic's wood and air + the pickup's clarity).\n"
+                   "4.  Then press 'Record your vocal' on the Record tab: point the mic at your mouth and sing over your guitar.\n"
+                   "    No guitar in the vocal mic = the cleanest vocal, and the AI blends the two guitar lines into one wide acoustic.\n"
+                   "5.  Sound Check: play your hardest strum - set both gains so it peaks around -10 dB (never red).";
         case RecordingMode::GuitarOnly:
             return "GUITAR ONLY\n"
                    "1.  Electric or acoustic with a pickup -> Input 1 with a jack cable, press INST.\n"

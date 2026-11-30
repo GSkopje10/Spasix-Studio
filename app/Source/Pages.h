@@ -187,6 +187,8 @@ private:
     // hands-free: REC once, play, walk away - SpasiX stops after the song and the AI Producer finishes it
     juce::ToggleButton handsFreeToggle { "Hands-free: stops by itself, AI finishes" };
     juce::TextButton produceButton { "AI PRODUCER - finish this take" };
+    juce::TextButton vocalStepButton { "STEP 2:  RECORD YOUR VOCAL over this guitar" };
+    bool guitarFirstVocal = false;   // the vocal of a 'guitar first' take is being recorded
     bool handsFreeHeard = false, handsFreeDone = false;
     double handsFreeQuietSince = 0;
     // click & tempo
@@ -197,6 +199,12 @@ private:
     juce::ToggleButton punchToggle { "Start the new part where the playhead is (punch in)" };
     std::vector<double> taps;
     std::optional<spasix::SessionSetup> sessionBeforeLayer;
+public:
+    /** 'Guitar first, then vocal': the selected take has its guitar and waits for the vocal. */
+    bool guitarFirstWaitingForVocal() const;
+    /** The vocal of a 'guitar first' take was just recorded: back to the guitar session, true once. */
+    bool finishGuitarFirstVocal();
+private:
     void startLayering();
     void stopLayering();
     void beginLayer (spasix::SourceType kind, int input, const juce::String& name, juce::uint32 colour = 0);

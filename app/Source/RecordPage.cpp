@@ -223,6 +223,17 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     produceButton.setTooltip ("The AI Producer finishes this take: trims, cleans, VIP presets fitted to each track, levels, master, export (+ dry).");
     produceButton.onClick = [this] { if (onProduce) onProduce(); };
     addChildComponent (produceButton);
+    vocalStepButton.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.2f));
+    vocalStepButton.setTooltip ("Your guitar is recorded (mic + pickup). Now point the studio mic at your mouth and sing over it - "
+                                "you hear your guitar in the headphones; the vocal goes on its own track with no guitar in it.");
+    vocalStepButton.onClick = [this]
+    {
+        if (engine.getState() != AudioEngine::State::Stopped) return;
+        guitarFirstVocal = true;
+        beginLayer (spasix::SourceType::Vocal, Theme::vocalInput(), "Lead Vocal", 0xffe0457b);
+        stateLabel.setText ("STEP 2 - YOUR VOCAL: mic at your mouth, headphones on, press REC and sing over your guitar", juce::dontSendNotification);
+    };
+    addChildComponent (vocalStepButton);
     addChildComponent (punchToggle);
     monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
     monitorToggle.onClick = [this]
@@ -880,6 +891,9 @@ void RecordPage::resized()
         layerButton.setVisible (canLayer);
         produceButton.setVisible (canLayer && ! engine.isLayerMode());
         if (produceButton.isVisible()) { produceButton.setBounds (tp.removeFromBottom (40)); tp.removeFromBottom (8); }
+        const bool vocalNext = guitarFirstWaitingForVocal();
+        vocalStepButton.setVisible (vocalNext);
+        if (vocalNext) { vocalStepButton.setBounds (tp.removeFromBottom (52)); tp.removeFromBottom (8); }
         layerButton.setButtonText (engine.isLayerMode() ? "Done adding parts" : "+ Add a part to this take");
         if (canLayer) { layerButton.setBounds (tp.removeFromBottom (40)); tp.removeFromBottom (8); }
     }
@@ -971,6 +985,31 @@ void RecordPage::recordInstrument (spasix::InstrumentPatch patch)
     const auto kind = patch == P::DrumKit ? spasix::SourceType::Drums
                     : patch == P::SynthBass || patch == P::FingerBass ? spasix::SourceType::Bass : spasix::SourceType::Keys;
     beginLayer (kind, AudioEngine::instrumentInput, spasix::toString (patch));
+}
+
+bool RecordPage::guitarFirstWaitingForVocal() const
+{
+    if (engine.isLayerMode() || engine.getState() != AudioEngine::State::Stopped) return false;
+    if (engine.getSession().mode != spasix::RecordingMode::GuitarFirst) return false;
+    const int sel = engine.getSelectedTake();
+    if (sel < 0 || sel >= engine.getTakes().size()) return false;
+    const auto take = engine.getTakes()[sel];
+    if (take.trackFiles.isEmpty()) return false;
+    bool guitar = false, vocal = false;
+    for (auto src : take.sources)
+    {
+        vocal  |= src == (int) spasix::SourceType::Vocal;
+        guitar |= src == (int) spasix::SourceType::AcousticGuitarMic || src == (int) spasix::SourceType::AcousticGuitarDI;
+    }
+    return guitar && ! vocal;
+}
+
+bool RecordPage::finishGuitarFirstVocal()
+{
+    if (! guitarFirstVocal || engine.getState() != AudioEngine::State::Stopped) return false;
+    guitarFirstVocal = false;
+    stopLayering();
+    return true;
 }
 
 void RecordPage::stopLayering()

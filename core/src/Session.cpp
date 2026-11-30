@@ -41,6 +41,7 @@ const char* toString (RecordingMode m)
         case RecordingMode::QuickSketch: return "Quick Sketch";
         case RecordingMode::VocalOnly:   return "Vocal Only";
         case RecordingMode::GuitarOnly:  return "Guitar Only";
+        case RecordingMode::GuitarFirst: return "Guitar first, then vocal";
         case RecordingMode::Band:        return "Full Studio";
     }
     return "";
@@ -94,6 +95,13 @@ SessionSetup SessionSetup::defaultsFor (RecordingMode mode, SourceType guitarTyp
             break;
         case RecordingMode::GuitarOnly:
             s.tracks.push_back ({ "Guitar", 0, guitarType, false });
+            s.bleedCancel = false;
+            break;
+        case RecordingMode::GuitarFirst:
+            // the studio mic on the guitar (its wood and air) + the pickup (its clarity) - two dry lanes of one guitar;
+            // the vocal comes next, on the mic alone, with no guitar in it
+            s.tracks.push_back ({ "Guitar - mic", vocalIn, SourceType::AcousticGuitarMic, false });
+            s.tracks.push_back ({ "Guitar - pickup", guitarIn, SourceType::AcousticGuitarDI, false });
             s.bleedCancel = false;
             break;
         case RecordingMode::Band:

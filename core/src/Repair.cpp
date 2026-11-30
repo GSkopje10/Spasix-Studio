@@ -275,11 +275,74 @@ namespace
     }
 }
 
+/** Clipping (the input gain was too high): the flat tops are rebuilt with a smooth curve fitted to the samples just
+    before and after each clipped run (least-squares cubic) - the wave gets its rounded peak back instead of a buzzy edge.
+    Only when the track really clipped (it reaches full scale and many samples sit at the top), runs up to 3 ms. */
+static int fixClipping (std::vector<float>& x, double fs)
+{
+    float peak = 0; for (float v : x) peak = std::max (peak, std::abs (v));
+    if (peak < 0.97f) return 0;
+    const float t = 0.94f;   // full scale is 1.0 (an MP3 of a clipped file wobbles a little around it)
+    size_t over = 0; for (float v : x) if (std::abs (v) >= t) ++over;
+    if (over < 50) return 0;
+    const int maxRun = std::max (4, (int) (fs * 0.003)), side = 2;
+    int fixed = 0;
+    const size_t n = x.size();
+    for (size_t i = (size_t) side; i + (size_t) side < n; ++i)
+    {
+        if (std::abs (x[i]) < t) continue;
+        const float sign = x[i] > 0 ? 1.0f : -1.0f;
+        size_t j = i;
+        while (j + 1 < n && x[j + 1] * sign >= t) ++j;
+        const int run = (int) (j - i + 1);
+        if (run < 2 || run > maxRun || j + (size_t) side + 1 >= n) { i = j; continue; }
+        // least-squares cubic through `side` samples on each side (positions relative to the run start)
+        double ata[4][4] = {}, atb[4] = {};
+        for (int k = 0; k < 2 * side; ++k)
+        {
+            const long idx = k < side ? (long) i - side + k : (long) j + 1 + (k - side);
+            const double u = (double) (idx - (long) i) / (double) (run + 1);
+            const double row[4] = { 1, u, u * u, u * u * u };
+            for (int a = 0; a < 4; ++a) { atb[a] += row[a] * x[(size_t) idx]; for (int b = 0; b < 4; ++b) ata[a][b] += row[a] * row[b]; }
+        }
+        // solve 4x4 (Gauss-Jordan)
+        double c[4]; bool ok = true;
+        for (int col = 0; col < 4 && ok; ++col)
+        {
+            int piv = col; for (int r = col + 1; r < 4; ++r) if (std::abs (ata[r][col]) > std::abs (ata[piv][col])) piv = r;
+            if (std::abs (ata[piv][col]) < 1e-12) { ok = false; break; }
+            if (piv != col) { for (int b = 0; b < 4; ++b) std::swap (ata[col][b], ata[piv][b]); std::swap (atb[col], atb[piv]); }
+            for (int r = 0; r < 4; ++r) if (r != col)
+            {
+                const double f = ata[r][col] / ata[col][col];
+                for (int b = 0; b < 4; ++b) ata[r][b] -= f * ata[col][b];
+                atb[r] -= f * atb[col];
+            }
+        }
+        if (! ok) { i = j; continue; }
+        for (int a = 0; a < 4; ++a) c[a] = atb[a] / ata[a][a];
+        bool better = true;
+        std::vector<float> rebuilt ((size_t) run);
+        for (int k = 0; k < run; ++k)
+        {
+            const double u = (double) (k) / (double) (run + 1);
+            const double y = c[0] + c[1] * u + c[2] * u * u + c[3] * u * u * u;
+            // the true peak was higher than the flat top - never lower, never wilder than 2x full scale
+            rebuilt[(size_t) k] = (float) (sign * std::clamp (y * sign, (double) std::abs (x[i + (size_t) k]), 2.0));
+            if (! std::isfinite (rebuilt[(size_t) k])) better = false;
+        }
+        if (better) { for (int k = 0; k < run; ++k) x[i + (size_t) k] = rebuilt[(size_t) k]; ++fixed; }
+        i = j;
+    }
+    return fixed;
+}
+
 RepairReport repairTrack (std::vector<float>& x, double fs, float strength)
 {
     RepairReport r;
     strength = std::clamp (strength, 0.0f, 1.0f);
     r.holesFixed = fixDigitalHoles (x, fs);   // first: the holes would look like clicks and dropouts
+    r.clipsFixed = fixClipping (x, fs);
     r.clicksFixed = fixClicks (x, fs);
     r.gapsFixed = fixGaps (x, fs);
     // measure the background in the quietest 20 % of 20 ms frames, before and after

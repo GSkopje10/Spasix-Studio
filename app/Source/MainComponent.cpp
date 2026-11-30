@@ -825,7 +825,10 @@ void MainComponent::timerCallback()
         autoNote.clear();
         if (mode == Mode::Record)
         {
-            if (record.takeHandsFreeDone()) runProducer (true, false);   // hands-free: no questions, saved where you chose before                  // hands-free: the AI Producer finishes the song
+            if (record.finishGuitarFirstVocal()) runProducer (false, false);   // guitar first: the vocal is in - now the AI finishes the whole song
+            else if (record.guitarFirstWaitingForVocal())
+                autoNote = "Guitar recorded on both lines. Now press 'STEP 2: RECORD YOUR VOCAL' - the AI finishes the song after your vocal.";
+            else if (record.takeHandsFreeDone()) runProducer (true, false);   // hands-free: no questions, saved where you chose before                  // hands-free: the AI Producer finishes the song
             else if (props().getBoolValue ("autoPreset", true))
             {
                 // a new song take: the AI Producer does everything - fills the computer's cuts, takes the guitar out of the

@@ -90,7 +90,7 @@ namespace
             const Choice list[] = {
                 { "Vocals + Guitar", "Mic and guitar on separate inputs - two clean tracks", Theme::Icon::MicAndGuitar, RecordingMode::SplitRig, false, Theme::violet },
                 { "Vocals only", "Just your voice", Theme::Icon::Mic, RecordingMode::VocalOnly, false, Theme::magenta },
-                { "Guitar only", "Lay down the music first", Theme::Icon::Guitar, RecordingMode::GuitarOnly, false, Theme::green },
+                { "Guitar first, then vocal", "Best quality: guitar on mic + pickup (2 lines), then your vocal alone", Theme::Icon::Guitar, RecordingMode::GuitarFirst, false, Theme::green },
                 { "Sing over a backing track", "Karaoke-style: load a track and sing on top", Theme::Icon::Karaoke, RecordingMode::VocalOnly, true, Theme::cyan },
                 { "Live: one mic for both", "Voice and guitar together through one mic", Theme::Icon::OneMic, RecordingMode::OneMic, false, Theme::gold },
                 { "Laptop / internal mic", "No interface needed - one track, demo quality", Theme::Icon::Phone, RecordingMode::QuickSketch, false, Theme::cyan },
@@ -252,6 +252,12 @@ namespace
                           "    Acoustic without a pickup: mic 15-20 cm from where the neck meets the body.\n"
                           "2.  Scarlett USB cable -> laptop.\n"
                           "3.  Pick the Scarlett below and choose your guitar type.";
+                    break;
+                case RecordingMode::GuitarFirst:
+                    txt = "STEP 1 - GUITAR:  studio mic -> Input 1, about 20 cm from the 12th fret, pointing where the neck meets the body.\n"
+                          "                       Guitar pickup -> Input 2 (jack cable), press INST.  Both record at once: two dry guitar lines.\n"
+                          "STEP 2 - VOCAL:  after the guitar, press 'Record your vocal' - you sing into the same mic over your guitar.\n"
+                          "Pick the Scarlett below.";
                     break;
                 case RecordingMode::OneMic:
                     txt = "1.  One mic -> Scarlett Input 1, about 25-30 cm away, aimed between your mouth and the guitar's neck joint.\n"

@@ -616,6 +616,23 @@ int main()
             for (int h = 0; h < 5; ++h) for (int k = 0; k < 6; ++k) z[(size_t) (fs * 0.3 * (h + 1)) + (size_t) k] = 0.0f;
             CHECK (repairTrack (z, fs, 0.5f).holesFixed == 5);
         }
+        {
+            // clipping: a voice-like tone sung too hot, flat-topped at full scale - the peaks are rebuilt close to the truth
+            std::vector<float> truth ((size_t) fs), clip;
+            for (size_t i = 0; i < truth.size(); ++i)
+                truth[i] = (float) (1.15 * std::sin (2 * M_PI * 220 * (double) i / fs) + 0.25 * std::sin (2 * M_PI * 660 * (double) i / fs));
+            clip = truth; for (auto& v : clip) v = std::clamp (v, -1.0f, 1.0f);
+            auto fixedClip = clip;
+            const auto rc = repairTrack (fixedClip, fs, 0.0f);
+            double eBefore = 0, eAfter = 0;
+            for (size_t i = 0; i < truth.size(); ++i) { eBefore += std::pow (clip[i] - truth[i], 2); eAfter += std::pow (fixedClip[i] - truth[i], 2); }
+            std::printf ("    clipping: %d peaks rebuilt, error %.1f dB smaller\n", rc.clipsFixed, 10.0 * std::log10 (eBefore / (eAfter + 1e-20)));
+            CHECK (rc.clipsFixed > 100);
+            CHECK (10.0 * std::log10 (eBefore / (eAfter + 1e-20)) > 6.0);
+            // a track that never clipped is left alone
+            std::vector<float> quiet (truth); for (auto& v : quiet) v *= 0.5f;
+            CHECK (repairTrack (quiet, fs, 0.0f).clipsFixed == 0);
+        }
         CHECK (rep.gapsFixed + rep.holesFixed >= 1);   // a run of zeros is now caught as a digital hole
         CHECK (after < before - 6.0);
         // the music itself stays (level within 1.5 dB in the middle of a tone)
