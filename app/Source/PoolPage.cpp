@@ -603,6 +603,9 @@ void PoolPage::copyWavsForClaude()
         if (! dest.existsAsFile() || dest.getSize() != f.getSize()) { dest.deleteFile(); f.copyFileTo (dest); }
         names.add (f.getFileName() + "  (" + juce::File::descriptionOfSizeInBytes (f.getSize()) + ")");
     }
+    // the recording log goes with them: every cut / pop / clipping moment with its exact time
+    const auto log = t.folder.getChildFile ("Recording log.txt");
+    if (log.existsAsFile() && log.copyFileTo (dir.getChildFile (log.getFileName()))) names.add (log.getFileName() + "  (what went wrong while recording, with times)");
     overlay.start ("Original WAVs for Claude", false, true);
     overlay.finish (true, "The original recordings, exactly as recorded:\n" + names.joinIntoString ("\n")
                           + "\n\nThe folder opens now: drag the files into the Claude chat. Too big? Use 'For Claude: small MP3'.", false);

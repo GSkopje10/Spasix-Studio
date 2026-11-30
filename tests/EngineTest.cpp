@@ -51,6 +51,20 @@ namespace
 
 int main()
 {
+    if (const char* scan = std::getenv ("SPASIX_SCAN"))   // dev tool: scan real recordings with the recording log
+    {
+        juce::ScopedJuceInitialiser_GUI init;
+        juce::StringArray paths; paths.addTokens (scan, "|", "");
+        juce::Array<juce::File> files; juce::StringArray names;
+        for (auto& p : paths) { files.add (juce::File (p)); names.add (juce::File (p).getFileNameWithoutExtension()); }
+        auto out = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-scan/Song/Take");
+        out.createDirectory();
+        RecordingLog log; log.start (48000.0, "scan", 0);
+        std::printf ("%s\n", log.finish (out, files, names, 0).toRawUTF8());
+        std::printf ("%s\n", out.getChildFile ("Recording log.txt").loadFileAsString().toRawUTF8());
+        return 0;
+    }
+
     juce::ScopedJuceInitialiser_GUI juce;
     const juce::String song = "SpasiX Engine Test";
     {
@@ -524,6 +538,49 @@ int main()
             }
         }
         e.getSongFolder().deleteRecursively();
+        dir.deleteRecursively();
+    }
+    // 18. recording log: cuts, pops and holes are found and written with their exact times
+    {
+        std::printf ("18. recording log\n");
+        const double fs = 48000.0;
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-reclog-test");
+        dir.deleteRecursively(); dir.getChildFile ("Song").getChildFile ("Take 1").createDirectory();
+        auto take = dir.getChildFile ("Song").getChildFile ("Take 1");
+        juce::Array<juce::File> files;
+        for (int t = 0; t < 2; ++t)
+        {
+            juce::AudioBuffer<float> b (1, (int) (fs * 12));
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.2f * (float) std::sin (2 * M_PI * (220 + 110 * t) * i / fs));
+            const int pop = (int) (fs * 5.0);   // a computer pop: the same instant on both inputs
+            b.setSample (0, pop, 0.95f); b.setSample (0, pop + 1, -0.9f);
+            const int hole = (int) (fs * 8.0);  // 20 ms of exact silence in the middle of the sound
+            b.clear (0, hole, (int) (fs * 0.02));
+            auto f = take.getChildFile (t == 0 ? "Lead Vocal.wav" : "Guitar.wav");
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), fs, 1, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            w.reset();
+            files.add (f);
+        }
+        RecordingLog log;
+        log.start (fs, "test device", 0);
+        log.push (RecordingLog::Kind::InputLost, (long long) (fs * 3.25));
+        log.push (RecordingLog::Kind::InputClip, (long long) (fs * 6.5), 0);
+        log.poll (2, (long long) (fs * 9.0));   // the driver reports 2 skips
+        const auto summary = log.finish (take, files, { "Lead Vocal", "Guitar" }, 0);
+        const auto text = take.getChildFile ("Recording log.txt").loadFileAsString();
+        std::printf ("    summary: %s\n", summary.toRawUTF8());
+        CHECK (text.contains ("0:03.250  CUT: the studio was busy"));
+        CHECK (text.contains ("0:05.000  pop on every input at once"));
+        CHECK (text.contains ("0:08.000  hole"));
+        CHECK (text.contains ("0:06.500  input overloaded (clipping) [Lead Vocal]"));
+        CHECK (text.contains ("0:09.000  CUT: the audio driver skipped (2x)"));
+        CHECK (summary.contains ("cut") && summary.contains ("pop"));
+        // a clean recording: no message
+        RecordingLog clean; clean.start (fs, "test", 0);
+        juce::Array<juce::File> none;
+        CHECK (clean.finish (take, none, {}, 0).isEmpty());
         dir.deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);

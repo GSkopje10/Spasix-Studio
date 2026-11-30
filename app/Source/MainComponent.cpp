@@ -503,6 +503,16 @@ void MainComponent::showWhatsNew()
         "     NEW STYLE 'Studio Soul (your sound)' - now chosen for you: the exact sound of the Take 2 version Claude made,\n"
         "     produced right here (your presets kept exactly as tuned + a tone match against released songs + the Studio Soul master).\n"
         "     After export: 'Open folder' takes you straight to the files.\n"
+        "     FIXED: long recordings - after 5:49 the reverb could add a metallic 'wind chime' sound until the end. Gone\n"
+        "     (every effect is now tested to sound the same after 13 minutes as at the start).\n"
+        "     NEW - GUITAR FIRST, THEN VOCAL (Guide / Setup): REC records your guitar on the studio mic AND the pickup at once\n"
+        "     (two dry lines); then 'STEP 2: RECORD YOUR VOCAL' - you sing into the mic over your guitar. The AI then finishes it.\n"
+        "     NEW - RECORDING LOG: every recording is checked - cuts, computer pops, holes, clipping - with the exact time.\n"
+        "     It is in 'Recording log.txt' next to the take (and goes with 'For Claude: original WAVs') so any glitch can be traced.\n"
+        "     The disk buffer is now ~22 s (was ~3 s): a slow moment on the disk (antivirus, OneDrive) no longer cuts the recording.\n"
+        "     The screen no longer turns off while SpasiX is open.\n"
+        "     YOUR SOUND: the echo now waits while you sing and answers in the gaps ('Duck while singing' knob), a little more\n"
+        "     depth and chest, a little less crisp. The AI repairs clipped peaks and sets your voice 4.5 dB over the guitar.\n"
         "     NEW: the screen no longer turns off while SpasiX is open (you play for minutes without touching the mouse).\n"
         "     MORE DEPTH: your vocal gets its chest back, a vocal plate in front of the soul hall and a thick 'record' density;\n"
         "     the guitar keeps its body and gets a wide stereo double; the tone match now adds missing body, not only cuts.\n"
@@ -779,6 +789,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
 
 void MainComponent::timerCallback()
 {
+    engine.pollRecordingLog();
     t += 1.0f / 30.0f;
     const auto st = engine.getState();
     juce::String s;
@@ -823,6 +834,7 @@ void MainComponent::timerCallback()
     {
         seenTakes = engine.getFinishedTakeCount();
         autoNote.clear();
+        const auto check = engine.consumeRecordingCheck();   // cuts / pops / clipping found while recording, with times in the log
         if (mode == Mode::Record)
         {
             if (record.finishGuitarFirstVocal()) runProducer (false, false);   // guitar first: the vocal is in - now the AI finishes the whole song
@@ -838,6 +850,11 @@ void MainComponent::timerCallback()
                 else runProducer (false, false);
             }
             else sound.autoLevel (true);                                         // every take starts at the standard level
+        }
+        if (check.isNotEmpty())
+        {
+            autoNote = autoNote.isEmpty() ? check : autoNote + "   " + check;
+            updateNextStep();
         }
     }
     {

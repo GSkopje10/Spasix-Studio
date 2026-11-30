@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "RecordingLog.h"
 
 #include "spasix/Analysis.h"
 #include "spasix/BleedCanceller.h"
@@ -109,6 +110,10 @@ public:
     ~AudioEngine() override;
 
     juce::AudioDeviceManager& getDeviceManager() { return deviceManager; }
+    /** Recording log: collect what the audio thread reported (call often from the message thread). */
+    void pollRecordingLog();
+    /** After a take: "Recording check: 1 cut..." once (empty when the recording was clean). */
+    juce::String consumeRecordingCheck() { auto c = recordingCheck; recordingCheck.clear(); return c; }
 
     /** Picks the best available driver and device (Focusrite/Scarlett, ASIO first), 48 kHz, low latency. */
     juce::String autoSetup();
@@ -670,6 +675,9 @@ private:
 
     // recording
     std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, maxTracks> writers;
+    RecordingLog recLog;
+    juce::String recordingCheck;
+    std::array<long long, maxTracks> lastClipPos {};
     Take pendingTake;
 
     // backing track (stereo, resampled to the device rate)

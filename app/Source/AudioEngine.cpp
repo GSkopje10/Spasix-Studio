@@ -1088,7 +1088,7 @@ bool AudioEngine::startRecording()
                 file = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name) + " " + juce::String (k)) + ".wav");
         auto writer = makeWriter (wav, file, sampleRate, 1, 24);
         if (writer == nullptr) return false;
-        writers[(size_t) t] = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 1 << 17);
+        writers[(size_t) t] = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 1 << 20);   // ~22 s of slack if the disk stalls (antivirus, cloud sync)
         pendingTake.trackNames.add (juce::String (tr.name));
         pendingTake.trackFiles.add (file);
     }
@@ -1164,6 +1164,17 @@ bool AudioEngine::startRecording()
         recordSkip = d->getInputLatencyInSamples() + out;
     }
 
+    // the recording log: every glitch with its exact time in the take
+    {
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        const auto setup = deviceManager.getAudioDeviceSetup();
+        const juce::String info = dev == nullptr ? juce::String ("none")
+            : dev->getTypeName() + " - " + setup.inputDeviceName + ", " + juce::String (sampleRate, 0) + " Hz, buffer "
+              + juce::String (dev->getCurrentBufferSizeSamples()) + " samples (" + juce::String (1000.0 * dev->getCurrentBufferSizeSamples() / sampleRate, 1) + " ms)";
+        recLog.start (sampleRate, info, dev != nullptr ? dev->getXRunCount() : 0);
+        lastClipPos.fill (-(1LL << 40));
+    }
+
     if (countInOn && session.bpm > 0)
     {
         countInTotal = (long long) (countInBars.load() * session.beatsPerBar * 60.0 / session.bpm * sampleRate);
@@ -1174,6 +1185,13 @@ bool AudioEngine::startRecording()
 
     sendChangeMessage();
     return true;
+}
+
+void AudioEngine::pollRecordingLog()
+{
+    if (! recLog.isActive()) return;
+    auto* dev = deviceManager.getCurrentAudioDevice();
+    recLog.poll (dev != nullptr ? dev->getXRunCount() : 0, position.load());
 }
 
 void AudioEngine::startPlayback()
@@ -1223,6 +1241,10 @@ void AudioEngine::finishRecording()
         for (auto& w : writers) w.reset();   // flushes and closes the files
     }
     pendingTake.lengthSec = (double) (recordStart + recordedSamples.load()) / sampleRate;
+    if (recLog.isActive() && pendingTake.lengthSec >= 0.5)
+        recordingCheck = recLog.finish (pendingTake.folder.isDirectory() ? pendingTake.folder : pendingTake.trackFiles.isEmpty() ? juce::File()
+                                                                                              : pendingTake.trackFiles[0].getParentDirectory(),
+                                        pendingTake.trackFiles, pendingTake.trackNames, recordStart);
     position = 0;
 
     if (overdubTake >= 0)
@@ -3011,6 +3033,18 @@ void AudioEngine::writeClick (float* l, float* r, int n, long long startSample)
 void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
                                                     int numSamples, const juce::AudioIODeviceCallbackContext&)
 {
+    // how long this block took: close to the block's own length = the computer almost missed it (a click / cut)
+    struct SlowCheck
+    {
+        AudioEngine& e; int n; double t0 = juce::Time::getMillisecondCounterHiRes();
+        ~SlowCheck()
+        {
+            if (e.state.load() != State::Recording || e.sampleRate <= 0) return;
+            const double used = juce::Time::getMillisecondCounterHiRes() - t0, budget = 1000.0 * n / e.sampleRate;
+            if (used > 0.8 * budget) e.recLog.push (RecordingLog::Kind::SlowBlock, e.position.load(), -1, (int) (100.0 * used / budget));
+        }
+    } slowCheck { *this, numSamples };
+
     for (int c = 0; c < numOut; ++c)
         if (out[c] != nullptr) juce::FloatVectorOperations::clear (out[c], numSamples);
 
@@ -3026,8 +3060,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 else missedInput.clear (c, missedLen, numSamples);
             missedLen += numSamples;
             ++rescuedBlocks;
+            recLog.push (RecordingLog::Kind::BusyKept, position.load() + missedLen - numSamples);
         }
-        else if (state.load() == State::Recording || state.load() == State::Playing) ++droppedBlocks;
+        else if (state.load() == State::Recording || state.load() == State::Playing)
+        {
+            ++droppedBlocks;
+            if (state.load() == State::Recording) recLog.push (RecordingLog::Kind::InputLost, position.load());
+        }
         return;
     }
     if (numSamples > scratch.getNumSamples()) return;
@@ -3127,7 +3166,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
                 if (writers[(size_t) t] != nullptr)
                 {
                     const float* chans[1] = { inputBuf.getReadPointer (t) + skip };
-                    writers[(size_t) t]->write (chans, numSamples - skip);
+                    if (! writers[(size_t) t]->write (chans, numSamples - skip))
+                        recLog.push (RecordingLog::Kind::DiskBehind, pos, t, numSamples - skip);
+                    // the input reached full scale: note it (at most twice a second per track)
+                    if (pos - lastClipPos[(size_t) t] > (long long) (sampleRate * 0.5)
+                        && inputBuf.getMagnitude (t, skip, numSamples - skip) >= 0.999f)
+                    {
+                        lastClipPos[(size_t) t] = pos;
+                        recLog.push (RecordingLog::Kind::InputClip, pos, t);
+                    }
                 }
         recordedSamples += numSamples - skip;
         if (clickOn && session.bpm > 0) detectTiming (numTracks, numSamples, pos);
@@ -4111,7 +4158,8 @@ void AudioEngine::writeMissedInput()
             const int idx = activeIndexFor (session.tracks[(size_t) t].inputChannel);
             if (idx < 0 || idx >= missedChannels) continue;
             const float* chans[1] = { missedInput.getReadPointer (idx) + skip };
-            writers[(size_t) t]->write (chans, missedLen - skip);
+            if (! writers[(size_t) t]->write (chans, missedLen - skip))
+                recLog.push (RecordingLog::Kind::DiskBehind, pos, t, missedLen - skip);
         }
     recordedSamples += missedLen - skip;
     position += missedLen;
