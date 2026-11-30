@@ -1421,6 +1421,111 @@ int main()
         }
     });
 
+    test ("long recordings: every effect sounds the same after 13 minutes as at the start (no counter / precision drift)", []
+    {
+        // the reverb once read wrong samples after 2^24 samples (5:49); this runs EVERY module type past 2^25 (11:39)
+        // and compares the response to the same sound at the start and after 13 minutes
+        const double fs = 48000.0;
+        const long late = (long) (fs * 13.0 * 60.0);
+        auto burst = [&]
+        {
+            std::vector<float> b ((size_t) (fs * 1.5), 0.0f);
+            for (size_t i = 0; i < (size_t) (fs * 0.3); ++i)
+                b[i] = 0.3f * (float) (std::sin (2 * M_PI * 440 * (double) i / fs) + 0.5 * std::sin (2 * M_PI * 3100 * (double) i / fs) + 0.3 * std::sin (2 * M_PI * 9000 * (double) i / fs));
+            return b;
+        };
+        // energy in 6 bands of the output - modulated effects (chorus, phaser...) differ in phase, never in tone or level
+        auto bands = [&] (const std::vector<float>& x)
+        {
+            const double edges[] = { 60, 250, 1000, 3000, 6000, 12000, 20000 };
+            std::array<double, 6> e {};
+            const int w = 4096;
+            for (size_t p = 0; p + (size_t) w <= x.size(); p += (size_t) w)
+            {
+                std::vector<std::complex<double>> X ((size_t) w);
+                for (int i = 0; i < w; ++i) X[(size_t) i] = x[p + (size_t) i] * (0.5 - 0.5 * std::cos (2 * M_PI * i / (w - 1)));
+                // plain DFT on a few bins per band is enough here: sample 64 bins per band
+                for (int b = 0; b < 6; ++b)
+                    for (int k = 0; k < 12; ++k)
+                    {
+                        const double f = edges[b] * std::pow (edges[b + 1] / edges[b], (k + 0.5) / 12.0);
+                        std::complex<double> acc = 0; const double wv = 2 * M_PI * f / fs;
+                        for (int i = 0; i < w; i += 1) acc += X[(size_t) i] * std::complex<double> (std::cos (wv * i), -std::sin (wv * i));
+                        e[(size_t) b] += std::norm (acc);
+                    }
+            }
+            return e;
+        };
+        auto runModule = [&] (const ModuleSettings& m, long startAt)
+        {
+            FxModule fx (m); fx.prepare (fs, 4096);
+            std::vector<float> zl (4096, 0.0f), zr (4096, 0.0f);
+            for (long p = 0; p < startAt; p += 4096) { std::fill (zl.begin(), zl.end(), 0.0f); std::fill (zr.begin(), zr.end(), 0.0f); fx.process (zl.data(), zr.data(), (int) std::min<long> (4096, startAt - p), 100.0); }
+            auto l = burst(); auto r = l;
+            for (size_t p = 0; p < l.size(); p += 4096) fx.process (l.data() + p, r.data() + p, (int) std::min<size_t> (4096, l.size() - p), 100.0);
+            for (size_t i = 0; i < l.size(); ++i) l[i] = 0.5f * (l[i] + r[i]);
+            return l;
+        };
+        const ModuleType all[] = { ModuleType::EQ, ModuleType::Compressor, ModuleType::DeEsser, ModuleType::Reverb, ModuleType::Delay, ModuleType::Chorus,
+                                   ModuleType::Saturation, ModuleType::Exciter, ModuleType::Doubler, ModuleType::Bitcrusher, ModuleType::Filter, ModuleType::DynamicEQ,
+                                   ModuleType::PitchCorrect, ModuleType::Phaser, ModuleType::Flanger, ModuleType::Widener, ModuleType::Drive, ModuleType::Gate,
+                                   ModuleType::Limiter, ModuleType::Multiband };
+        for (auto t : all)
+        {
+            ModuleSettings m; m.type = t; m.mix = t == ModuleType::Reverb || t == ModuleType::Delay ? 0.5f : 1.0f;
+            if (t == ModuleType::EQ) { m.bands[0] = { true, EqBand::Peak, 3000.0f, 6.0f, 1.0f, 1 }; }
+            if (t == ModuleType::Delay) m.duckDb = 0.0f;
+            m.rateHz = 1.0f;   // the wobble (chorus, phaser...) at exactly 1 Hz: at 1 s and at 13:00 it is at the same point of its cycle
+            // the doubler wobbles at a fixed 0.35 Hz: start the early run on a whole number of its cycles too (20 cycles)
+            const long early = t == ModuleType::Doubler ? (long) std::lround (fs * 20.0 / 0.35) : (long) fs;
+            const auto a = runModule (m, early), b = runModule (m, late);
+            const auto ea = bands (a), eb = bands (b);
+            double worst = 0;
+            double top = 0; for (auto v : ea) top = std::max (top, v);
+            for (int k = 0; k < 6; ++k) if (ea[(size_t) k] > top * 1e-3) worst = std::max (worst, std::abs (10.0 * std::log10 ((eb[(size_t) k] + 1e-12) / ea[(size_t) k])));
+            double e = 0, d = 0; for (size_t i = 0; i < a.size(); ++i) { e += (double) a[i] * a[i]; d += std::pow ((double) a[i] - b[i], 2); }
+            const double same = 10.0 * std::log10 (d / (e + 1e-30) + 1e-30);
+            std::printf ("    %-17s after 13 min: tone differs by %.2f dB at most, waveform %s\n", toString (t), worst,
+                         same < -60.0 ? "identical" : "moves (modulated) - tone checked");
+            CHECK (worst < 1.0);
+        }
+        // whole channels with your presets (reverb movement still, so the waveform must match exactly)
+        for (const char* name : { "VIP Vocal - Studio Mic Soul Depth", "VIP Guitar - Pickup Natural Depth" })
+        {
+            ChannelSettings cs; for (auto& p : presetLibrary()) if (p.name == std::string (name)) cs = toRack (p.settings);
+            for (auto& m : cs.inserts) { if (m.type == ModuleType::Reverb) m.reverb.movement = 0.0f; if (m.type == ModuleType::Doubler) m.mix = 0.0f; }
+            auto runStrip = [&] (long startAt)
+            {
+                ChannelStrip st; st.prepare (fs, 4096); st.setSettings (cs);
+                std::vector<float> z (4096, 0.0f), ol (4096), orr (4096);
+                for (long p = 0; p < startAt; p += 4096) st.process (z.data(), ol.data(), orr.data(), (int) std::min<long> (4096, startAt - p));
+                auto in = burst(); std::vector<float> L (in.size()), R (in.size());
+                for (size_t p = 0; p < in.size(); p += 4096) st.process (in.data() + p, L.data() + p, R.data() + p, (int) std::min<size_t> (4096, in.size() - p));
+                return L;
+            };
+            const auto a2 = runStrip ((long) fs), b2 = runStrip (late);
+            double e = 0, d = 0; for (size_t i = 0; i < a2.size(); ++i) { e += (double) a2[i] * a2[i]; d += std::pow ((double) a2[i] - b2[i], 2); }
+            std::printf ("    %s after 13 min: differs by %.1f dB\n", name, 10.0 * std::log10 (d / (e + 1e-30) + 1e-30));
+            CHECK (10.0 * std::log10 (d / (e + 1e-30) + 1e-30) < -40.0);
+        }
+        // the whole master the same way
+        {
+            auto runMaster = [&] (long startAt)
+            {
+                MasteringChain mc; mc.prepare (fs, 4096); MasterSettings s; mc.setSettings (s);
+                std::vector<float> zl (4096, 0.0f), zr (4096, 0.0f);
+                for (long p = 0; p < startAt; p += 4096) { std::fill (zl.begin(), zl.end(), 0.0f); std::fill (zr.begin(), zr.end(), 0.0f); mc.process (zl.data(), zr.data(), (int) std::min<long> (4096, startAt - p)); }
+                auto l = burst(); auto r = l;
+                for (size_t p = 0; p < l.size(); p += 4096) mc.process (l.data() + p, r.data() + p, (int) std::min<size_t> (4096, l.size() - p));
+                return l;
+            };
+            const auto a = runMaster ((long) fs), b = runMaster (late);
+            double e = 0, d = 0; for (size_t i = 0; i < a.size(); ++i) { e += (double) a[i] * a[i]; d += std::pow ((double) a[i] - b[i], 2); }
+            std::printf ("    master after 13 min: differs by %.1f dB\n", 10.0 * std::log10 (d / (e + 1e-30) + 1e-30));
+            CHECK (10.0 * std::log10 (d / (e + 1e-30) + 1e-30) < -40.0);
+        }
+    });
+
     std::printf ("\n%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }
