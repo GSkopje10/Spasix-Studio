@@ -358,7 +358,9 @@ public:
                     if (lfoPhase[(size_t) k] > 6.2831853f) lfoPhase[(size_t) k] -= 6.2831853f;
                     delay += depth * std::sin (lfoPhase[(size_t) k]);
                 }
-                float rpos = (float) writePos - delay;
+                // the position inside THIS line (always small): a float of the ever-growing counter loses precision after
+                // 2^24 samples (5:49 at 48 kHz) and the reverb tails turned glassy / metallic from there to the end
+                float rpos = (float) (writePos % len) - delay;
                 while (rpos < 0) rpos += (float) len;
                 const int i0 = (int) rpos % len, i1 = (i0 + 1) % len;
                 const float fr = rpos - std::floor (rpos);

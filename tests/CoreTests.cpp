@@ -1399,6 +1399,26 @@ int main()
             std::printf ("    largest output at full size, DC in: %.2f\n", pk);
             CHECK (std::isfinite (pk) && pk < 20.0f);
         }
+        // 5. long recordings: a tone burst after 6 minutes gets the same clean tail as at the start
+        //    (a float of the sample counter lost precision after 2^24 samples = 5:49 and the tails turned metallic)
+        {
+            auto tailAfter = [&] (double startSec)
+            {
+                Reverb rv; ReverbParams rp; rp.roomSize = 0.8f; rp.damping = 0.5f; rp.movement = 0.0f; rv.prepare (fs); rv.setParams (rp);   // still tail: any difference is the bug
+                const int blk = 4096; std::vector<float> in ((size_t) blk, 0.0f), l ((size_t) blk), r ((size_t) blk);
+                const long start = (long) (startSec * fs);
+                for (long p = 0; p < start; p += blk) rv.process (in.data(), l.data(), r.data(), (int) std::min<long> (blk, start - p));
+                std::vector<float> burst ((size_t) (fs * 2), 0.0f), ol (burst.size()), orr (burst.size());
+                for (size_t i = 0; i < (size_t) (fs * 0.2); ++i) burst[i] = 0.5f * (float) std::sin (2 * M_PI * 2500 * (double) i / fs);
+                rv.process (burst.data(), ol.data(), orr.data(), (int) burst.size());
+                return ol;
+            };
+            const auto early = tailAfter (1.0), late = tailAfter (370.0);
+            double e = 0, d = 0;
+            for (size_t i = 0; i < early.size(); ++i) { e += (double) early[i] * early[i]; d += std::pow ((double) early[i] - late[i], 2); }
+            std::printf ("    tail after 6:10 differs from the tail at the start by %.1f dB\n", 10 * std::log10 (d / e + 1e-30));
+            CHECK (10 * std::log10 (d / e + 1e-30) < -40.0);
+        }
     });
 
     std::printf ("\n%d checks, %d failures\n", checks, failures);
