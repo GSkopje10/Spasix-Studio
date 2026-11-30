@@ -1421,6 +1421,27 @@ int main()
         }
     });
 
+    test ("ducked echo: stays down while you sing, opens in the gaps", []
+    {
+        const double fs = 48000.0;
+        auto run = [&] (float duck, double from, double to)
+        {
+            ModuleSettings m; m.type = ModuleType::Delay; m.delayMs = 465; m.feedback = 0.25f; m.mix = 1.0f; m.pingPong = false; m.duckDb = duck;
+            FxModule fx (m); fx.prepare (fs, 512);
+            std::vector<float> l ((size_t) (fs * 3.5), 0.0f);
+            for (size_t i = 0; i < (size_t) (fs * 2); ++i) l[i] = 0.22f * (float) std::sin (2 * M_PI * 300 * (double) i / fs);   // 2 s of singing, then a gap
+            auto r = l;
+            for (size_t p = 0; p < l.size(); p += 512) fx.process (l.data() + p, r.data() + p, (int) std::min<size_t> (512, l.size() - p), 0);
+            double e = 0; for (size_t i = (size_t) (from * fs); i < (size_t) (to * fs); ++i) e += (double) l[i] * l[i];
+            return 10 * std::log10 (e / ((to - from) * fs) + 1e-15);
+        };
+        const double singPlain = run (0, 1.0, 1.9), singDuck = run (12, 1.0, 1.9), gapPlain = run (0, 2.5, 3.0), gapDuck = run (12, 2.5, 3.0);
+        std::printf ("    while singing: %.1f dB lower; in the gap: %.1f dB lower\n", singPlain - singDuck, gapPlain - gapDuck);
+        CHECK (singPlain - singDuck > 10.0);
+        CHECK (gapPlain - gapDuck < 3.0);
+        CHECK_NEAR (run (0, 1.0, 1.9), singPlain, 0.01);   // off = exactly the old echo
+    });
+
     test ("long recordings: every effect sounds the same after 13 minutes as at the start (no counter / precision drift)", []
     {
         // the reverb once read wrong samples after 2^24 samples (5:49); this runs EVERY module type past 2^25 (11:39)

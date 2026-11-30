@@ -598,7 +598,8 @@ namespace
             auto echo = [] (float mix = 0.09f)
             {
                 ModuleSettings m; m.type = ModuleType::Delay; m.label = "Soft echo";
-                m.delayMs = 465.0f; m.feedback = 0.28f; m.mix = mix; m.lowCutHz = 450; m.highCutHz = 3800; m.pingPong = true;
+                // v3: ducked (down while you sing, answers in the gaps), darker and centred - it repeats your voice, not the guitar
+                m.delayMs = 465.0f; m.feedback = 0.25f; m.mix = mix; m.lowCutHz = 700; m.highCutHz = 3000; m.pingPong = false; m.duckDb = 12.0f;
                 m.outputDb = -20.0f * std::log10 (1.0f - m.mix);
                 return m;
             };
@@ -609,20 +610,20 @@ namespace
             Builder voc; voc.chain ("VIP Vocal - Studio Mic Soul Depth");
             voc.s.hpfOn = false; voc.s.compOn = false;
             // v2 (Take 2): the chest back - your mixes measured 19 dB under released songs in the lows and 4 dB in the warmth
-            voc.insert (eqs ({ { true, K::LowCut, 70, 0, 0.707f, 2 }, { true, K::LowShelf, 200, 2.5f, 0.7f, 1 }, { true, K::Peak, 400, -2.0f, 1.0f, 1 }, { true, K::Peak, 820, -4.5f, 1.6f, 1 },
-                               { true, K::Peak, 3200, 7.5f, 0.8f, 1 }, { true, K::Peak, 5500, 3.0f, 1.0f, 1 }, { true, K::HighShelf, 9500, 9.5f, 0.7f, 1 } }, "Voice tone"))
-               .insert (airMod (0.4f, 3500.0f))
+            voc.insert (eqs ({ { true, K::LowCut, 70, 0, 0.707f, 2 }, { true, K::LowShelf, 200, 3.5f, 0.7f, 1 }, { true, K::Peak, 400, -2.0f, 1.0f, 1 }, { true, K::Peak, 820, -4.5f, 1.6f, 1 },
+                               { true, K::Peak, 3200, 7.5f, 0.8f, 1 }, { true, K::Peak, 5500, 3.0f, 1.0f, 1 }, { true, K::HighShelf, 9500, 7.5f, 0.7f, 1 } }, "Voice tone"))
+               .insert (airMod (0.25f, 3500.0f))   // v3 (your pick, 30 Nov): a little less crisp, a little more chest
                .insert (compModule (-24, 3.0f, 10, 120, 4.0f, "Leveler"))
                .insert (deEssModule (6500, -32, 7))
                .insert (compModule (-10, 6.0f, 2, 60, 0.0f, "Peak catcher"))
                .insert (compModule (-32, 4.0f, 5, 80, 6.0f, "Density (parallel)", 0.35f))   // the thick, close, 'record' voice
                .insert (colourModule (ModuleType::Saturation, 0.2f, 0.6f, 0, "Tape"))
                .insert (plate())
-               .insert (rv (0.82f, 0.55f, 85.0f, 0.26f, 0.45f, 0.75f))
-               .insert (echo (0.11f));
+               .insert (rv (0.82f, 0.55f, 85.0f, 0.30f, 0.45f, 0.75f))   // v3: a bit more depth
+               .insert (echo (0.09f));
             v.push_back (mine ("VIP Vocal - Studio Mic Soul Depth",
                                "Made from your studio-mic session: the box and the 800 Hz honk out, your words and the shine of your voice back, "
-                               "steady level, a deep soul hall with a soft echo. For the studio mic on your voice (with the pickup on the guitar).", S::Vocal, voc));
+                               "steady level, a deep soul hall and a soft echo that waits for the gaps. For the studio mic on your voice (with the pickup on the guitar).", S::Vocal, voc));
 
             Builder gtr; gtr.chain ("VIP Guitar - Pickup Natural Depth");
             // v2 (Take 2): body and width - the low end of the guitar stays (only the piezo box goes), a wide stereo double

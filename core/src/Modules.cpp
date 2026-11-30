@@ -360,10 +360,20 @@ void FxModule::process (float* l, float* r, int n, double bpm) noexcept
             std::fill (wetR.begin(), wetR.begin() + n, 0.0f);
             delay.process (monoIn.data(), wetL.data(), wetR.data(), n);
             const float out = dbToGain (s.outputDb);
+            // ducking: while you sing (the input is loud) the echo stays down; it opens in the gaps and at line endings
+            const float atk = 1.0f - std::exp (-1.0f / (float) (fs * 0.010)), rel = 1.0f - std::exp (-1.0f / (float) (fs * 0.300));
             for (int i = 0; i < n; ++i)
             {
-                l[i] = ((1.0f - mix) * l[i] + mix * wetL[(size_t) i]) * out;
-                r[i] = ((1.0f - mix) * r[i] + mix * wetR[(size_t) i]) * out;
+                float duck = 1.0f;
+                if (s.duckDb > 0.0f)
+                {
+                    const float a = std::abs (monoIn[(size_t) i]);
+                    duckEnv += (a > duckEnv ? atk : rel) * (a - duckEnv);
+                    const float lev = 20.0f * std::log10 (duckEnv + 1e-9f);
+                    duck = dbToGain (-s.duckDb * std::clamp ((lev + 30.0f) / 12.0f, 0.0f, 1.0f));   // open below -30 dBFS (gaps, guitar bleed), full dip from -18 dBFS (singing)
+                }
+                l[i] = ((1.0f - mix) * l[i] + mix * duck * wetL[(size_t) i]) * out;
+                r[i] = ((1.0f - mix) * r[i] + mix * duck * wetR[(size_t) i]) * out;
             }
             return;
         }

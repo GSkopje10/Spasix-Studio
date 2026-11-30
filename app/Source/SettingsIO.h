@@ -36,7 +36,7 @@ namespace SettingsIO
         set (o, "rvPre", m.reverb.preDelayMs); set (o, "rvLow", m.reverb.lowCutHz); set (o, "rvHigh", m.reverb.highCutHz);
         set (o, "rvBass", m.reverb.bassDecay); set (o, "rvDist", m.reverb.distance); set (o, "rvMove", m.reverb.movement);
         set (o, "dMs", m.delayMs); set (o, "dBeats", m.delayBeats); set (o, "fb", m.feedback);
-        set (o, "lowCut", m.lowCutHz); set (o, "highCut", m.highCutHz); set (o, "ping", m.pingPong);
+        set (o, "lowCut", m.lowCutHz); set (o, "highCut", m.highCutHz); set (o, "ping", m.pingPong); set (o, "duck", m.duckDb);
         set (o, "rate", m.rateHz); set (o, "depth", m.depthMs); set (o, "base", m.baseDelayMs);
         set (o, "drive", m.drive); set (o, "freq", m.freqHz); set (o, "reso", m.resonance); set (o, "fKind", m.filterKind);
         set (o, "bits", m.bits); set (o, "down", m.downsample); set (o, "label", juce::String (m.label));
@@ -71,7 +71,7 @@ namespace SettingsIO
         m.reverb.preDelayMs = f (o, "rvPre", 25); m.reverb.lowCutHz = f (o, "rvLow", 220); m.reverb.highCutHz = f (o, "rvHigh", 9000);
         m.reverb.bassDecay = f (o, "rvBass", 0.8f); m.reverb.distance = f (o, "rvDist", 0.4f); m.reverb.movement = f (o, "rvMove", 0.5f);
         m.delayMs = f (o, "dMs", 375); m.delayBeats = f (o, "dBeats", 0); m.feedback = f (o, "fb", 0.3f);
-        m.lowCutHz = f (o, "lowCut", 200); m.highCutHz = f (o, "highCut", 6000); m.pingPong = b (o, "ping", true);
+        m.lowCutHz = f (o, "lowCut", 200); m.highCutHz = f (o, "highCut", 6000); m.pingPong = b (o, "ping", true); m.duckDb = f (o, "duck", 0);
         m.rateHz = f (o, "rate", 0.6f); m.depthMs = f (o, "depth", 3); m.baseDelayMs = f (o, "base", 18);
         m.drive = f (o, "drive", 0.3f); m.freqHz = f (o, "freq", 3500); m.resonance = f (o, "reso", 0.7f); m.filterKind = i (o, "fKind", 0);
         m.gate.thresholdDb = f (o, "gThr", -50); m.gate.rangeDb = f (o, "gRange", 18); m.ceilingDb = f (o, "ceil", -1); m.width = f (o, "width", 1.5f);

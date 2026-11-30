@@ -52,6 +52,7 @@ struct ModuleSettings
     float feedback = 0.3f;
     float lowCutHz = 200.0f, highCutHz = 6000.0f;
     bool  pingPong = true;
+    float duckDb = 0.0f;              //   > 0: the echo dips this far while you sing and opens in the gaps
     float rateHz = 0.6f, depthMs = 3.0f, baseDelayMs = 18.0f;   // Chorus / Doubler
     float drive = 0.3f;               // Saturation / Exciter amount 0..1
     float freqHz = 3500.0f, resonance = 0.7f;                  // Exciter / Filter / DynamicEQ (centre, Q)
@@ -116,6 +117,7 @@ private:
     std::array<Biquad, 2> driveTone;
     Reverb reverb;
     StereoDelay delay;
+    float duckEnv = 0.0f;   // the voice's level that ducks the echo
     Saturator satL, satR;
     std::array<Biquad, 2> exHp1, exHp2, filt1, filt2;
 

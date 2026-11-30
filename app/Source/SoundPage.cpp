@@ -525,6 +525,7 @@ public:
                 d.push_back ({ "Amount", 0, 60, 1, " %", [] (const ModuleSettings& s) { return (double) s.mix * 100.0; }, [] (ModuleSettings& s, double v) { s.mix = (float) v / 100.0f; } });
                 d.push_back ({ "Time", 20, 1500, 1, " ms", [] (const ModuleSettings& s) { return (double) s.delayMs; }, [] (ModuleSettings& s, double v) { s.delayMs = (float) v; s.delayBeats = 0; } });
                 d.push_back ({ "Feedback", 0, 90, 1, " %", [] (const ModuleSettings& s) { return (double) s.feedback * 100.0; }, [] (ModuleSettings& s, double v) { s.feedback = (float) v / 100.0f; } });
+                d.push_back ({ "Duck while singing", 0, 18, 1, " dB", [] (const ModuleSettings& s) { return (double) s.duckDb; }, [] (ModuleSettings& s, double v) { s.duckDb = (float) v; } });
                 break;
             case ModuleType::Saturation:
             case ModuleType::Exciter:
