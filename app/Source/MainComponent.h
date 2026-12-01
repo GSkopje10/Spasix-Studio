@@ -46,10 +46,17 @@ public:
         themeLabel.setColour (juce::Label::textColourId, Theme::textDim);
         themeLabel.setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (themeLabel);
-        themeBox.addItemList (Theme::themeNames(), 1);
-        themeBox.setSelectedItemIndex (Theme::currentTheme(), juce::dontSendNotification);
-        themeBox.setTooltip ("The colours of your studio: pick one to see it right away, then keep it or go back.");
-        themeBox.onChange = [this] { if (onTheme) onTheme (themeBox.getSelectedItemIndex()); };
+        {
+            // dark looks first, then light ones - the id is the look's number + 1, so the groups never change what is saved
+            const auto names = Theme::themeNames();
+            themeBox.addSectionHeading ("Dark looks");
+            for (int i = 0; i < names.size(); ++i) if (! Theme::isLightTheme (i)) themeBox.addItem (names[i], i + 1);
+            themeBox.addSectionHeading ("Light looks");
+            for (int i = 0; i < names.size(); ++i) if (Theme::isLightTheme (i)) themeBox.addItem (names[i], i + 1);
+        }
+        themeBox.setSelectedId (Theme::currentTheme() + 1, juce::dontSendNotification);
+        themeBox.setTooltip ("The colours of your studio: pick one and it is on right away - it stays until you pick another.");
+        themeBox.onChange = [this] { if (onTheme && themeBox.getSelectedId() > 0) onTheme (themeBox.getSelectedId() - 1); };
         addAndMakeVisible (themeBox);
         versionLabel.setFont (Theme::font (12.5f, true));
         versionLabel.setColour (juce::Label::textColourId, Theme::textDim);

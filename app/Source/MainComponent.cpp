@@ -194,14 +194,14 @@ MainComponent::MainComponent()
     home.onInstallUpdate = [this] { installUpdate(); };
     home.onTheme = [this] (int t)
     {
-        // preview right away, in place (nothing closes); you keep it or go back
+        // on right away and kept (saved) - no question; pick another look any time
         const int previous = Theme::currentTheme();
         if (t == previous) return;
         engine.stop();
         engine.saveMix();
         props().setValue ("theme", t);
         props().saveIfNeeded();
-        rebuildStudioWindow (t, previous);
+        rebuildStudioWindow (t, -1);
     };
     sound.onAutoPicked = [this] (const juce::String& msg) { autoNote = msg; updateNextStep(); };
     homeButton.setColour (juce::TextButton::buttonColourId, Theme::bg1);

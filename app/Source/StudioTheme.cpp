@@ -76,6 +76,7 @@ namespace Theme
             case spasix::RecordingMode::VocalOnly:   return Icon::Mic;
             case spasix::RecordingMode::GuitarOnly:  return Icon::Guitar;
             case spasix::RecordingMode::Band:        return Icon::MicAndGuitar;
+            case spasix::RecordingMode::GuitarFirst: return Icon::Guitar;
         }
         return Icon::Mic;
     }
@@ -90,6 +91,7 @@ namespace Theme
             case spasix::RecordingMode::VocalOnly:   return magenta;
             case spasix::RecordingMode::GuitarOnly:  return green;
             case spasix::RecordingMode::Band:        return gold;
+            case spasix::RecordingMode::GuitarFirst: return green;
         }
         return violet;
     }
@@ -212,8 +214,16 @@ namespace Theme
     static int themeIndex = 0;
 
     juce::StringArray themeNames() { return { "Midnight Gold", "Studio Light", "Royal Velvet", "Ocean Teal", "Emerald Lounge",
-                                              "Lavender Pearl", "Rose Gold", "Champagne Blush", "Graphite Sunflower", "Dove & Honey", "Sunset Terracotta", "Lilac Night Gold" }; }
+                                              "Lavender Pearl", "Rose Gold", "Champagne Blush", "Graphite Sunflower", "Dove & Honey", "Sunset Terracotta", "Lilac Night Gold",
+                                              "Obsidian Platinum", "Noir Rouge", "Sapphire Night", "Carbon Neon", "Mocha Brass", "Amethyst Luxe",
+                                              "Ivory Studio", "Arctic White" }; }
     bool isLight() { return bg0.getPerceivedBrightness() > 0.5f; }
+    bool isLightTheme (int index)
+    {
+        static const int light[] = { 1, 5, 6, 7, 9, 18, 19 };   // Studio Light, Lavender Pearl, Rose Gold, Champagne Blush, Dove & Honey, Ivory Studio, Arctic White
+        for (int l : light) if (l == index) return true;
+        return false;
+    }
     int currentTheme() { return themeIndex; }
 
     juce::Colour textOn (juce::Colour bgc)
@@ -249,7 +259,23 @@ namespace Theme
             // Sunset Terracotta - warm dark clay, coral and apricot
             { 0xff1a100c, 0xff231611, 0xff2d1c16, 0xff3a241c, 0xff52332a, 0xfffbf1ea, 0xffc2a596, 0xfff2b45a, 0xffcf8a35, 0xffe07a5f, 0xfff28482, 0xff84c5be, 0xff9cc69b, 0xfff6bd60, 0xffef5d60 },
             // Lilac Night Gold - deep plum night, lilac and gold
-            { 0xff120d1c, 0xff1a1328, 0xff231a35, 0xff2e2345, 0xff3f3260, 0xfff5f0ff, 0xffb0a5cc, 0xfff0c674, 0xffcc9a45, 0xffb48cff, 0xffff8fc8, 0xff7ee0ea, 0xff7ee2b0, 0xffffd27a, 0xffff6b8a } };
+            { 0xff120d1c, 0xff1a1328, 0xff231a35, 0xff2e2345, 0xff3f3260, 0xfff5f0ff, 0xffb0a5cc, 0xfff0c674, 0xffcc9a45, 0xffb48cff, 0xffff8fc8, 0xff7ee0ea, 0xff7ee2b0, 0xffffd27a, 0xffff6b8a },
+            // Obsidian Platinum - black glass, platinum silver and ice blue
+            { 0xff0b0c0f, 0xff111317, 0xff171a20, 0xff20242c, 0xff2e333d, 0xfff2f4f7, 0xffa2a9b6, 0xffd9dde4, 0xffa9b0bc, 0xff7aa2ff, 0xffe879a6, 0xff5ee1f0, 0xff4ade80, 0xfff5c451, 0xffff5470 },
+            // Noir Rouge - black, crimson and gold (a classic studio at night)
+            { 0xff0a0708, 0xff120c0d, 0xff1a1214, 0xff24181b, 0xff3a2328, 0xfff6eeee, 0xffb7a1a4, 0xffe6c27a, 0xffb8913f, 0xffd1344f, 0xfff0628a, 0xff7fd1c8, 0xff6fcf97, 0xfff2b84b, 0xffff4d4d },
+            // Sapphire Night - deep sapphire, silver and gold
+            { 0xff060a17, 0xff0a1022, 0xff0f172e, 0xff16203d, 0xff24315a, 0xffeef2ff, 0xff9aa6c8, 0xffe3c178, 0xffb8934a, 0xff4f7cff, 0xffff7eb6, 0xff52d6ff, 0xff4fd1a1, 0xffffc35a, 0xffff5a6e },
+            // Carbon Neon - carbon black with electric mint and violet (modern, very easy to spot)
+            { 0xff0a0b0d, 0xff101214, 0xff16191c, 0xff1e2226, 0xff2c3238, 0xffeef6f4, 0xff98a5a8, 0xff39f5c3, 0xff1fc79b, 0xffa855f7, 0xffff4fd8, 0xff22d3ee, 0xff4ade80, 0xfffacc15, 0xffff4d6d },
+            // Mocha Brass - dark mocha leather, brushed brass and cream (warm and easy on the eyes)
+            { 0xff120c09, 0xff1a120e, 0xff231914, 0xff2e221b, 0xff45342a, 0xfff7efe6, 0xffbfa996, 0xffd9a35b, 0xffb07f3a, 0xffc08b6b, 0xffe57f7f, 0xff86c5b8, 0xff9ccc7e, 0xfff0b860, 0xfff2605b },
+            // Amethyst Luxe - black amethyst, violet and rose gold
+            { 0xff0e0914, 0xff150e1e, 0xff1d1429, 0xff281c37, 0xff3d2b52, 0xfff6effd, 0xffb4a3c8, 0xfff0b99a, 0xffc98b6c, 0xffa66bff, 0xffff7ac6, 0xff7fe3f0, 0xff7ce3a8, 0xffffc978, 0xffff5f7f },
+            // Ivory Studio - warm ivory paper, black ink and gold (light, calm, premium)
+            { 0xfff5f1e8, 0xfffaf7f1, 0xffffffff, 0xfff3eee3, 0xffdcd3c2, 0xff1a1713, 0xff5f574b, 0xff946812, 0xff74520c, 0xff3b4cca, 0xffb8326b, 0xff0f7f99, 0xff1d7f55, 0xffa86c00, 0xffc42b3b },
+            // Arctic White - cool white, slate and electric blue (light, crisp, high contrast)
+            { 0xffeef2f7, 0xfff7f9fc, 0xffffffff, 0xffedf2f8, 0xffd0d9e4, 0xff0f1724, 0xff4f5d70, 0xff1f6feb, 0xff1553b6, 0xff6d4aff, 0xffd6336c, 0xff0b8fb3, 0xff168a5a, 0xffb26b00, 0xffd0293f } };
         const auto& p = palettes[themeIndex];
         bg0 = juce::Colour (p.bg0); bg1 = juce::Colour (p.bg1); panel = juce::Colour (p.panel); panelHi = juce::Colour (p.panelHi);
         line = juce::Colour (p.line); text = juce::Colour (p.text); textDim = juce::Colour (p.textDim);

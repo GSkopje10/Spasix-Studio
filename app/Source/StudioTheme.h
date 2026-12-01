@@ -28,6 +28,7 @@ namespace Theme
     /** Colour themes: Midnight Gold (the original), Studio Light, Royal Velvet, Ocean Teal, Emerald Lounge.
         Applied before any window is built (SpasiX restarts to switch). */
     juce::StringArray themeNames();
+    bool isLightTheme (int index);   // for the picker: light looks and dark looks in their own groups
     void applyTheme (int index);
     bool isLight();   // a bright theme (dark text)
     int currentTheme();
