@@ -16,7 +16,8 @@ namespace ExportPlace
     inline Mode mode()
     {
         auto* p = Theme::settings();
-        return p == nullptr ? Ask : (Mode) juce::jlimit (0, 2, p->getIntValue ("exportMode2", (int) Ask));   // default: ask every time
+        // default: straight into Documents > SpasiX Studio > Exports (no question) - a second copy elsewhere is optional
+        return p == nullptr ? PoolOnly : (Mode) juce::jlimit (0, 2, p->getIntValue ("exportMode3", (int) PoolOnly));
     }
     inline juce::File folder()
     {
@@ -24,7 +25,7 @@ namespace ExportPlace
         const auto path = p != nullptr ? p->getValue ("exportFolder") : juce::String();
         return juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
     }
-    inline void setMode (Mode m)               { if (auto* p = Theme::settings()) { p->setValue ("exportMode2", (int) m); p->saveIfNeeded(); } }
+    inline void setMode (Mode m)               { if (auto* p = Theme::settings()) { p->setValue ("exportMode3", (int) m); p->saveIfNeeded(); } }
     inline void setFolder (const juce::File& f) { if (auto* p = Theme::settings()) { p->setValue ("exportFolder", f.getFullPathName()); p->saveIfNeeded(); } }
 
     inline juce::String describe()
@@ -33,7 +34,7 @@ namespace ExportPlace
         {
             case Ask:    return "SpasiX asks you where to save, every time you export.";
             case Folder: return folder().isDirectory() ? "Saved to: " + folder().getFullPathName() : juce::String ("Pick a folder (the one you chose is gone).");
-            default:     return "Saved in the Pool (the song's Exports folder).";
+            default:     return "Saved in Documents > SpasiX Studio > Exports (Dry Original recordings / Mastered).";
         }
     }
 

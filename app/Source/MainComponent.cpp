@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "NameSong.h"
 #include "Styles.h"
 #include "KeepAwake.h"
 
@@ -617,6 +618,12 @@ void MainComponent::askKeepTheme (int previous)
 void MainComponent::runProducer (bool exportToo, bool askWhere)
 {
     if (producer.isBusy() || engine.getSelectedTake() < 0) return;
+    if (exportToo && Library::isUnnamed (engine.getSongName()))
+    {
+        // it will export: the song needs its name first (files are filed as "Song - Take 2 - date")
+        NameSong::ensure (engine, [safe = juce::Component::SafePointer<MainComponent> (this), askWhere] { if (safe != nullptr) safe->runProducer (true, askWhere); });
+        return;
+    }
     if (exportToo && askWhere && ExportPlace::mode() != ExportPlace::PoolOnly)
     {
         // where should the finished song go? (asked before the work starts, not halfway)

@@ -2,6 +2,7 @@
 #include "VideoTools.h"
 #include "SettingsIO.h"
 #include "LastExport.h"
+#include "Library.h"
 #include "spasix/Repair.h"
 #include "spasix/BleedRemoval.h"
 
@@ -894,8 +895,11 @@ void AudioEngine::setSongName (const juce::String& name)
 
 juce::File AudioEngine::getSongFolder() const
 {
-    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-               .getChildFile ("SpasiX Studio").getChildFile (songName);
+    // songs live in SpasiX Studio / Songs; a song from before (straight in SpasiX Studio) keeps working where it is
+    const auto inSongs = Library::songsRoot().getChildFile (songName);
+    const auto legacy = Library::root().getChildFile (songName);
+    if (! inSongs.exists() && legacy.isDirectory() && Library::isSongFolder (legacy)) return legacy;
+    return inSongs;
 }
 
 void AudioEngine::setTrackSettings (int track, const ChannelSettings& s)
@@ -1644,35 +1648,32 @@ void AudioEngine::scanTakesOnDisk()
     sendChangeMessage();
 }
 
-juce::File AudioEngine::getDryFolder() const { return getSongFolder().getChildFile ("Dry Original Recordings"); }
+juce::File AudioEngine::getDryFolder() const { return Library::dryDir(); }
 
 void AudioEngine::syncDryFolder()
 {
-    // every recorded take, exactly as recorded, under one easy folder: "Take 3 - Lead Vocal.wav".
-    // Hard links on NTFS: the same file under a second name, so it costs no extra disk space.
+    // every recorded take, exactly as recorded, in Exports / Dry Original recordings:
+    // "Song - Take 3 - Lead Vocal - 2026-12-01.wav" (the day it was recorded). Kept for good - deleting a take or a song
+    // never deletes these. Hard links on NTFS: the same file under a second name, so it costs no extra disk space.
     std::vector<std::pair<juce::File, juce::File>> todo;
-    juce::Array<int> numbers;
     const auto dry = getDryFolder();
+    const auto song = juce::File::createLegalFileName (songName);
+    if (Library::isUnnamed (songName)) return;   // an unnamed song is not filed yet - it is, once you name it
     for (int i = 0; i < takes.size(); ++i)
     {
-        numbers.add (takes[i].number);
+        const auto& t = takes.getReference (i);
+        const auto when = Library::dateStamp (t.folder.getCreationTime());
         for (auto& f : dryOriginals (i))
             if (f.existsAsFile())
-                todo.push_back ({ f, dry.getChildFile ("Take " + juce::String (takes[i].number) + " - " + f.getFileName()) });
+                todo.push_back ({ f, dry.getChildFile (juce::File::createLegalFileName (song + " - Take " + juce::String (t.number) + " - "
+                                                                                       + f.getFileNameWithoutExtension() + " - " + when) + f.getFileExtension()) });
     }
-    juce::Thread::launch ([todo, numbers, dry]
+    juce::Thread::launch ([todo, dry]
     {
         if (! todo.empty()) dry.createDirectory();
-        // takes that were deleted: their dry files go too (a new take may get the same number later)
-        for (auto& f : dry.findChildFiles (juce::File::findFiles, false, "Take *.wav"))
-        {
-            const int n = f.getFileName().fromFirstOccurrenceOf ("Take ", false, false).upToFirstOccurrenceOf (" ", false, false).getIntValue();
-            if (n > 0 && ! numbers.contains (n)) f.deleteFile();
-        }
         for (auto& [src, dst] : todo)
         {
-            if (dst.existsAsFile() && dst.getSize() == src.getSize()) continue;
-            dst.deleteFile();
+            if (dst.existsAsFile()) continue;   // already filed (and never replaced)
             linkOrCopy (src, dst);
         }
     });
@@ -2312,23 +2313,25 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
     if (! t.trackFiles.isEmpty())
         if (std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (t.trackFiles[0]) }) fs = r->sampleRate;
 
+    // "Song - Take 2" (or your own name), always starting with the song's name so the Pool finds it
     juce::String base = juce::File::createLegalFileName (o.name.trim());
     if (base.isEmpty())
     {
         base = songName + " - Take " + juce::String (t.number);
         for (auto& st : t.stems) if (t.trackFiles.isEmpty() && (st.group == "song" || st.group == "import")) { base = st.name; break; }
     }
-    // every kind of export in its own folder, so masters and dry files never mix
-    const char* sub = o.what == W::Master ? "Mastered" : o.what == W::Mix ? "Mixes (no mastering)"
-                    : o.what == W::Dry ? "Dry" : o.what == W::TracksDry ? "Dry tracks" : "Tracks with effects";
-    auto exports = getSongFolder().getChildFile ("Exports").getChildFile (sub);
+    if (! base.startsWithIgnoreCase (songName)) base = songName + " - " + base;
+    // two folders for everything: the dry originals, and the finished (mastered) songs
+    const bool dryKind = o.what == W::Dry || o.what == W::TracksDry;
+    auto exports = dryKind ? Library::dryDir() : Library::masteredDir();
     exports.createDirectory();
+    const auto dateEnd = " - " + Library::dateStamp();
 
     // writes one stereo buffer in every chosen format; false = couldn't
     auto writeAll = [&] (const juce::AudioBuffer<float>& buf, const juce::String& fileBase, float p0, float p1) -> bool
     {
         const float* chans[2] = { buf.getReadPointer (0), buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0) };
-        const auto legal = freshName (exports, juce::File::createLegalFileName (fileBase + (pluginSound.load() && o.what != W::Dry && o.what != W::TracksDry ? " - Plugin sound" : "")));
+        const auto legal = freshName (exports, juce::File::createLegalFileName (fileBase + (pluginSound.load() && o.what != W::Dry && o.what != W::TracksDry ? " - Plugin sound" : "") + dateEnd));
         const auto wavFile = exports.getChildFile (legal + ".wav");
         const auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-export-" + juce::String (juce::Random::getSystemRandom().nextInt()) + ".wav");
         const auto wavTarget = o.wav ? wavFile : tmpWav;
@@ -2454,9 +2457,10 @@ AudioEngine::ExportResult AudioEngine::writeMaster (std::vector<float>& l, std::
     else res.master = masterOffline (l, r, fs, getMasterSettings());
     if (progress) progress (0.9f);
 
-    auto exports = getSongFolder().getChildFile ("Exports").getChildFile ("Mastered");
+    auto exports = Library::masteredDir();
     exports.createDirectory();
-    const auto uniqueBase = freshName (exports, juce::File::createLegalFileName (baseName + (pluginSound.load() ? " - Plugin sound" : "")));
+    const auto uniqueBase = freshName (exports, juce::File::createLegalFileName ((baseName.startsWithIgnoreCase (songName) ? baseName : songName + " - " + baseName)
+                                                                                  + (pluginSound.load() ? " - Plugin sound" : "") + " - " + Library::dateStamp()));
     res.wav  = exports.getChildFile (uniqueBase + ".wav");
     res.flac = exports.getChildFile (uniqueBase + ".flac");
 

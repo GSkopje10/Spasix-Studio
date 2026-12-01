@@ -1,6 +1,7 @@
 #include "VideoTools.h"
 #include "Pages.h"
 #include "ExportPlace.h"
+#include "NameSong.h"
 #include "SettingsIO.h"
 #include "MixSummary.h"
 #include "Styles.h"
@@ -190,7 +191,7 @@ MasterPage::MasterPage (AudioEngine& e) : engine (e), meter (e)
     withVideo.setVisible (false);
     openFolder.onClick = [this]
     {
-        auto f = engine.getSongFolder().getChildFile ("Exports");
+        auto f = Library::exportsRoot();
         if (ExportPlace::mode() != ExportPlace::PoolOnly && ExportPlace::folder().isDirectory()) f = ExportPlace::folder();
         f.createDirectory();
         f.startAsProcess();
@@ -460,10 +461,14 @@ void MasterPage::exportMaster()
     if (take < 0) { result.setText ("Pick a take first (Record tab or Pool).", juce::dontSendNotification); return; }
     if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
     juce::Component::SafePointer<MasterPage> safePage (this);
-    ExportPlace::chooseDestination (chooser, [safe = safePage] (juce::File dest, bool go)
+    NameSong::ensure (engine, [safePage]   // no export from a song without a name
     {
-        if (safe != nullptr && go) safe->exportTo (dest);
-        if (safe != nullptr) safe->syncSaveWhere();
+        if (safePage == nullptr) return;
+        ExportPlace::chooseDestination (safePage->chooser, [safe = safePage] (juce::File dest, bool go)
+        {
+            if (safe != nullptr && go) safe->exportTo (dest);
+            if (safe != nullptr) safe->syncSaveWhere();
+        });
     });
 }
 

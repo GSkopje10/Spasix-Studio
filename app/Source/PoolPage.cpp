@@ -1,4 +1,6 @@
 #include "PoolPage.h"
+#include "Library.h"
+#include "NameSong.h"
 #include "ExportPlace.h"
 #include "VideoTools.h"
 #include "PartGuess.h"
@@ -139,20 +141,40 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
             g.fillEllipse (4.0f, (float) h * 0.5f - 4.0f, 8.0f, 8.0f);
             g.setColour (Theme::cyan);
         }
-        g.setFont (Theme::font (10.5f, true));
-        g.drawText (f.kind.toUpperCase(), 12, 0, 80, h, juce::Justification::centredLeft);
+        // a coloured badge (DRY blue, MASTERED gold), the name without the song and the date, then the date and the size
+        {
+            const auto col = f.kind == "Mastered" ? Theme::gold : Theme::cyan;
+            auto badge = juce::Rectangle<float> (14.0f, (float) h * 0.5f - 11.0f, 78.0f, 22.0f);
+            g.setColour (col.withAlpha (0.18f));
+            g.fillRoundedRectangle (badge, 11.0f);
+            g.setColour (col);
+            g.drawRoundedRectangle (badge, 11.0f, 1.2f);
+            g.setFont (Theme::font (10.5f, true));
+            g.drawText (f.kind == "Mastered" ? "MASTERED" : "DRY", badge, juce::Justification::centred);
+        }
+        auto title = f.file.getFileNameWithoutExtension();
+        const auto song = engine.getSongName() + " - ";
+        if (title.startsWithIgnoreCase (song)) title = title.substring (song.length());
+        juce::String date;
+        if (title.length() > 13 && title.fromLastOccurrenceOf (" - ", false, false).matchesWildcard ("????-??-??*", true))
+        {
+            date = title.fromLastOccurrenceOf (" - ", false, false);
+            title = title.upToLastOccurrenceOf (" - ", false, false);
+        }
+        if (date.isEmpty()) date = Library::dateStamp (f.file.getLastModificationTime());
         g.setColour (Theme::text);
-        g.setFont (Theme::font (13.0f, true));
-        g.drawText (f.file.getFileName(), 94, 0, w - 170, h, juce::Justification::centredLeft, true);
+        g.setFont (Theme::font (13.5f, true));
+        g.drawText (title, 104, 0, w - 300, h, juce::Justification::centredLeft, true);
         g.setColour (Theme::textDim);
-        g.setFont (Theme::font (11.0f));
+        g.setFont (Theme::font (11.5f));
+        g.drawText (date + "   " + f.file.getFileExtension().substring (1).toUpperCase(), w - 196, 0, 120, h, juce::Justification::centredRight);
         g.drawText (juce::File::descriptionOfSizeInBytes (f.file.getSize()), w - 76, 0, 70, h, juce::Justification::centredRight);
     };
     fileModel.clicked = [this] (int r) { fileSel = r; };
     fileModel.doubleClicked = [this] (int r) { if (r >= 0 && r < (int) files.size()) playFile (files[(size_t) r].file); };
     fileModel.drag = [this] (int r) { return r >= 0 && r < (int) files.size() ? juce::var ("poolfile:" + files[(size_t) r].file.getFullPathName()) : juce::var(); };
     fileList.setModel (&fileModel);
-    fileList.setRowHeight (34);
+    fileList.setRowHeight (40);
 
     for (auto* l : { &songList, &takeList, &fileList })
         l->setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
@@ -199,12 +221,12 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     forClaude.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.45f));
     forClaude.setTooltip ("Makes ONE small MP3 of the selected take (about 12 MB for a 6-minute song instead of 110 MB): the dry vocal on the left, "
                           "the dry guitar on the right, kept separate. Drag that one file into the Claude chat.");
-    forClaude.onClick = [this] { makeClaudeFile(); };
+    forClaude.onClick = [this] { NameSong::ensure (engine, [safe = juce::Component::SafePointer<PoolPage> (this)] { if (safe != nullptr) safe->makeClaudeFile(); }); };
     addAndMakeVisible (forClaude);
     forClaudeWav.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.6f));
     forClaudeWav.setTooltip ("Copies the original recordings of this take - full quality WAV, exactly as recorded - into one folder and opens it. "
                              "Big files (about 9 MB per minute per track): drag them into the Claude chat if they fit, or use the small MP3.");
-    forClaudeWav.onClick = [this] { copyWavsForClaude(); };
+    forClaudeWav.onClick = [this] { NameSong::ensure (engine, [safe = juce::Component::SafePointer<PoolPage> (this)] { if (safe != nullptr) safe->copyWavsForClaude(); }); };
     addAndMakeVisible (forClaudeWav);
     dryNote.setFont (Theme::font (11.5f));
     dryNote.setColour (juce::Label::textColourId, Theme::textDim);
@@ -230,8 +252,7 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     showFile.onClick = [this]
     {
         if (fileSel >= 0 && fileSel < (int) files.size()) files[(size_t) fileSel].file.revealToUser();
-        else if (! showExports && engine.getDryFolder().isDirectory()) engine.getDryFolder().startAsProcess();
-        else (engine.getSongFolder().getChildFile ("Exports")).revealToUser();
+        else { const auto d = showExports ? Library::masteredDir() : Library::dryDir(); d.createDirectory(); d.startAsProcess(); }
     };
 
     hint.setFont (Theme::font (13.0f));
@@ -390,7 +411,7 @@ void PoolPage::timerCallback()
 
 PoolPage::~PoolPage() { engine.removeChangeListener (this); }
 
-juce::File PoolPage::root() const { return engine.getSongFolder().getParentDirectory(); }
+juce::File PoolPage::root() const { Library::songsRoot().createDirectory(); return Library::songsRoot(); }
 
 void PoolPage::refreshAll()
 {
@@ -444,19 +465,15 @@ void PoolPage::renameSelectedVersion()
 
 void PoolPage::refreshSongs()
 {
+    // the songs: SpasiX Studio / Songs - plus songs from before, still straight in SpasiX Studio (never your own folders)
     songs = root().findChildFiles (juce::File::findDirectories, false);
-    // only real songs: a folder with takes or a mix (export folders like 'Mastered' / 'Dry' saved here are not songs)
-    const auto open = engine.getSongName();
-    songs.removeIf ([open] (const juce::File& f)
+    songs.removeIf ([] (const juce::File& f) { return f.getFileName().startsWithChar ('.') || f.getFileName().startsWith ("SpasiX Temp"); });
+    for (auto& f : Library::root().findChildFiles (juce::File::findDirectories, false))
     {
         const auto n = f.getFileName();
-        if (n == "Crash reports" || n == "Kept exports" || n.startsWithChar ('.')) return true;
-        if (n == open) return false;
-        const bool hasTakes = f.getNumberOfChildFiles (juce::File::findDirectories, "Take *") > 0;
-        const bool hasMix = f.getChildFile ("mix.json").existsAsFile() || f.getChildFile ("mix.autosave.json").existsAsFile();
-        const bool empty = f.getNumberOfChildFiles (juce::File::findFilesAndDirectories, "*") == 0;   // a new song you just created
-        return ! (hasTakes || hasMix || empty);
-    });
+        if (n == "Songs" || n == "Exports" || n == "Logs" || n == "Crash reports" || n == "Kept exports" || n.startsWithChar ('.')) continue;
+        if (Library::isSongFolder (f) && ! root().getChildFile (n).exists()) songs.add (f);
+    }
     std::sort (songs.begin(), songs.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
     songTakeCounts.clear();
     for (auto& f : songs) songTakeCounts.add (f.getNumberOfChildFiles (juce::File::findDirectories, "Take *"));
@@ -473,32 +490,18 @@ void PoolPage::refreshFiles()
     if (sel >= 0 && sel < engine.getTakes().size())
     {
         const auto& t = engine.getTakes().getReference (sel);
-        if (! showExports)
+        if (! showExports && Library::isUnnamed (engine.getSongName()))
         {
-            // DRY: only the recordings exactly as recorded - never a cleaned or processed copy
+            // a song without a name is not filed yet: its takes, exactly as recorded
             for (auto& f : engine.dryOriginals (sel)) files.push_back ({ f, "Dry" });
             juce::ignoreUnused (t);
         }
     }
+    // Exports / Dry Original recordings and Exports / Mastered: everything of this song, newest first
+    if (! showExports && ! Library::isUnnamed (engine.getSongName()))
+        for (auto& f : Library::filesOfSong (Library::dryDir(), engine.getSongName())) files.push_back ({ f, "Dry" });
     if (showExports)
-    {
-        auto exports = engine.getSongFolder().getChildFile ("Exports").findChildFiles (juce::File::findFiles, true);   // Mastered / Dry / ... folders
-        exports.removeIf ([] (const juce::File& f) { return f.getFileName().startsWithChar ('.') || f.hasFileExtension ("json"); });
-        std::sort (exports.begin(), exports.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
-        // exports of songs you deleted: still here, never lost
-        for (auto& f : exports)
-        {
-            const auto n = f.getFileName();
-            const auto folder = f.getParentDirectory().getFileName();
-            files.push_back ({ f, folder == "Dry" || folder == "Dry tracks" || n.contains ("(dry") ? juce::String ("Dry export")
-                                  : folder == "Mastered" || n.contains ("(master)") ? juce::String ("Master")
-                                  : folder == "Exports" ? juce::String ("Export") : folder });
-        }
-    }
-    if (showExports)
-        for (auto& f : root().getChildFile ("Kept exports").findChildFiles (juce::File::findFiles, true))
-            if (! f.getFileName().startsWithChar ('.') && ! f.hasFileExtension ("json"))
-                files.push_back ({ f, "Kept" });
+        for (auto& f : Library::filesOfSong (Library::masteredDir(), engine.getSongName())) files.push_back ({ f, "Mastered" });
     fileSel = -1;
     fileList.updateContent();
     fileList.deselectAllRows();
@@ -537,9 +540,14 @@ void PoolPage::exportDryNow()
 {
     if (engine.getSelectedTake() < 0 || busy) return;
     juce::Component::SafePointer<PoolPage> safePage (this);
-    ExportPlace::chooseDestination (saveChooser, [safe = safePage] (juce::File dest, bool go)
+    NameSong::ensure (engine, [safePage]
     {
-        if (safe != nullptr && go) safe->exportDryTo (dest);
+        if (safePage == nullptr) return;
+        ExportPlace::chooseDestination (safePage->saveChooser, [safe = safePage] (juce::File dest, bool go)
+        {
+            if (safe != nullptr && go) safe->exportDryTo (dest);
+        });
+        safePage->refreshAll();
     });
 }
 
@@ -594,18 +602,22 @@ void PoolPage::copyWavsForClaude()
     const auto dry = engine.dryOriginals (sel);
     if (dry.isEmpty()) return;
     const auto& t = engine.getTakes()[sel];
-    auto dir = engine.getSongFolder().getChildFile ("Exports").getChildFile ("For Claude").getChildFile (juce::File::createLegalFileName (engine.getSongName() + " - Take " + juce::String (t.number)));
+    // the take's dry originals are already filed in Exports / Dry Original recordings ("Song - Take 2 - Lead Vocal - date.wav");
+    // the recording log joins them, and that folder opens
+    auto dir = Library::dryDir();
     dir.createDirectory();
+    const auto when = Library::dateStamp (t.folder.getCreationTime());
+    const auto prefix = engine.getSongName() + " - Take " + juce::String (t.number) + " - ";
     juce::StringArray names;
     for (auto& f : dry)
     {
-        const auto dest = dir.getChildFile (f.getFileName());
-        if (! dest.existsAsFile() || dest.getSize() != f.getSize()) { dest.deleteFile(); f.copyFileTo (dest); }
-        names.add (f.getFileName() + "  (" + juce::File::descriptionOfSizeInBytes (f.getSize()) + ")");
+        const auto dest = dir.getChildFile (juce::File::createLegalFileName (prefix + f.getFileNameWithoutExtension() + " - " + when) + f.getFileExtension());
+        if (! dest.existsAsFile()) f.copyFileTo (dest);
+        names.add (dest.getFileName() + "  (" + juce::File::descriptionOfSizeInBytes (f.getSize()) + ")");
     }
-    // the recording log goes with them: every cut / pop / clipping moment with its exact time
     const auto log = t.folder.getChildFile ("Recording log.txt");
-    if (log.existsAsFile() && log.copyFileTo (dir.getChildFile (log.getFileName()))) names.add (log.getFileName() + "  (what went wrong while recording, with times)");
+    const auto logDest = dir.getChildFile (juce::File::createLegalFileName (prefix + "Recording log - " + when) + ".txt");
+    if (log.existsAsFile() && log.copyFileTo (logDest)) names.add (logDest.getFileName() + "  (what went wrong while recording, with times)");
     overlay.start ("Original WAVs for Claude", false, true);
     overlay.finish (true, "The original recordings, exactly as recorded:\n" + names.joinIntoString ("\n")
                           + "\n\nThe folder opens now: drag the files into the Claude chat. Too big? Use 'For Claude: small MP3'.", false);
@@ -623,8 +635,9 @@ void PoolPage::makeClaudeFile()
     for (auto& f : dry) if (f != vocal && ! guitar.existsAsFile()) guitar = f;
     if (! vocal.existsAsFile()) { vocal = guitar; guitar = juce::File(); }
     const auto& t = engine.getTakes()[sel];
-    const auto out = engine.getSongFolder().getChildFile ("Exports")
-                         .getChildFile (juce::File::createLegalFileName (engine.getSongName() + " - Take " + juce::String (t.number) + " - for Claude.mp3"));
+    Library::dryDir().createDirectory();
+    const auto out = Library::dryDir().getChildFile (juce::File::createLegalFileName (engine.getSongName() + " - Take " + juce::String (t.number) + " - for Claude - "
+                                                                                     + Library::dateStamp()) + ".mp3");
     busy = true;
     overlay.start ("Making a small file for Claude", false, true);
     juce::Component::SafePointer<PoolPage> safe (this);
@@ -697,7 +710,7 @@ void PoolPage::deleteSong()
     if (r < 0 || r >= songs.size()) return;
     const auto f = songs[r];
     const bool isOpen = f.getFileName() == engine.getSongName();
-    Theme::confirm ("Delete '" + f.getFileName() + "'?", "Its takes and recordings will be removed from your computer.\nYour exports are KEPT: they move to Documents > SpasiX Studio > Kept exports."
+    Theme::confirm ("Delete '" + f.getFileName() + "'?", "Its takes and recordings will be removed from your computer.\nYour exports are KEPT: they stay in Documents > SpasiX Studio > Exports."
                     + juce::String (isOpen ? "\n\nIt's the open song: SpasiX opens your other song (or a new empty one) first." : ""),
                     "Delete", [this, f, isOpen]
     {
@@ -715,11 +728,12 @@ void PoolPage::deleteSong()
             }
             engine.setSongName (other);
         }
-        // the exports stay: they move to "Kept exports" before the song goes
+        // exports from before (inside an old song folder) stay: they move to Exports / Older exports before the song goes
         if (auto ex = f.getChildFile ("Exports"); ex.isDirectory() && ex.getNumberOfChildFiles (juce::File::findFiles, "*") + ex.getNumberOfChildFiles (juce::File::findDirectories, "*") > 0)
         {
-            auto kept = root().getChildFile ("Kept exports").getChildFile (f.getFileName());
-            for (int n = 2; kept.exists(); ++n) kept = root().getChildFile ("Kept exports").getChildFile (f.getFileName() + " (" + juce::String (n) + ")");
+            auto kept = Library::exportsRoot().getChildFile ("Older exports").getChildFile (f.getFileName());
+            Library::exportsRoot().getChildFile ("Older exports").createDirectory();
+            for (int n = 2; kept.exists(); ++n) kept = Library::exportsRoot().getChildFile ("Older exports").getChildFile (f.getFileName() + " (" + juce::String (n) + ")");
             kept.getParentDirectory().createDirectory();
             if (! ex.moveFileTo (kept) && ! ex.copyDirectoryTo (kept)) return;   // never lose an export
         }
@@ -959,7 +973,7 @@ void PoolPage::importAs (const juce::Array<juce::File>& audio, int kind, const j
     }
     else
     {
-        auto dir = engine.getSongFolder().getChildFile ("Exports").getChildFile ("Imported");
+        auto dir = engine.getSongFolder().getChildFile ("Imported");
         dir.createDirectory();
         int ok = 0;
         for (auto& f : audio)
