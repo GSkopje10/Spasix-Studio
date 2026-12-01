@@ -142,7 +142,7 @@ MainComponent::MainComponent()
     : meterL ([this] { return engine.getMasterPeakL(); }, false),
       meterR ([this] { return engine.getMasterPeakR(); }, false)
 {
-    pages = { &style, &setup, &record, &sound, &master, &pool };
+    pages = { &style, &setup, &record, &sound, &master, &pool, &karaoke };
     KeepAwake::on();   // the screen never goes dark while you play and sing
     // once, on this update: your studio sound (made from your own sessions) becomes the AI's choice - pick another Style any time
     if (auto* p = Theme::settings(); p != nullptr && ! p->getBoolValue ("studioSoulOnce", false))
@@ -159,6 +159,7 @@ MainComponent::MainComponent()
     home.onChoose = [this] (int choice)
     {
         if (choice == 3) { setMode (Mode::Record); goTo (&pool); return; }
+        if (choice == 4) { setMode (Mode::Karaoke); return; }
         const bool importMode = choice == 2;
         setMode (importMode ? Mode::Import : Mode::Record);
         if (choice == 1)
@@ -511,6 +512,11 @@ void MainComponent::showWhatsNew()
         "     It is in 'Recording log.txt' next to the take (and goes with 'For Claude: original WAVs') so any glitch can be traced.\n"
         "     The disk buffer is now ~22 s (was ~3 s): a slow moment on the disk (antivirus, OneDrive) no longer cuts the recording.\n"
         "     The screen no longer turns off while SpasiX is open.\n"
+        "     NEW - KARAOKE (start screen): your own stage - find a song (YouTube or your karaoke file), your mic live with a\n"
+        "     concert voice (my studio sound, concert hall, stage echo, pop shine, natural; Reverb / Echo / Volume), the mic\n"
+        "     card lights up when your (wireless) mic is connected, ON AIR while you record, your karaoke songs in a list.\n"
+        "     NEW LOOKS: 8 luxury looks (Obsidian Platinum, Noir Rouge, Sapphire Night, Carbon Neon, Mocha Brass, Amethyst Luxe,\n"
+        "     Ivory Studio, Arctic White) - pick one and it's on right away, no question.\n"
         "     YOUR SOUND: the echo now waits while you sing and answers in the gaps ('Duck while singing' knob), a little more\n"
         "     depth and chest, a little less crisp. The AI repairs clipped peaks and sets your voice 4.5 dB over the guitar.\n"
         "     NEW: the screen no longer turns off while SpasiX is open (you play for minutes without touching the mouse).\n"
@@ -736,13 +742,15 @@ void MainComponent::setMode (Mode m)
     sound.setSongMode (m == Mode::Import);
     if (rec)       { modePages = { &style, &setup, &record, &sound, &master, &pool }; tabs.setNames ({ "Style", "Setup", "Record", "Mix", "Master & Export", "Pool" }); }
     else if (m == Mode::Import) { modePages = { &style, &sound, &master, &pool }; tabs.setNames ({ "Style", "Mix", "Master & Export", "Pool" }); }
+    else if (m == Mode::Karaoke) { modePages = { &karaoke, &pool }; tabs.setNames ({ "Karaoke", "Pool" }); }
     else modePages.clear();
     for (auto* c : std::initializer_list<juce::Component*> { &tabs, &nextText, &nextButton, &recButton, &playButton, &stopButton, &toStartButton, &fxButton, &overview,
                                                              &transportInfo, &meterL, &meterR, &homeButton, &saveButton, &volume, &volumeLabel })
         c->setVisible (m != Mode::Home);
     recButton.setVisible (false);
     guideButton.setVisible (rec);
-    if (m != Mode::Home) tabs.setCurrent (Styles::current() >= 0 ? 1 : 0);   // the Style step first, until you've chosen one
+    if (m == Mode::Karaoke) tabs.setCurrent (0);
+    else if (m != Mode::Home) tabs.setCurrent (Styles::current() >= 0 ? 1 : 0);   // the Style step first, until you've chosen one
     if (rec && props().getBoolValue ("showGuide", true) && engine.getTakes().isEmpty())
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->guide->open(); });
     resized();
@@ -1114,10 +1122,10 @@ void HomeScreen::resized()
     auto r = getLocalBounds().toFloat().reduced (60, 40);
     r.removeFromTop (r.getHeight() * 0.22f);
     auto row = r.removeFromTop (juce::jmin (340.0f, r.getHeight() * 0.8f));
-    const float gap = 30.0f;
-    const float w = juce::jmin (420.0f, (row.getWidth() - 2 * gap) / 3.0f);
-    auto all = row.withSizeKeepingCentre (w * 3 + 2 * gap, row.getHeight());
-    for (int i = 0; i < 3; ++i) { cards[i] = all.removeFromLeft (w); all.removeFromLeft (gap); }
+    const float gap = 26.0f;
+    const float w = juce::jmin (380.0f, (row.getWidth() - 3 * gap) / 4.0f);
+    auto all = row.withSizeKeepingCentre (w * 4 + 3 * gap, row.getHeight());
+    for (int i : { 0, 1, 3, 2 }) { cards[i] = all.removeFromLeft (w); all.removeFromLeft (gap); }   // Record, Sing over, Karaoke, Import
     poolButton.setBounds (juce::Rectangle<int> (0, (int) row.getBottom() + 36, 420, 48).withCentre ({ getWidth() / 2, (int) row.getBottom() + 60 }));
     themeBox.setBounds (getWidth() - 260, getHeight() - 56, 220, 32);
     themeLabel.setBounds (themeBox.getBounds().translated (-130, 0).withWidth (122));
@@ -1136,12 +1144,13 @@ void HomeScreen::paint (juce::Graphics& g)
     g.setFont (Theme::font (16.0f));
     g.drawText ("Pick one - SpasiX shows only what you need for it.", title, juce::Justification::centredTop);
 
-    const char* titles[3] = { "Record", "Sing over a song", "Import a song or video" };
-    const char* subs[3] = { "Sing and play through your Scarlett.\nRecord, shape the sound with presets, master and export.",
+    const char* titles[4] = { "Record", "Sing over a song", "Import a song or video", "Karaoke" };
+    const char* subs[4] = { "Sing and play through your Scarlett.\nRecord, shape the sound with presets, master and export.",
                             "Pick an instrumental / karaoke track (audio or video).\nHear it and your voice, record your vocal over it.",
-                            "Work on a finished song or a video you already have.\nAdd presets and effects, AI-master it, export it." };
-    const juce::Colour cols[3] = { Theme::red, Theme::magenta, Theme::gold };
-    for (int i = 0; i < 3; ++i)
+                            "Work on a finished song or a video you already have.\nAdd presets and effects, AI-master it, export it.",
+                            "Your own stage: find a song, your mic live\nwith a concert voice - wired or wireless." };
+    const juce::Colour cols[4] = { Theme::red, Theme::magenta, Theme::gold, Theme::cyan };
+    for (int i = 0; i < 4; ++i)
     {
         auto c = cards[i];
         const bool on = hover == i;
@@ -1173,6 +1182,11 @@ void HomeScreen::paint (juce::Graphics& g)
             const float pulse = on ? 4.0f * std::sin (t * 4.0f) : 0.0f;
             g.fillEllipse (icon.reduced (30.0f - pulse));
         }
+        else if (i == 3)
+        {
+            // karaoke: a mic with sound waves
+            Theme::drawIcon (g, Theme::Icon::OneMic, icon.reduced (18), cols[i]);
+        }
         else
         {
             // import: an arrow into a tray
@@ -1202,13 +1216,13 @@ void HomeScreen::paint (juce::Graphics& g)
 void HomeScreen::mouseMove (const juce::MouseEvent& e)
 {
     int h = -1;
-    for (int i = 0; i < 3; ++i) if (cards[i].contains (e.position)) h = i;
+    for (int i = 0; i < 4; ++i) if (cards[i].contains (e.position)) h = i;
     if (h != hover) { hover = h; setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); }
 }
 
 void HomeScreen::mouseUp (const juce::MouseEvent& e)
 {
-    for (int i = 0; i < 3; ++i) if (cards[i].contains (e.position) && onChoose) { onChoose (i); return; }
+    for (int i = 0; i < 4; ++i) if (cards[i].contains (e.position) && onChoose) { onChoose (i == 3 ? 4 : i); return; }
 }
 
 // ============================================================== the header is the title bar

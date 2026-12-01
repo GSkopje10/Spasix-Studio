@@ -42,6 +42,7 @@ target_sources (SpasiXStudio PRIVATE
     Source/PresetLibrary.cpp
     Source/VideoTools.cpp
     Source/PoolPage.cpp
+    Source/KaraokePage.cpp
     Source/SystemCapture.cpp
     Source/HardLink.cpp)
 

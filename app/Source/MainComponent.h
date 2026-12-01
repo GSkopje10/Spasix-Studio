@@ -3,6 +3,7 @@
 #include "GuideOverlay.h"
 #include "SoundPage.h"
 #include "PoolPage.h"
+#include "KaraokePage.h"
 #include "Updater.h"
 #include "BusyOverlay.h"
 #include "Producer.h"
@@ -76,7 +77,7 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override { hover = -1; }
     void mouseUp (const juce::MouseEvent&) override;
-    std::function<void (int choice)> onChoose;   // 0 record, 1 sing over a song, 2 import, 3 the Pool
+    std::function<void (int choice)> onChoose;   // 0 record, 1 sing over a song, 2 import, 3 the Pool, 4 karaoke
     std::function<void (int theme)> onTheme;
     std::function<void()> onCheckUpdates, onInstallUpdate;
     /** Shown next to the version: "up to date", "checking...", or a newer version ready (the button then installs it). */
@@ -90,7 +91,7 @@ public:
 
 private:
     void timerCallback() override { t += 1.0f / 30.0f; repaint(); }
-    juce::Rectangle<float> cards[3];
+    juce::Rectangle<float> cards[4];
     juce::TextButton poolButton { "My songs, takes & exports  (Pool)" };
     juce::Label themeLabel { {}, "STUDIO LOOK" }, versionLabel;
     juce::TextButton updateCheck { "Check for updates" };
@@ -142,7 +143,7 @@ void rebuildStudioWindow (int theme, int previous);
 class MainComponent : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer, private juce::ChangeListener, private juce::FocusChangeListener
 {
 public:
-    enum class Mode { Home, Record, Import };
+    enum class Mode { Home, Record, Import, Karaoke };
     MainComponent();
     ~MainComponent() override;
     // drop recordings from Windows anywhere on SpasiX: they go into the Pool of the open song
@@ -218,7 +219,8 @@ private:
     CoachPage coach { engine };   // shown in a window from the Sound page ("AI check my take")
     MasterPage master { engine };
     PoolPage pool { engine };
-    std::array<juce::Component*, 6> pages {};
+    KaraokePage karaoke { engine };
+    std::array<juce::Component*, 7> pages {};
     HomeScreen home;
 
     juce::TooltipWindow tooltipWindow { this, 450 };   // hover any button or knob for a short explanation
