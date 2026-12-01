@@ -34,6 +34,7 @@ private:
     void enterStage();          // the karaoke session: your mic, live, with the chosen voice
     void applyVoice();
     void searchYouTube();
+    void openInBrowser (const juce::URL& url);
     void openKaraokeFile();
     void singSong (int row);
     void rememberSong (const juce::String& title, const juce::String& file);

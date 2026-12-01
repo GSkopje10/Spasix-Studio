@@ -18,6 +18,39 @@ namespace
     }
 }
 
+/** Brave, if it's installed (it blocks the ads itself); otherwise the default browser. */
+static juce::File braveExe()
+{
+   #if JUCE_WINDOWS
+    for (auto base : { juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory),                       // C:\Program Files
+                       juce::File::getSpecialLocation (juce::File::globalApplicationsDirectoryX86),                    // C:\Program Files (x86)
+                       juce::File::getSpecialLocation (juce::File::windowsLocalAppData) })                            // per-user install
+    {
+        const auto f = base.getChildFile ("BraveSoftware").getChildFile ("Brave-Browser").getChildFile ("Application").getChildFile ("brave.exe");
+        if (f.existsAsFile()) return f;
+    }
+   #elif JUCE_MAC
+    const juce::File f ("/Applications/Brave Browser.app");
+    if (f.exists()) return f;
+   #endif
+    return {};
+}
+
+void KaraokePage::openInBrowser (const juce::URL& url)
+{
+    const auto brave = braveExe();
+    const bool useBrave = brave.exists() && (Theme::settings() == nullptr || Theme::settings()->getBoolValue ("karaokeBrave", true));
+    if (useBrave)
+    {
+       #if JUCE_MAC
+        juce::ChildProcess p; if (p.start (juce::StringArray { "open", "-a", brave.getFullPathName(), url.toString (true) })) return;
+       #else
+        if (brave.startAsProcess ("\"" + url.toString (true) + "\"")) return;
+       #endif
+    }
+    url.launchInDefaultBrowser();
+}
+
 const char* KaraokePage::lookName (int i)
 {
     static const char* names[numLooks] = { "My studio sound", "Concert hall", "Stage echo", "Pop shine", "Natural" };
@@ -76,7 +109,7 @@ KaraokePage::KaraokePage (AudioEngine& e) : engine (e)
     addAndMakeVisible (search);
 
     youtubeButton.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.15f));
-    youtubeButton.setTooltip ("Opens the song (karaoke version) on YouTube in your browser. It plays through your Scarlett together with your mic.");
+    youtubeButton.setTooltip ("Opens the song (karaoke version) on YouTube - in Brave when you have it (no ads), otherwise your browser.");
     youtubeButton.onClick = [this] { searchYouTube(); };
     addAndMakeVisible (youtubeButton);
     fileButton.setTooltip ("A karaoke / instrumental file (MP3, WAV, video): it plays inside SpasiX with your voice.");
@@ -136,8 +169,8 @@ KaraokePage::KaraokePage (AudioEngine& e) : engine (e)
     hint.setFont (Theme::font (13.0f));
     hint.setColour (juce::Label::textColourId, Theme::textDim);
     hint.setJustificationType (juce::Justification::centred);
-    hint.setText ("YouTube plays through your Scarlett when Windows' sound output is the Focusrite (Windows sound settings).   "
-                  "Ads: SpasiX shows YouTube as it is - YouTube Premium removes them.   Headphones on: no feedback from the speakers.",
+    hint.setText (juce::String (braveExe().exists() ? "Songs open in Brave (it blocks the ads).   " : "Tip: install the Brave browser - songs then open there, without ads.   ")
+                  + "YouTube plays through your Scarlett when Windows' sound output is the Focusrite.   Headphones on: no feedback from the speakers.",
                   juce::dontSendNotification);
     addAndMakeVisible (hint);
 
@@ -204,7 +237,7 @@ void KaraokePage::searchYouTube()
     const auto q = search.getText().trim();
     if (q.isEmpty()) { search.grabKeyboardFocus(); return; }
     rememberSong (q, {});
-    juce::URL ("https://www.youtube.com/results").withParameter ("search_query", q + " karaoke").launchInDefaultBrowser();
+    openInBrowser (juce::URL ("https://www.youtube.com/results").withParameter ("search_query", q + " karaoke"));
 }
 
 void KaraokePage::openKaraokeFile()
@@ -240,7 +273,7 @@ void KaraokePage::singSong (int row)
     else
     {
         search.setText (s.title, juce::dontSendNotification);
-        juce::URL ("https://www.youtube.com/results").withParameter ("search_query", s.title + " karaoke").launchInDefaultBrowser();
+        openInBrowser (juce::URL ("https://www.youtube.com/results").withParameter ("search_query", s.title + " karaoke"));
     }
 }
 
