@@ -515,6 +515,7 @@ void MainComponent::showWhatsNew()
         "     NEW - KARAOKE (start screen): your own stage - find a song (YouTube or your karaoke file), your mic live with a\n"
         "     concert voice (my studio sound, concert hall, stage echo, pop shine, natural; Reverb / Echo / Volume), the mic\n"
         "     card lights up when your (wireless) mic is connected, ON AIR while you record, your karaoke songs in a list.\n"
+        "     Songs open in Brave when you have it installed (it blocks the ads).\n"
         "     NEW LOOKS: 8 luxury looks (Obsidian Platinum, Noir Rouge, Sapphire Night, Carbon Neon, Mocha Brass, Amethyst Luxe,\n"
         "     Ivory Studio, Arctic White) - pick one and it's on right away, no question.\n"
         "     YOUR SOUND: the echo now waits while you sing and answers in the gaps ('Duck while singing' knob), a little more\n"
