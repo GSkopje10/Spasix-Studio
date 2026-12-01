@@ -895,6 +895,7 @@ void AudioEngine::setSongName (const juce::String& name)
 
 juce::File AudioEngine::getSongFolder() const
 {
+    if (colabFolder != juce::File()) return colabFolder;   // a Colab song: the shared folder itself
     // songs live in SpasiX Studio / Songs; a song from before (straight in SpasiX Studio) keeps working where it is
     const auto inSongs = Library::songsRoot().getChildFile (songName);
     const auto legacy = Library::root().getChildFile (songName);
@@ -1086,14 +1087,17 @@ bool AudioEngine::startRecording()
         writers[(size_t) t].reset();
         if (t >= (int) session.tracks.size()) continue;
         const auto& tr = session.tracks[(size_t) t];
-        auto file = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name)) + ".wav");
+        // in a Colab every recorded track carries who recorded it: "Ana - Bass"
+        const juce::String trName = colabFolder != juce::File() && colabPerson.isNotEmpty() && ! juce::String (tr.name).startsWith (colabPerson + " - ")
+                                        ? colabPerson + " - " + juce::String (tr.name) : juce::String (tr.name);
+        auto file = takeFolder.getChildFile (juce::File::createLegalFileName (trName) + ".wav");
         if (overdubTake >= 0)   // never over an existing part: "Bass.wav", "Bass 2.wav"...
             for (int k = 2; file.exists(); ++k)
                 file = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name) + " " + juce::String (k)) + ".wav");
         auto writer = makeWriter (wav, file, sampleRate, 1, 24);
         if (writer == nullptr) return false;
         writers[(size_t) t] = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 1 << 20);   // ~22 s of slack if the disk stalls (antivirus, cloud sync)
-        pendingTake.trackNames.add (juce::String (tr.name));
+        pendingTake.trackNames.add (trName);
         pendingTake.trackFiles.add (file);
     }
 
@@ -1648,7 +1652,33 @@ void AudioEngine::scanTakesOnDisk()
     sendChangeMessage();
 }
 
-juce::File AudioEngine::getDryFolder() const { return Library::dryDir(); }
+juce::File AudioEngine::getDryFolder() const
+{
+    // a Colab keeps its dry recordings inside the shared song: Colab song / Dry Original recordings
+    return colabFolder != juce::File() ? colabFolder.getChildFile ("Dry Original recordings") : Library::dryDir();
+}
+
+void AudioEngine::setColab (const juce::File& sharedSongFolder, const juce::String& person)
+{
+    stop();
+    if (mixDirty) saveMix();
+    if (colabFolder == juce::File()) soloSongName = songName;
+    colabFolder = sharedSongFolder;
+    colabPerson = person.trim();
+    songName = juce::String();   // force a fresh load
+    setSongName (sharedSongFolder.getFileName());
+}
+
+void AudioEngine::leaveColab()
+{
+    if (colabFolder == juce::File()) return;
+    stop();
+    if (mixDirty) saveMix();
+    colabFolder = juce::File();
+    colabPerson.clear();
+    songName = juce::String();
+    setSongName (soloSongName.isNotEmpty() ? soloSongName : juce::String ("My Song"));
+}
 
 void AudioEngine::syncDryFolder()
 {
@@ -2862,24 +2892,31 @@ void AudioEngine::writeMix (const juce::File& file)
     file.replaceWithText (juce::JSON::toString (o));
 }
 
+juce::String AudioEngine::mixFileName (bool autosave) const
+{
+    // in a Colab every person keeps their own mix next to the others' - nobody overwrites anybody
+    const auto base = colabFolder != juce::File() && colabPerson.isNotEmpty() ? "mix - " + juce::File::createLegalFileName (colabPerson) : juce::String ("mix");
+    return base + (autosave ? ".autosave.json" : ".json");
+}
+
 void AudioEngine::saveMix()
 {
-    writeMix (getSongFolder().getChildFile ("mix.json"));
-    getSongFolder().getChildFile ("mix.autosave.json").deleteFile();
+    writeMix (getSongFolder().getChildFile (mixFileName (false)));
+    getSongFolder().getChildFile (mixFileName (true)).deleteFile();
     mixDirty = false;
     unsavedChanges = false;
 }
 
 void AudioEngine::autosaveMix()
 {
-    writeMix (getSongFolder().getChildFile ("mix.autosave.json"));
+    writeMix (getSongFolder().getChildFile (mixFileName (true)));
     mixDirty = false;
     unsavedChanges = true;
 }
 
 void AudioEngine::discardUnsaved()
 {
-    getSongFolder().getChildFile ("mix.autosave.json").deleteFile();
+    getSongFolder().getChildFile (mixFileName (true)).deleteFile();
     mixDirty = false;
     unsavedChanges = false;
 }
@@ -2887,9 +2924,10 @@ void AudioEngine::discardUnsaved()
 void AudioEngine::loadMix()
 {
     // unsaved changes from last time (SpasiX closed without asking - crash, Windows update) come back
-    const auto autosave = getSongFolder().getChildFile ("mix.autosave.json");
+    const auto autosave = getSongFolder().getChildFile (mixFileName (true));
     unsavedChanges = autosave.existsAsFile();
-    const auto f = unsavedChanges ? autosave : getSongFolder().getChildFile ("mix.json");
+    auto f = unsavedChanges ? autosave : getSongFolder().getChildFile (mixFileName (false));
+    if (! f.existsAsFile() && colabFolder != juce::File()) f = getSongFolder().getChildFile ("mix.json");   // a new member starts from the owner's mix
     {
         // every song starts with neutral groups and no shared room until it says otherwise
         const juce::ScopedLock sl (lock);

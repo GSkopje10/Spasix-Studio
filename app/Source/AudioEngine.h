@@ -175,6 +175,12 @@ public:
     void setSession (const spasix::SessionSetup& s, bool keepTrackSettings = false);
     const spasix::SessionSetup& getSession() const { return session; }
     void setSongName (const juce::String& name);
+    /** Colab: the song lives in a shared (Dropbox / Drive / OneDrive) folder; `person` names everything they record
+        and keeps their own mix. leaveColab() goes back to your own song. */
+    void setColab (const juce::File& sharedSongFolder, const juce::String& person);
+    void leaveColab();
+    bool isColab() const                      { return colabFolder != juce::File(); }
+    juce::String getColabPerson() const       { return colabPerson; }
     juce::String getSongName() const { return songName; }
     juce::File getSongFolder() const;
 
@@ -675,6 +681,9 @@ private:
 
     // recording
     std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, maxTracks> writers;
+    juce::File colabFolder;
+    juce::String colabPerson, soloSongName;
+    juce::String mixFileName (bool autosave) const;
     RecordingLog recLog;
     juce::String recordingCheck;
     std::array<long long, maxTracks> lastClipPos {};
