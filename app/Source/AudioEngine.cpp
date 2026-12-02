@@ -407,7 +407,8 @@ juce::String AudioEngine::autoSetup()
     // preferred rate first and fall back to the device's own defaults
     bridge.close();
     setup.sampleRate = 48000.0;
-    setup.bufferSize = bestType.containsIgnoreCase ("ASIO") ? 128 : 0;
+    setup.bufferSize = 0;   // the driver's own buffer (ASIO: as set in the interface's panel - no reconfiguring)
+    if (bestType.containsIgnoreCase ("ASIO")) setup.sampleRate = 0;
     auto err = deviceManager.setAudioDeviceSetup (setup, true);
     if (err.isNotEmpty())
     {
@@ -456,8 +457,10 @@ juce::String AudioEngine::switchToAsio()
         setup.inputChannels.clear();
         setup.inputChannels.setRange (0, 64, true);
         setup.useDefaultOutputChannels = true;
-        setup.sampleRate = 48000.0;
-        setup.bufferSize = 256;   // 5 ms: safe from cuts, still tight
+        // the driver's own rate and buffer (set in Focusrite's panel): asking it for others makes it reconfigure
+        // (and the Focusrite driver pops its settings window up when that happens)
+        setup.sampleRate = 0;
+        setup.bufferSize = 0;
         auto err = deviceManager.setAudioDeviceSetup (setup, true);
         if (err.isNotEmpty()) { setup.sampleRate = 0; setup.bufferSize = 0; err = deviceManager.setAudioDeviceSetup (setup, true); }
         if (err.isNotEmpty())
