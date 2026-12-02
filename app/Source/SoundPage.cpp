@@ -91,6 +91,9 @@ public:
     TrackCard (SoundPage& p, TrackRef r) : ref (r), page (p)
     {
         startTimerHz (24);   // the level meter: which track is sounding right now
+        notes.setTooltip ("Your notes on this track: how you play it, the idea, the feel. Saved with the take and sent with 'For Claude: report'.");
+        notes.onClick = [this] { editNotes(); };
+        addAndMakeVisible (notes);
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
         volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
         volume.setRange (-30.0, 12.0, 0.1);
@@ -275,7 +278,9 @@ public:
             nameArea = r.removeFromLeft (juce::jmin (210, r.getWidth() / 5)).toFloat();
             r.removeFromLeft (6);
             mute.setBounds (r.removeFromRight (34).withSizeKeepingCentre (34, 26));
-            r.removeFromRight (8);
+            r.removeFromRight (6);
+            notes.setVisible (ref.track >= 0);
+            if (ref.track >= 0) { notes.setBounds (r.removeFromRight (78).withSizeKeepingCentre (78, 26)); r.removeFromRight (8); }
             reverb.setVisible (fx); revLabel.setVisible (fx);
             if (fx)
             {
@@ -296,7 +301,9 @@ public:
         fxOn.setBounds (r.getRight() - 130, r.getY() + 1, 130, 26);
         auto bottom = r.removeFromBottom (26);
         mute.setBounds (bottom.removeFromRight (34));
-        bottom.removeFromRight (8);
+        bottom.removeFromRight (6);
+        notes.setVisible (ref.track >= 0);
+        if (ref.track >= 0) { notes.setBounds (bottom.removeFromRight (78)); bottom.removeFromRight (8); }
         const bool fx = page.editable (ref);
         reverb.setVisible (fx); revLabel.setVisible (fx);
         if (fx)
@@ -358,8 +365,50 @@ public:
         repaint();
     }
 
+    juce::String notesText() const
+    {
+        const int sel = page.engine.getSelectedTake();
+        if (sel < 0 || sel >= page.engine.getTakes().size() || ref.track < 0) return {};
+        const auto& t = page.engine.getTakes().getReference (sel);
+        return ref.track < t.notes.size() ? t.notes[ref.track] : juce::String();
+    }
+
+    void editNotes()
+    {
+        const int sel = page.engine.getSelectedTake();
+        if (sel < 0 || ref.track < 0) return;
+        auto* w = new juce::AlertWindow ("Notes - " + page.nameOf (ref),
+                                         "How is it played? What's the idea, the feel, anything to remember?\n"
+                                         "e.g. 'fingerpicked, capo 3, soft verses, strumming in the chorus - wants to sound warm and close'",
+                                         juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor ("notes", notesText(), {});
+        if (auto* ed = w->getTextEditor ("notes"))
+        {
+            ed->setMultiLine (true, true);
+            ed->setReturnKeyStartsNewLine (true);
+            ed->setSize (560, 160);
+        }
+        w->addButton ("Save", 1);
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<TrackCard> safe (this);
+        const int track = ref.track;
+        auto* eng = &page.engine;
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, sel, track, eng] (int r)
+        {
+            if (r != 1) return;
+            eng->setTrackNotes (sel, track, w->getTextEditorContents ("notes").trim());
+            if (safe != nullptr) safe->refresh();
+        }), true);
+    }
+
     void refresh()
     {
+        {
+            const auto n = notesText();
+            notes.setButtonText (n.isEmpty() ? "+ Notes" : juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x8e Notes")));
+            notes.setColour (juce::TextButton::buttonColourId, n.isEmpty() ? Theme::bg1 : Theme::cyan.darker (0.5f));
+            if (n.isNotEmpty()) notes.setTooltip ("Your notes: " + n);
+        }
         volume.setValue (page.volumeOf (ref), juce::dontSendNotification);
         mute.setToggleState (page.mutedOf (ref), juce::dontSendNotification);
         if (page.editable (ref) && ! reverb.isMouseButtonDown())
@@ -377,7 +426,7 @@ private:
     SoundPage& page;
     juce::Slider volume, reverb;
     juce::Label volLabel { {}, "VOLUME" }, revLabel { {}, "REVERB" };
-    juce::TextButton mute { "M" }, fxOn { "PRESET ON" };
+    juce::TextButton mute { "M" }, fxOn { "PRESET ON" }, notes { "+ Notes" };
     std::vector<juce::Rectangle<float>> chipRects;
     juce::Rectangle<float> nameArea, pillArea, instrumentArea, meterArea;   // compact layout
     float meter = 0.0f;

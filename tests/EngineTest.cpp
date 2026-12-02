@@ -658,12 +658,19 @@ int main()
         // 21. the report for Claude: one zip with the report, the tracks (lossless) and the logs
         std::printf ("21. report for Claude\n");
         take.getChildFile ("Timing log.txt").replaceWithText ("test timing\n");
+        e.setTrackNotes (0, 0, "fingerpicked, capo 3, warm and close");
+        e.scanTakesOnDisk();
+        CHECK (e.getTakes()[0].notes.size() >= 1 && e.getTakes()[0].notes[0] == "fingerpicked, capo 3, warm and close");   // saved with the take
         juce::String info;
         const auto zip = e.writeClaudePack (0, info);
         CHECK (zip.existsAsFile());
         juce::ZipFile z (zip);
         CHECK (z.getIndexOfFileName ("Report.txt") >= 0);
         CHECK (z.getIndexOfFileName ("Timing log.txt") >= 0);
+        {
+            std::unique_ptr<juce::InputStream> rs (z.createStreamForEntry (z.getIndexOfFileName ("Report.txt")));
+            CHECK (rs != nullptr && rs->readEntireStreamAsString().contains ("capo 3"));   // the notes reach Claude
+        }
         int flacs = 0;
         for (int k = 0; k < z.getNumEntries(); ++k) if (z.getEntry (k)->filename.endsWith (".flac")) ++flacs;
         CHECK (flacs == 2);

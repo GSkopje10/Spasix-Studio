@@ -92,6 +92,8 @@ struct Take
     std::vector<Stem> stems;
     std::vector<TimelineEdit> edits;   // cut / silence / keep / fades, applied on load and export
     juce::Array<int> colours;          // per track: your own colour (ARGB), 0 = the instrument's colour
+    juce::StringArray notes;           // per track: your notes (how it's played, the idea) - shown in the Mix, sent to Claude
+    juce::String songNotes;            // about the whole take / song
     bool chainApplied = false, bandDone = false, exported = false;
 
     std::vector<std::optional<spasix::TakeReport>> reports;   // per track, filled by the AI coach
@@ -295,6 +297,7 @@ public:
     void saveTakeMeta (int takeIndex);
     /** Your own colour for a track of a take (0 = back to the instrument's colour). */
     void setTrackColour (int takeIndex, int track, juce::Colour c);
+    void setTrackNotes (int takeIndex, int track, const juce::String& text);   // track -1: the notes of the whole take
 
     // ---- groups (buses) and the shared room: like a console, every track plays through its group
     /** The group a track of a take plays through (its own choice, or by its kind). */

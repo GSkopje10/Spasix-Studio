@@ -1559,6 +1559,8 @@ void AudioEngine::deleteTrack (int takeIndex, int track)
     t.trackFiles.remove (track);
     if (track < t.trackNames.size()) t.trackNames.remove (track);
     if (track < t.sources.size()) t.sources.remove (track);
+    if (track < t.colours.size()) t.colours.remove (track);
+    if (track < t.notes.size()) t.notes.remove (track);
     writeTakeMeta (t);
     scanTakesOnDisk();
     for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
@@ -1822,6 +1824,8 @@ void AudioEngine::scanTakesOnDisk()
         t.mode = meta.getProperty ("mode", juce::String()).toString();
         if (auto* src = meta["sources"].getArray()) for (auto& v : *src) t.sources.add ((int) v);
         if (auto* cl = meta["colours"].getArray()) for (auto& v : *cl) t.colours.add ((int) v);
+        if (auto* nl = meta["notes"].getArray()) for (auto& v : *nl) t.notes.add (v.toString());
+        t.songNotes = meta["songNotes"].toString();
         t.chainApplied = (bool) meta.getProperty ("chainApplied", false);
         t.bandDone = (bool) meta.getProperty ("bandDone", false);
         t.exported = (bool) meta.getProperty ("exported", false);
@@ -1985,7 +1989,9 @@ juce::File AudioEngine::writeClaudePack (int takeIndex, juce::String& info)
         const float pk = juce::jmax (std::abs (lv[0].getStart()), std::abs (lv[0].getEnd()));
         report << "  " << (i + 1) << ". " << (i < t.trackNames.size() ? t.trackNames[i] : t.trackFiles[i].getFileName())
                << "  peak " << juce::String (juce::Decibels::gainToDecibels (pk, -120.0f), 1) << " dBFS" << (pk < 0.001f ? "  (SILENT - nothing on its input)" : "") << "\n";
+        if (i < t.notes.size() && t.notes[i].isNotEmpty()) report << "     notes: " << t.notes[i].replace ("\n", "\n            ") << "\n";
     }
+    if (t.songNotes.isNotEmpty()) report << "NOTES ON THE TAKE: " << t.songNotes << "\n";
     report << "edits on the timeline: " << (int) t.edits.size() << "\n\n";
     {
         auto* d = deviceManager.getCurrentAudioDevice();
@@ -3109,6 +3115,10 @@ void AudioEngine::writeTakeMeta (const Take& t)
     juce::Array<juce::var> cols;
     for (int c : t.colours) cols.add (c);
     meta->setProperty ("colours", cols);
+    juce::Array<juce::var> notes;
+    for (auto& n : t.notes) notes.add (n);
+    meta->setProperty ("notes", notes);
+    meta->setProperty ("songNotes", t.songNotes);
     juce::Array<juce::var> names;   // the names you gave the tracks (the files keep theirs)
     for (auto& n : t.trackNames) names.add (n);
     meta->setProperty ("names", names);
@@ -4051,6 +4061,16 @@ void AudioEngine::setTrackColour (int takeIndex, int track, juce::Colour c)
     auto& t = takes.getReference (takeIndex);
     while (t.colours.size() <= track) t.colours.add (0);
     t.colours.set (track, (int) c.getARGB());
+    writeTakeMeta (t);
+    sendChangeMessage();
+}
+
+void AudioEngine::setTrackNotes (int takeIndex, int track, const juce::String& text)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    auto& t = takes.getReference (takeIndex);
+    if (track < 0) t.songNotes = text;
+    else { while (t.notes.size() <= track) t.notes.add ({}); t.notes.set (track, text); }
     writeTakeMeta (t);
     sendChangeMessage();
 }
