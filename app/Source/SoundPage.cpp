@@ -85,11 +85,12 @@ namespace
 
 // ======================================================================= track card
 
-class SoundPage::TrackCard : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient
+class SoundPage::TrackCard : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
     TrackCard (SoundPage& p, TrackRef r) : ref (r), page (p)
     {
+        startTimerHz (24);   // the level meter: which track is sounding right now
         volume.setSliderStyle (juce::Slider::LinearHorizontal);
         volume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
         volume.setRange (-30.0, 12.0, 0.1);
@@ -137,11 +138,33 @@ public:
 
         if (compact())
         {
-            // one slim row: name | the preset in use | on/off | volume | reverb | mute
+            // one row: meter | name + instrument | the preset in use | on/off | volume | reverb | mute
             chipRects.clear();
+            {
+                // a level meter: lights up while this track sounds
+                auto m = meterArea;
+                g.setColour (Theme::bg0.withAlpha (0.6f));
+                g.fillRoundedRectangle (m, 3.0f);
+                const float db = juce::Decibels::gainToDecibels (meter, -60.0f);
+                const float f = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
+                g.setColour (db > -3.0f ? Theme::red : db > -18.0f ? Theme::green : Theme::green.withAlpha (0.7f));
+                g.fillRoundedRectangle (m.withTrimmedTop (m.getHeight() * (1.0f - f)), 3.0f);
+            }
+            auto na = nameArea;
+            const bool twoLines = na.getHeight() >= 40.0f && ref.track >= 0;
             g.setColour (sel ? Theme::text : Theme::text.withAlpha (0.85f));
             g.setFont (Theme::font (15.0f, true));
-            g.drawText (page.nameOf (ref), nameArea, juce::Justification::centredLeft, true);
+            g.drawFittedText (page.nameOf (ref), (twoLines ? na.removeFromTop (na.getHeight() * 0.55f) : na).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+            if (twoLines)
+            {
+                // the instrument you set up for this track (saved with the take) - click to change it
+                instrumentArea = na;
+                g.setColour (Theme::cyan);
+                g.setFont (Theme::font (11.5f, true));
+                g.drawFittedText (juce::String (spasix::toString (page.sourceOf (ref))) + juce::String (juce::CharPointer_UTF8 (" \xe2\x96\xbe")),
+                                  na.toNearestInt(), juce::Justification::topLeft, 1, 0.75f);
+            }
+            else instrumentArea = {};
             if (page.editable (ref))
             {
                 const auto preset = page.rackNameOf (ref);
@@ -247,7 +270,9 @@ public:
         {
             auto r = getLocalBounds().reduced (12, 6);
             const bool fx = page.editable (ref);
-            nameArea = r.removeFromLeft (juce::jmin (130, r.getWidth() / 7)).toFloat();
+            meterArea = r.removeFromLeft (8).toFloat().reduced (0, 2);
+            r.removeFromLeft (8);
+            nameArea = r.removeFromLeft (juce::jmin (210, r.getWidth() / 5)).toFloat();
             r.removeFromLeft (6);
             mute.setBounds (r.removeFromRight (34).withSizeKeepingCentre (34, 26));
             r.removeFromRight (8);
@@ -288,6 +313,24 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         page.select (ref);
+        if (! instrumentArea.isEmpty() && instrumentArea.contains (e.position) && ref.track >= 0)
+        {
+            // what instrument this track is: the presets and the AI go by it
+            juce::PopupMenu m;
+            m.addSectionHeader ("What is on this track?");
+            const auto now = page.sourceOf (ref);
+            int id = 1;
+            for (auto k : spasix::allSourceTypes)
+                m.addItem (id++, k == spasix::SourceType::Generic ? "Other instrument" : spasix::toString (k), true, k == now);
+            juce::Component::SafePointer<TrackCard> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (instrumentArea.toNearestInt())), [safe] (int r)
+            {
+                if (safe == nullptr || r <= 0 || r > (int) std::size (spasix::allSourceTypes)) return;
+                safe->page.engine.setTrackSource (safe->page.engine.getSelectedTake(), safe->ref.track, spasix::allSourceTypes[r - 1]);
+                safe->repaint();
+            });
+            return;
+        }
         for (size_t i = 0; i < chipRects.size(); ++i)
             if (chipRects[i].contains (e.position)) { page.toggleModule (ref, (int) i); break; }   // click a chip: that effect on / off
     }
@@ -336,7 +379,15 @@ private:
     juce::Label volLabel { {}, "VOLUME" }, revLabel { {}, "REVERB" };
     juce::TextButton mute { "M" }, fxOn { "PRESET ON" };
     std::vector<juce::Rectangle<float>> chipRects;
-    juce::Rectangle<float> nameArea, pillArea;   // compact layout
+    juce::Rectangle<float> nameArea, pillArea, instrumentArea, meterArea;   // compact layout
+    float meter = 0.0f;
+    void timerCallback() override
+    {
+        const float pk = ref.track >= 0 && ref.track < AudioEngine::maxTracks && page.engine.getState() == AudioEngine::State::Playing
+                             ? page.engine.getTrackOutPeak (ref.track) : 0.0f;
+        const float next = juce::jmax (pk, meter * 0.85f);
+        if (std::abs (next - meter) > 0.002f || (meter > 0 && next == 0)) { meter = next < 0.001f ? 0.0f : next; if (compact()) repaint (meterArea.toNearestInt().expanded (2)); }
+    }
     bool hover = false;
 };
 
@@ -869,6 +920,17 @@ SourceType SoundPage::sourceOf (TrackRef r) const
     if (r.track < 0) return SourceType::OneMicCombined;
     const int sel = engine.getSelectedTake();
     if (sel >= 0 && r.track < engine.getTakes()[sel].sources.size()) return (SourceType) engine.getTakes()[sel].sources[r.track];
+    // older takes without it saved: read it from the track's name ("Guitar - pickup" is a guitar, not your vocal)
+    {
+        const auto n = nameOf (r).toLowerCase();
+        if (n.contains ("pickup") || n.contains (" di")) return n.contains ("electric") ? SourceType::ElectricGuitarDI : SourceType::AcousticGuitarDI;
+        if (n.contains ("guitar")) return n.contains ("electric") ? SourceType::ElectricGuitarMic : SourceType::AcousticGuitarMic;
+        if (n.contains ("backing") || n.contains ("harmony")) return SourceType::BackingVocal;
+        if (n.contains ("vocal") || n.contains ("voice")) return SourceType::Vocal;
+        if (n.contains ("bass")) return SourceType::Bass;
+        if (n.contains ("drum") || n.contains ("cajon")) return SourceType::Drums;
+        if (n.contains ("piano") || n.contains ("keys")) return SourceType::Keys;
+    }
     const auto& s = engine.getSession();
     return r.track < (int) s.tracks.size() ? s.tracks[(size_t) r.track].source : SourceType::Vocal;
 }
@@ -2245,7 +2307,8 @@ void SoundPage::resized()
         r.removeFromTop (8);
     }
     const int tracksWant = 50 + lanes * 66;
-    const int tracksMin = 50 + 60;
+    // every track gets a readable row (name, instrument, preset, meter) - up to 5 without scrolling
+    const int tracksMin = 50 + juce::jmin (lanes, 5) * 60;
     const bool pro = showingProView();
     const int rackMin = pro ? juce::jmax (360, r.getHeight() * 62 / 100) : 360;   // an EQ / dynamics screen: the effects get the room, tracks go compact
     rackPanel = r.removeFromBottom (juce::jlimit (juce::jmin (rackMin, r.getHeight() - tracksMin), r.getHeight() - tracksMin, r.getHeight() - tracksWant)).withTrimmedTop (4);
@@ -2259,7 +2322,7 @@ void SoundPage::resized()
         trackView.setBounds (p);
         // every track visible at once - no scrolling: full cards when there's room, slim one-line rows when not
         const int fit = cards.isEmpty() ? 100 : (p.getHeight() - 6 * (cards.size() - 1)) / cards.size();
-        const int cardH = fit >= 96 ? juce::jmin (104, fit) : juce::jlimit (46, 64, fit);
+        const int cardH = fit >= 96 ? juce::jmin (104, fit) : juce::jlimit (54, 64, fit);
         trackHolder.setSize (p.getWidth() - (cards.size() * (cardH + 6) > p.getHeight() ? trackView.getScrollBarThickness() : 0),
                              juce::jmax (p.getHeight(), cards.size() * (cardH + 6)));
         for (int i = 0; i < cards.size(); ++i) cards[i]->setBounds (0, i * (cardH + 6), trackHolder.getWidth(), cardH);
