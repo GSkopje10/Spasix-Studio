@@ -3331,6 +3331,20 @@ juce::String AudioEngine::importAudioAsTake (const juce::Array<juce::File>& file
 
 void AudioEngine::writeMix (const juce::File& file)
 {
+    file.getParentDirectory().createDirectory();
+    file.replaceWithText (mixJson());
+}
+
+bool AudioEngine::refreshUnsaved()
+{
+    // a real change is a mix that differs from the one last saved - opening a song or a tab is not
+    unsavedChanges = mixJson() != savedMix;
+    if (! unsavedChanges) mixDirty = false;
+    return unsavedChanges;
+}
+
+juce::String AudioEngine::mixJson()
+{
     auto o = SettingsIO::obj();
     SettingsIO::set (o, "session", SettingsIO::toVar (session));
     juce::Array<juce::var> tracks;
@@ -3361,8 +3375,7 @@ void AudioEngine::writeMix (const juce::File& file)
         SettingsIO::set (ro, "distance", roomSettings.params.distance);
         SettingsIO::set (o, "room", ro);
     }
-    file.getParentDirectory().createDirectory();
-    file.replaceWithText (juce::JSON::toString (o));
+    return juce::JSON::toString (o);
 }
 
 juce::String AudioEngine::mixFileName (bool autosave) const
@@ -3374,6 +3387,7 @@ juce::String AudioEngine::mixFileName (bool autosave) const
 
 void AudioEngine::saveMix()
 {
+    savedMix = mixJson();
     writeMix (getSongFolder().getChildFile (mixFileName (false)));
     getSongFolder().getChildFile (mixFileName (true)).deleteFile();
     mixDirty = false;
@@ -3382,9 +3396,9 @@ void AudioEngine::saveMix()
 
 void AudioEngine::autosaveMix()
 {
-    writeMix (getSongFolder().getChildFile (mixFileName (true)));
     mixDirty = false;
-    unsavedChanges = true;
+    if (! refreshUnsaved()) { getSongFolder().getChildFile (mixFileName (true)).deleteFile(); return; }   // back to as saved
+    writeMix (getSongFolder().getChildFile (mixFileName (true)));
 }
 
 void AudioEngine::discardUnsaved()
@@ -3481,6 +3495,14 @@ void AudioEngine::loadMix()
     pluginsFromVar (o["plugins"]);   // FabFilter, Ozone... back with their settings
     setPluginSound ((bool) o.getProperty ("pluginSound", false));
     mixDirty = false;
+    // what "saved" means for this song: the mix as it is in mix.json (an autosave on top = real unsaved changes)
+    if (! unsavedChanges) savedMix = mixJson();
+    else
+    {
+        const auto mainFile = getSongFolder().getChildFile (mixFileName (false));
+        savedMix = mainFile.existsAsFile() ? juce::JSON::toString (juce::JSON::parse (mainFile)) : juce::String();
+        refreshUnsaved();
+    }
     sendChangeMessage();
 }
 

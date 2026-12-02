@@ -376,6 +376,9 @@ public:
     void autosaveMix();              // every couple of seconds: a safety copy, the song isn't "saved" yet
     void discardUnsaved();           // "Don't save": back to the last saved state next time
     bool hasUnsavedChanges() const   { return unsavedChanges; }
+    /** Compares the mix with the one last saved (opening songs and tabs never counts as a change). */
+    bool refreshUnsaved();
+    juce::String mixJson();
     bool consumeMixDirty()                    { return mixDirty.exchange (false); }
     bool isMixDirty() const                   { return mixDirty.load(); }
 
@@ -683,6 +686,7 @@ private:
     std::map<juce::String, spasix::Spectrum> spectrumCache;
     std::array<std::atomic<float>, spasix::numGroups> groupGr {}, groupPeak {};
     bool unsavedChanges = false;
+    juce::String savedMix;   // the mix as last saved / opened
     void writeMix (const juce::File& f);
     spasix::MasterSettings masterSettings;
     spasix::MomentaryLoudness meterLufs;

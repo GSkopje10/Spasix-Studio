@@ -230,7 +230,7 @@ MainComponent::MainComponent()
                             [this] { engine.stop(); setMode (Mode::Home); });
             return;
         }
-        if (engine.hasUnsavedChanges() || engine.isMixDirty())
+        if (engine.refreshUnsaved())
         {
             Theme::confirm ("Go to Home?", "Your song has changes that aren't saved yet. Save them first?", "Save and go Home",
                             [this] { saveProject(); engine.stop(); setMode (Mode::Home); });
@@ -416,7 +416,7 @@ void MainComponent::requestQuit (std::function<void()> quit)
 {
     if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
     if (engine.consumeMixDirty()) engine.autosaveMix();
-    if (! engine.hasUnsavedChanges()) { Theme::confirm ("Quit SpasiX Studio?", "Everything is saved.", "Quit", quit); return; }
+    if (! engine.refreshUnsaved()) { Theme::confirm ("Quit SpasiX Studio?", "Everything is saved.", "Quit", quit); return; }
     auto* w = new juce::AlertWindow ("Save changes to '" + engine.getSongName() + "'?",
         "You changed presets, effects, volumes or mastering since you last saved.\n(Your recorded takes are always kept.)",
         juce::MessageBoxIconType::QuestionIcon);
@@ -702,6 +702,7 @@ void MainComponent::checkForUpdate (bool userAsked)
             }
             safe->updateButton.setButtonText ("Update to " + r.tag);
             safe->updateButton.setVisible (true);
+            safe->resized();   // make room for it in the header
             safe->resized();
         });
     });
@@ -883,7 +884,7 @@ void MainComponent::timerCallback()
     }
     if ((saveCounter % 8) == 0) updateNextStep();
     {
-        const juce::String saveText = engine.hasUnsavedChanges() || engine.isMixDirty() ? "Save *" : "Saved";
+        const juce::String saveText = engine.hasUnsavedChanges() ? "Save *" : "Saved";   // checked against the saved mix every 2 s
         if (saveButton.getButtonText() != saveText) saveButton.setButtonText (saveText);
     }
     if (engine.getFinishedTakeCount() != seenTakes)
@@ -1124,12 +1125,20 @@ void MainComponent::resized()
     windowButtons.setBounds (header.withTrimmedLeft (header.getWidth() - 150).reduced (6, 10));
     windowButtons.toFront (false);
     h.removeFromRight (140);
-    guideButton.setBounds (h.removeFromRight (150).withSizeKeepingCentre (150, 34).translated (-30, 0));
-    homeButton.setBounds (guideButton.getBounds().translated (guideButton.isVisible() ? -162 : 0, 0).withWidth (110).translated (guideButton.isVisible() ? 40 : 40, 0));
-    saveButton.setBounds (homeButton.getBounds().translated (-122, 0));
-    keysButton.setBounds (saveButton.getBounds().translated (-122, 0));
-    h.removeFromRight (162 + 122 + 122);
-    if (updateButton.isVisible()) { updateButton.setBounds (saveButton.getBounds().translated (-200, 0).withWidth (190)); h.removeFromRight (200); }
+    {
+        // the header buttons, right to left, only the ones that are showing - never on top of each other
+        auto place = [&h] (juce::Component& b, int w)
+        {
+            if (! b.isVisible()) return;
+            b.setBounds (h.removeFromRight (w).withSizeKeepingCentre (w, 34));
+            h.removeFromRight (10);
+        };
+        place (guideButton, 150);
+        place (homeButton, 110);
+        place (saveButton, 110);
+        place (keysButton, 116);
+        place (updateButton, 200);
+    }
     updateOverlay.setBounds (getLocalBounds());
     producerOverlay.setBounds (getLocalBounds());
     {
