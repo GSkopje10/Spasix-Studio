@@ -225,12 +225,20 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     forClaude.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.45f));
     forClaude.setTooltip ("Makes ONE small MP3 of the selected take (about 12 MB for a 6-minute song instead of 110 MB): the dry vocal on the left, "
                           "the dry guitar on the right, kept separate. Drag that one file into the Claude chat.");
-    forClaude.onClick = [this] { NameSong::ensure (engine, [safe = juce::Component::SafePointer<PoolPage> (this)] { if (safe != nullptr) safe->makeClaudeFile(); }); };
+    forClaude.onClick = [this]
+    {
+        juce::Component::SafePointer<PoolPage> safe (this);
+        NameSong::ensure (engine, [safe] { if (safe != nullptr) safe->makeClaudeFile(); });
+    };
     addAndMakeVisible (forClaude);
     forClaudeWav.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.6f));
     forClaudeWav.setTooltip ("Copies the original recordings of this take - full quality WAV, exactly as recorded - into one folder and opens it. "
                              "Big files (about 9 MB per minute per track): drag them into the Claude chat if they fit, or use the small MP3.");
-    forClaudeWav.onClick = [this] { NameSong::ensure (engine, [safe = juce::Component::SafePointer<PoolPage> (this)] { if (safe != nullptr) safe->copyWavsForClaude(); }); };
+    forClaudeWav.onClick = [this]
+    {
+        juce::Component::SafePointer<PoolPage> safe (this);
+        NameSong::ensure (engine, [safe] { if (safe != nullptr) safe->copyWavsForClaude(); });
+    };
     addAndMakeVisible (forClaudeWav);
     dryNote.setFont (Theme::font (11.5f));
     dryNote.setColour (juce::Label::textColourId, Theme::textDim);
