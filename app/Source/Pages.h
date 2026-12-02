@@ -213,7 +213,9 @@ private:
     double handsFreeQuietSince = 0;
     // click & tempo
     juce::TextButton tapButton { "Tap tempo" }, resetTempo { "Reset" };
-    juce::TextButton clickListen { juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6 Listen to the click")) };
+    juce::TextButton findTempo { "Find my tempo" };
+    void openTempoFinder();
+        juce::TextButton clickListen { juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6 Listen to the click")) };
     juce::ComboBox signatureBox, countInBars, clickSound;
     juce::Slider clickVolume;
     juce::Label clickLabel { {}, "CLICK & TEMPO" };

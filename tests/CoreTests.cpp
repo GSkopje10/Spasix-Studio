@@ -622,6 +622,35 @@ int main()
         CHECK (thr > -55.0f && thr < -25.0f);   // between the bleed (about -60) and the singing (-17)
     });
 
+    test ("tempo finder: the tempo you play at, and how steady it is", []
+    {
+        const double fs = 48000.0;
+        std::mt19937 rng (11);
+        std::normal_distribution<double> jitter (0.0, 0.008);
+        std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+        auto strums = [&] (double bpm, double jitterScale, double seconds)
+        {
+            std::vector<float> x ((size_t) (fs * seconds), 0.0f);
+            for (double tt = 0.5; tt < seconds - 1; tt += 60.0 / bpm)
+            {
+                const int a = (int) ((tt + jitter (rng) * jitterScale) * fs);
+                for (int i = 0; i < (int) (fs * 0.4) && a + i < (int) x.size(); ++i)
+                    if (a + i >= 0) x[(size_t) (a + i)] += 0.3f * (float) std::exp (-i / (fs * 0.12)) * uni (rng);
+            }
+            for (auto& v : x) v += 0.001f * uni (rng);
+            return x;
+        };
+        const auto steady = strums (82.0, 1.0, 30.0);
+        const auto r = analyseTempo (steady.data(), (int) steady.size(), fs);
+        std::printf ("    steady player: %.1f bpm, misses %.0f ms, feel %d\n", r.bpm, r.typicalMissMs, (int) r.feel);
+        CHECK (std::abs (r.bpm - 82.0) < 1.5);
+        CHECK (r.feel == TempoReport::Feel::Steady);
+        const auto loose = strums (82.0, 9.0, 30.0);   // +-70 ms
+        const auto r2 = analyseTempo (loose.data(), (int) loose.size(), fs);
+        std::printf ("    loose player: %.1f bpm, misses %.0f ms, feel %d\n", r2.bpm, r2.typicalMissMs, (int) r2.feel);
+        CHECK (r2.feel != TempoReport::Feel::Steady);
+    });
+
     test ("a dropout on EVERY input at once is filled; a note stopped on one instrument is not", []
     {
         const double fs = 48000.0;

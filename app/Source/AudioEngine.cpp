@@ -3788,6 +3788,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         addBacking (mixL, mixR, numSamples, pos);
         position += numSamples;
     }
+    if (st == State::Stopped && tempoListen.load())
+    {
+        // "Find my tempo": every live input, mixed, kept for the tempo finder
+        const long long fill = tempoFill.load();
+        const int n = (int) juce::jlimit (0LL, (long long) numSamples, (long long) tempoAudio.size() - fill);
+        for (int i = 0; i < n; ++i)
+        {
+            float v = 0.0f;
+            for (int t = 0; t < numTracks; ++t) v += inputBuf.getSample (t, i);
+            tempoAudio[(size_t) (fill + i)] = v;
+        }
+        tempoFill = fill + n;
+    }
     else if (st == State::Stopped && clickPreview.load())
     {
         // "Listen to the click": the metronome on its own, at the song's tempo, before you record

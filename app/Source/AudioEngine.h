@@ -118,6 +118,21 @@ public:
     /** After a take: "Recording check: 1 cut..." once (empty when the recording was clean). */
     juce::String consumeRecordingCheck() { auto c = recordingCheck; recordingCheck.clear(); return c; }
     /** Plays the click on its own (stopped only) so you can hear the tempo before recording. */
+    /** "Find my tempo": listens to what you play (every input, mixed) while stopped, up to 60 s. */
+    void setTempoListen (bool on)
+    {
+        if (on) { const juce::ScopedLock sl (lock); tempoAudio.assign ((size_t) (sampleRate * 60.0), 0.0f); tempoFill = 0; }
+        tempoListen = on;
+    }
+    bool isTempoListening() const { return tempoListen.load(); }
+    std::vector<float> getTempoAudio() const
+    {
+        const juce::ScopedLock sl (lock);
+        return std::vector<float> (tempoAudio.begin(), tempoAudio.begin() + (long) juce::jmin ((size_t) tempoFill.load(), tempoAudio.size()));
+    }
+    std::atomic<bool> tempoListen { false };
+    std::vector<float> tempoAudio;
+    std::atomic<long long> tempoFill { 0 };
     void setClickPreview (bool on)   { if (on) clickPreviewPos = 0; clickPreview = on; }
     bool isClickPreview() const      { return clickPreview.load(); }
     /** After a take: "Sync: your new part was 23 ms late - lined up..." once (empty when nothing had to move). */

@@ -290,7 +290,17 @@ private:
                 // 'guitar first': one guitar on the studio mic AND the pickup - the mic line gets a real mic'd-acoustic sound
                 // (wood and air), the pickup line its own; the two are placed left / right below = one wide acoustic guitar
                 if (source == S::AcousticGuitarMic && guitarPair)
-                    for (const auto& p : spasix::presetLibrary()) if (juce::String (p.name) == "Real Acoustic Guitar") preset = &p;
+                {
+                    // Claude's masters: the VIP version (built from your own recordings) - brighter and more open than the
+                    // plain one the studio used (measured on 'Rebuild Me': 4 dB more air, 1.4 dB more presence)
+                    const spasix::Preset* vip = nullptr, * plain = nullptr;
+                    for (const auto& p : spasix::presetLibrary())
+                    {
+                        if (juce::String (p.name) == "VIP Guitar - Real Acoustic") vip = &p;
+                        if (juce::String (p.name) == "Real Acoustic Guitar") plain = &p;
+                    }
+                    preset = vip != nullptr ? vip : plain != nullptr ? plain : preset;
+                }
                 auto s = preset != nullptr ? preset->settings : spasix::ChannelSettings();
                 // the vocal mic between phrases: it only hears the guitar there - it rests 6 dB down (fast open, slow close)
                 if (source == S::Vocal)

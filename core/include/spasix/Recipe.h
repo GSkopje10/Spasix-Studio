@@ -21,3 +21,17 @@ std::vector<std::pair<double, float>> songLevelerCurve (const std::vector<float>
 int micPickupLag (const std::vector<float>& mic, const std::vector<float>& pickup, double sampleRate, double maxMs = 10.0);
 
 } // namespace spasix
+
+namespace spasix
+{
+/** How you play the time: the tempo you're at, and how steady it is (strong attacks: strums, chords, picks). */
+struct TempoReport
+{
+    double bpm = 0;            // 0 = not enough to tell yet
+    double typicalMissMs = 0;  // how far a typical strong attack is from that steady beat
+    double fit = 0;            // 0..1: 1 = every attack exactly on the beat
+    int attacks = 0;
+    enum class Feel { NotSure, Steady, FairlySteady, Free } feel = Feel::NotSure;
+};
+TempoReport analyseTempo (const float* x, int n, double sampleRate);
+} // namespace spasix

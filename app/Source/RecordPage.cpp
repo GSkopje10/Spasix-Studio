@@ -1,3 +1,4 @@
+#include "spasix/Recipe.h"
 #include "PartGuess.h"
 #include "VideoTools.h"
 #include "Pages.h"
@@ -211,6 +212,9 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
         clickListen.setButtonText (on ? juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xa0 Stop the click")) : juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6 Listen to the click")));
     };
     addAndMakeVisible (clickListen);
+    findTempo.setTooltip ("Play your song for a while: SpasiX tells you the tempo you play at and how steady it is - then sets the click to it (or tells you a click isn't needed).");
+    findTempo.onClick = [this] { openTempoFinder(); };
+    addAndMakeVisible (findTempo);
     signatureBox.addItem ("4/4 time", 4);
     signatureBox.addItem ("3/4 time (waltz)", 3);
     signatureBox.addItem ("6/8 time", 6);
@@ -893,6 +897,7 @@ void RecordPage::resized()
             auto r1 = ct.removeFromTop (28);
             tapButton.setVisible (false);
             resetTempo.setBounds (r1.removeFromLeft (70)); r1.removeFromLeft (6);
+            findTempo.setBounds (r1.removeFromLeft (124)); r1.removeFromLeft (6);
             signatureBox.setBounds (r1.removeFromLeft (juce::jmax (90, r1.getWidth() / 2 - 3))); r1.removeFromLeft (6);
             countInBars.setBounds (r1);
             ct.removeFromTop (6);
@@ -961,6 +966,105 @@ void RecordPage::resized()
     importButton.setBounds (tp.removeFromBottom (34));
     tp.removeFromBottom (8);
     takeList.setBounds (tp);
+}
+
+namespace
+{
+    /** "Find my tempo": you play, SpasiX listens and says the tempo and how steady it is - live. */
+    class TempoFinder : public juce::Component, private juce::Timer
+    {
+    public:
+        TempoFinder (AudioEngine& e, std::function<void (double)> useIt) : engine (e), use (std::move (useIt))
+        {
+            useButton.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.5f));
+            useButton.onClick = [this] { if (result.bpm > 0 && use) use (std::round (result.bpm)); close(); };
+            again.onClick = [this] { engine.setTempoListen (true); result = {}; };
+            done.onClick = [this] { close(); };
+            for (auto* b : { &useButton, &again, &done }) addAndMakeVisible (b);
+            setSize (600, 380);
+            engine.setTempoListen (true);
+            startTimer (1000);
+        }
+        ~TempoFinder() override { engine.setTempoListen (false); }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (Theme::panel);
+            auto r = getLocalBounds().reduced (24);
+            g.setColour (Theme::text);
+            g.setFont (Theme::display (20.0f));
+            g.drawText ("Find my tempo", r.removeFromTop (30), juce::Justification::centredLeft);
+            g.setFont (Theme::font (14.5f));
+            g.setColour (Theme::textDim);
+            g.drawFittedText ("Play your song now, the way you'll record it (no click). After about 15 seconds of strumming SpasiX knows "
+                              "your tempo - keep playing and it gets surer. Intros played freely don't count much: the chords do.",
+                              r.removeFromTop (60), juce::Justification::topLeft, 3, 1.0f);
+            r.removeFromTop (16);
+            const double secs = (double) engine.getTempoAudio().size() / juce::jmax (1.0, engine.getSampleRate());
+            g.setColour (Theme::cyan);
+            g.setFont (Theme::font (13.0f, true));
+            g.drawText (engine.isTempoListening() ? "Listening... " + juce::String ((int) secs) + " s" : "Stopped", r.removeFromTop (20), juce::Justification::centredLeft);
+            r.removeFromTop (8);
+            g.setFont (Theme::display (40.0f));
+            g.setColour (result.bpm > 0 ? Theme::gold : Theme::textDim);
+            g.drawText (result.bpm > 0 ? juce::String (juce::roundToInt (result.bpm)) + " bpm" : juce::String ("-- bpm"), r.removeFromTop (54), juce::Justification::centredLeft);
+            g.setFont (Theme::font (15.0f, true));
+            juce::String feel;
+            juce::Colour c = Theme::textDim;
+            using F = spasix::TempoReport::Feel;
+            if (result.bpm <= 0) feel = result.attacks < 6 ? "Keep playing - strum some chords..." : "Not sure yet - keep going.";
+            else if (result.feel == F::Steady) { feel = "Very steady (your strums land within " + juce::String (juce::roundToInt (result.typicalMissMs)) + " ms of the beat) - the click will feel natural."; c = Theme::green; }
+            else if (result.feel == F::FairlySteady) { feel = "Fairly steady (about " + juce::String (juce::roundToInt (result.typicalMissMs)) + " ms off the beat) - a click helps you stay tight."; c = Theme::amber; }
+            else { feel = "Free time - you breathe with the song (about " + juce::String (juce::roundToInt (result.typicalMissMs)) + " ms off a steady beat). "
+                          "Great for a solo ballad: record WITHOUT the click, the other parts follow your guitar."; c = Theme::magenta; }
+            g.setColour (c);
+            g.drawFittedText (feel, r.removeFromTop (60), juce::Justification::topLeft, 3, 1.0f);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (24).removeFromBottom (36);
+            done.setBounds (r.removeFromRight (110)); r.removeFromRight (10);
+            again.setBounds (r.removeFromRight (130)); r.removeFromRight (10);
+            useButton.setBounds (r.removeFromRight (200));
+        }
+
+    private:
+        void timerCallback() override
+        {
+            const auto a = engine.getTempoAudio();
+            if (a.size() > (size_t) (engine.getSampleRate() * 6.0))
+                result = spasix::analyseTempo (a.data(), (int) a.size(), engine.getSampleRate());
+            useButton.setEnabled (result.bpm > 0);
+            useButton.setButtonText (result.bpm > 0 ? "Use " + juce::String (juce::roundToInt (result.bpm)) + " bpm for the click" : juce::String ("Use this tempo"));
+            if (engine.getState() != AudioEngine::State::Stopped) engine.setTempoListen (false);
+            repaint();
+        }
+        void close() { engine.setTempoListen (false); if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) dw->exitModalState (0); }
+
+        AudioEngine& engine;
+        std::function<void (double)> use;
+        spasix::TempoReport result;
+        juce::TextButton useButton { "Use this tempo" }, again { "Start again" }, done { "Done" };
+    };
+}
+
+void RecordPage::openTempoFinder()
+{
+    if (engine.getState() != AudioEngine::State::Stopped) engine.stop();
+    juce::DialogWindow::LaunchOptions o;
+    juce::Component::SafePointer<RecordPage> safe (this);
+    o.content.setOwned (new TempoFinder (engine, [safe] (double bpmValue)
+    {
+        if (safe == nullptr) return;
+        safe->bpm.setValueSilently (bpmValue);
+        safe->pushTempo();
+    }));
+    o.dialogTitle = "Find my tempo";
+    o.dialogBackgroundColour = Theme::panelHi;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    o.launchAsync();
 }
 
 void RecordPage::startLayering()

@@ -88,3 +88,66 @@ int micPickupLag (const std::vector<float>& mic, const std::vector<float>& pk, d
 }
 
 } // namespace spasix
+
+namespace spasix
+{
+TempoReport analyseTempo (const float* x, int n, double fs)
+{
+    TempoReport r;
+    const int h = std::max (1, (int) (fs * 0.005));   // 5 ms
+    const int frames = n / h;
+    if (frames < 400) return r;   // under 2 s
+    std::vector<float> e ((size_t) frames);
+    for (int f = 0; f < frames; ++f)
+    {
+        double s = 0;
+        for (int i = 0; i < h; ++i) s += (double) x[f * h + i] * x[f * h + i];
+        e[(size_t) f] = (float) (10 * std::log10 (s / h + 1e-12));
+    }
+    auto sorted = e; std::nth_element (sorted.begin(), sorted.begin() + (long) sorted.size() * 3 / 10, sorted.end());
+    const float floorDb = sorted[sorted.size() * 3 / 10] + 6.0f;
+    std::vector<float> d ((size_t) frames, 0.0f);
+    for (int f = 3; f < frames; ++f)
+        d[(size_t) f] = e[(size_t) f] > floorDb ? std::max (0.0f, e[(size_t) f] - std::max ({ e[(size_t) f - 1], e[(size_t) f - 2], e[(size_t) f - 3] })) : 0.0f;
+    // strong attacks, at least 120 ms apart
+    std::vector<double> t;
+    const int gap = 24;
+    for (int f = gap; f + gap < frames; ++f)
+    {
+        if (d[(size_t) f] <= 6.0f) continue;
+        bool peak = true;
+        for (int k = f - gap; k <= f + gap && peak; ++k) if (d[(size_t) k] > d[(size_t) f]) peak = false;
+        if (peak) t.push_back ((double) f * h / fs);
+    }
+    r.attacks = (int) t.size();
+    if (t.size() < 6) return r;
+    // the steady beat that fits the attacks best (60-130 bpm preferred: a quarter note, not an eighth)
+    double bestScore = -1, bestP = 0, bestPhase = 0;
+    for (double p = 60.0 / 180.0; p <= 60.0 / 50.0; p += 0.001)
+    {
+        double cs = 0, sn = 0;
+        for (double v : t) { cs += std::cos (2 * 3.14159265358979 * v / p); sn += std::sin (2 * 3.14159265358979 * v / p); }
+        const double coh = std::sqrt (cs * cs + sn * sn) / (double) t.size();
+        const double bpm = 60.0 / p;
+        const double pref = std::exp (-0.5 * std::pow (std::log2 (bpm / 92.0) / 0.9, 2.0));
+        if (coh * pref > bestScore) { bestScore = coh * pref; bestP = p; bestPhase = std::atan2 (sn, cs); }
+    }
+    double cs = 0;
+    std::vector<double> miss;
+    for (double v : t)
+    {
+        double ph = 2 * 3.14159265358979 * v / bestP - bestPhase;
+        ph = std::remainder (ph, 2 * 3.14159265358979);
+        cs += std::cos (ph);
+        // an attack on the half beat (an eighth) is on time too
+        const double half = std::remainder (2 * 3.14159265358979 * v / (bestP * 0.5) - 2 * bestPhase, 2 * 3.14159265358979);
+        miss.push_back (std::min (std::abs (ph) / (2 * 3.14159265358979) * bestP, std::abs (half) / (2 * 3.14159265358979) * bestP * 0.5) * 1000.0);
+    }
+    std::nth_element (miss.begin(), miss.begin() + (long) miss.size() / 2, miss.end());
+    r.bpm = 60.0 / bestP;
+    r.fit = cs / (double) t.size();
+    r.typicalMissMs = miss[miss.size() / 2];
+    r.feel = r.typicalMissMs < 20 ? TempoReport::Feel::Steady : r.typicalMissMs < 40 ? TempoReport::Feel::FairlySteady : TempoReport::Feel::Free;
+    return r;
+}
+} // namespace spasix
