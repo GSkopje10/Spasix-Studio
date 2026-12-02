@@ -47,7 +47,7 @@ void ModeCard::paint (juce::Graphics& g)
                     : mode == RecordingMode::GuitarFirst ? "Best quality: guitar on mic + pickup (2 lines), then your vocal alone"
                     : mode == RecordingMode::OneMic ? "Voice and guitar together on one mic"
                                                     : "No interface needed - one track, demo quality";
-    g.drawText (title, inner.removeFromTop (26), juce::Justification::centred);
+    g.drawFittedText (title, inner.removeFromTop (26).toNearestInt(), juce::Justification::centred, 1, 0.55f);   // the whole name, squeezed - never "Guitar first, th..."
     g.setColour (Theme::textDim);
     g.setFont (Theme::font (14.5f));
     g.drawFittedText (available ? juce::String (sub) : juce::String ("Connect your audio interface to use this"), inner.toNearestInt(), juce::Justification::centredTop, 3, 1.0f);
@@ -486,7 +486,8 @@ void SetupPage::timerCallback()
         return;
     }
     juce::String out = engine.isBluetoothOutput() ? "Bluetooth headphones." : "Wired - no delay.";
-    if (ms > 0) out << "  Delay " << juce::roundToInt (ms) << " ms - SpasiX lines your recordings up automatically.";
+    if (ms > 0 && engine.isBluetoothOutput()) out << "  Delay " << juce::roundToInt (ms) << " ms - SpasiX lines your recordings up automatically.";
+    else if (! engine.isBluetoothOutput()) out << "  SpasiX lines every recording up by itself (automatic sync).";
     else if (engine.isBluetoothOutput()) out << "  Press 'Headphone delay test' once so your takes line up.";
     outputInfo.setText (out, juce::dontSendNotification);
     outputInfo.setColour (juce::Label::textColourId, engine.isBluetoothOutput() && ms <= 0 ? Theme::amber : Theme::textDim);

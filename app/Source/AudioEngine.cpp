@@ -1167,7 +1167,9 @@ bool AudioEngine::startRecording()
     if (auto* d = deviceManager.getCurrentAudioDevice())
     {
         // a measured headphone delay (Bluetooth!) beats what the driver reports
-        const float measured = measuredLatencyMs.load();
+        // the tapped headphone delay is for Bluetooth headphones only: on a wired interface (your Scarlett) a tap test
+        // measures your reaction time, not the computer - using it put wired recordings ~100 ms in the wrong place
+        const float measured = isBluetoothOutput() ? measuredLatencyMs.load() : -1.0f;
         const long long out = measured > 0 ? (long long) (measured * 0.001 * sampleRate)
                                            : d->getOutputLatencyInSamples() + (long long) (bridge.getLatencyMs() * 0.001 * sampleRate);
         recordSkip = d->getInputLatencyInSamples() + out;
