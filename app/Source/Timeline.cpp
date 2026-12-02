@@ -443,7 +443,8 @@ void Timeline::paint (juce::Graphics& g)
         auto buttons = text.removeFromRight (80);
         g.setColour (r.mute ? Theme::textDim : Theme::text);
         g.setFont (Theme::font (16.0f, true));
-        g.drawText (r.name, text.removeFromTop (22.0f), juce::Justification::centredLeft, true);
+        // the whole name: squeezed a little rather than cut ("Acoustic Guitar - pickup")
+        g.drawFittedText (r.name, text.removeFromTop (22.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.62f);
         g.setColour (r.fx == 1 ? Theme::gold : Theme::textDim);
         g.setFont (Theme::font (12.0f, r.fx == 1));
         g.drawText (r.fx == 1 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f ")) + r.sub : r.sub, text.removeFromTop (18.0f), juce::Justification::centredLeft, true);
@@ -466,6 +467,29 @@ void Timeline::paint (juce::Graphics& g)
             g.setColour (Theme::textDim);
             g.setFont (Theme::font (11.0f));
             g.drawText ("double-click: rename  |  right-click: more", text.removeFromBottom (14.0f), juce::Justification::centredLeft, true);
+        }
+
+        // what this lane is doing right now: a coloured badge under its buttons
+        {
+            const auto stNow = engine.getState();
+            const bool recNow = stNow == AudioEngine::State::Recording || stNow == AudioEngine::State::CountIn;
+            const bool newPart = r.live >= 0 || r.fromSession;
+            juce::String label; juce::Colour col;
+            if (newPart)       { label = recNow ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f RECORDING")) : juce::String ("READY - press REC"); col = recNow ? Theme::red : Theme::amber; }
+            else if (r.mute)   { label = "MUTED"; col = Theme::textDim; }
+            else if (recNow)   { label = juce::String (juce::CharPointer_UTF8 ("\xe2\x99\xab PLAYING")); col = Theme::cyan; }
+            else               { label = juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x93 RECORDED")); col = Theme::green; }
+            auto badge = juce::Rectangle<float> (buttons.getX() - 18.0f, row.getY() + 38.0f, buttons.getWidth() + 18.0f, 18.0f);
+            if (newPart && recNow)
+            {
+                const float pulse = 0.55f + 0.45f * std::sin ((float) juce::Time::getMillisecondCounterHiRes() * 0.008f);
+                Theme::drawGlow (g, badge, Theme::red, 8.0f, pulse);
+            }
+            g.setColour (col.withAlpha (newPart ? 0.95f : 0.18f));
+            g.fillRoundedRectangle (badge, 9.0f);
+            g.setColour (newPart ? juce::Colours::white : col);
+            g.setFont (Theme::font (10.0f, true));
+            g.drawFittedText (label, badge.toNearestInt(), juce::Justification::centred, 1, 0.7f);
         }
 
         // M / S / X (not on a part that is still being added)

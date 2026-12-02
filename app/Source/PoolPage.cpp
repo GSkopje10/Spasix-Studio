@@ -204,6 +204,10 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         else if (engine.getSelectedTake() >= 0) engine.startPlayback();
     };
     openTake.onClick = [this] { if (engine.getSelectedTake() >= 0 && onOpenTake) onOpenTake(); };
+    continueTake.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.25f));
+    continueTake.setTooltip ("Opens this take on the Record tab: add new parts over it (guitar, vocal, harmonies...). Nothing is deleted - new parts join the take.");
+    continueTake.onClick = [this] { if (engine.getSelectedTake() >= 0 && onContinueTake) onContinueTake(); };
+    addAndMakeVisible (continueTake);
     deleteTakeButton.onClick = [this] { deleteTake(); };
     takeFolder.onClick = [this]
     {
@@ -1079,7 +1083,7 @@ void PoolPage::resized()
         list.setBounds (p);
     };
     layout (songPanel, songList, { &newSongButton, &openSong, &renameSongButton, &deleteSongButton });
-    layout (takePanel, takeList, { &playTake, &openTake, &exportDry, &deleteTakeButton });
+    layout (takePanel, takeList, { &continueTake, &playTake, &openTake, &exportDry, &deleteTakeButton });
     {
         auto lb = takeList.getBounds();
         importButton.setBounds (lb.removeFromTop (36));

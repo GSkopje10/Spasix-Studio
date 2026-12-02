@@ -154,6 +154,18 @@ MainComponent::MainComponent()
     }
     style.onNext = [this] { goTo (mode == Mode::Import ? (juce::Component*) &sound : (juce::Component*) &setup); };
     pool.onOpenTake = [this] { goTo (&sound); };
+    pool.onContinueTake = [this]
+    {
+        // keep working on a take from the Pool: it opens on the Record tab, ready for '+ Add a part'
+        const int sel = engine.getSelectedTake();
+        if (sel < 0) return;
+        if (mode != Mode::Record) setMode (Mode::Record);
+        engine.addToSession (sel);
+        engine.selectTake (sel);
+        goTo (&record);
+        autoNote = "Take " + juce::String (engine.getTakes()[sel].number) + " is open: press '+ Add a part to this take' to record over it - nothing is deleted.";
+        updateNextStep();
+    };
     for (auto* p : pages) addChildComponent (p);
     addAndMakeVisible (tabs);
     tabs.onChange = [this] (int i) { showPage (i); };
@@ -521,6 +533,11 @@ void MainComponent::showWhatsNew()
         "     Songs open in Brave when you have it installed (it blocks the ads).\n"
         "     NEW LOOKS: 8 luxury looks (Obsidian Platinum, Noir Rouge, Sapphire Night, Carbon Neon, Mocha Brass, Amethyst Luxe,\n"
         "     Ivory Studio, Arctic White) - pick one and it's on right away, no question.\n"
+        "     RECORDING, FIXED: every new part is lined up by itself (it measures how late it came in and moves it into place,\n"
+        "     learning your computer's delay); recordings are never lost - deleting moves them to 'Recently deleted', Ctrl+Z\n"
+        "     brings them back; drag the gold playhead right to 0:00; the big clock shows where you are; type the tempo;\n"
+        "     '+ Add a part': 'Guitar on mic + pickup' records the same guitar on 2 lines; every lane says RECORDING /\n"
+        "     READY / PLAYING / RECORDED; Pool > 'Continue' opens a take on the Record tab to add parts over it.\n"
         "     YOUR SOUND: the echo now waits while you sing and answers in the gaps ('Duck while singing' knob), a little more\n"
         "     depth and chest, a little less crisp. The AI repairs clipped peaks and sets your voice 4.5 dB over the guitar.\n"
         "     NEW: the screen no longer turns off while SpasiX is open (you play for minutes without touching the mouse).\n"

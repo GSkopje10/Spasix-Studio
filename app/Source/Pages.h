@@ -199,6 +199,10 @@ private:
     juce::ToggleButton punchToggle { "Start the new part where the playhead is (punch in)" };
     std::vector<double> taps;
     std::optional<spasix::SessionSetup> sessionBeforeLayer;
+    void beginLayerTracks (const std::vector<spasix::TrackSetup>& tracks, const juce::String& what);
+public:
+    void paintOverChildren (juce::Graphics&) override;
+private:
 public:
     /** 'Guitar first, then vocal': the selected take has its guitar and waits for the vocal. */
     bool guitarFirstWaitingForVocal() const;

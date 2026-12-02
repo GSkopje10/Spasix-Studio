@@ -38,6 +38,7 @@ public:
     }
 
     std::function<void()> onOpenTake;
+    std::function<void()> onContinueTake;   // "Continue in Record": the take goes to the Record tab to add parts
     /** Files, folders or zips into the open song (asks what they are). */
     void importFiles (juce::Array<juce::File> picked);   // "Open in Sound"
 
@@ -100,7 +101,8 @@ private:
     juce::ListBox songList, takeList, versionList, fileList;
     juce::TextButton loadVersionButton { "Load & play" }, compareVersion { "+ Compare" }, renameVersionButton { "Rename" }, starVersion { "Favourite" }, saveVersionButton { "Save current" };
     juce::TextButton newSongButton { "+ New song" }, openSong { "Open" }, renameSongButton { "Rename" }, deleteSongButton { "Delete" };
-    juce::TextButton playTake { "Play" }, openTake { "Open in Sound" }, deleteTakeButton { "Delete take" }, takeFolder { "Show in folder" };
+    juce::TextButton playTake { "Play" }, openTake { "Open in Sound" }, deleteTakeButton { "Delete take" }, takeFolder { "Show in folder" },
+                     continueTake { juce::String (juce::CharPointer_UTF8 ("Continue \xe2\x96\xb6")) };
     juce::TextButton playFileButton { "Play" }, showFile { "Show in folder" }, exportDry { "Export dry" };
     juce::TextButton dryTab { "DRY ORIGINALS" }, exportsTab { "MASTERED" };
     bool showExports = false;

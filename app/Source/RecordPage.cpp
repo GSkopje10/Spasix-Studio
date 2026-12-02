@@ -926,6 +926,8 @@ void RecordPage::startLayering()
                                      juce::MessageBoxIconType::NoIcon);
     juce::StringArray kinds;
     std::vector<spasix::SourceType> kindList;
+    kinds.add ("Guitar on mic + pickup  (the same guitar, 2 lines)");
+    kindList.push_back (spasix::SourceType::AcousticGuitarMic);   // marker for the pair (index 0)
     for (auto o : spasix::allSourceTypes)
         if (o != spasix::SourceType::OneMicCombined && o != spasix::SourceType::PhoneOrLaptopMic)
         {
@@ -948,7 +950,19 @@ void RecordPage::startLayering()
     w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, kindList, instrumentItem] (int r)
     {
         if (r != 1) return;
-        const auto kind = kindList[(size_t) juce::jlimit (0, (int) kindList.size() - 1, w->getComboBoxComponent ("kind")->getSelectedItemIndex())];
+        const int kindIndex = w->getComboBoxComponent ("kind")->getSelectedItemIndex();
+        if (kindIndex == 0)
+        {
+            // the guitar pair: mic on the vocal input, pickup on the other one
+            const int micIn = Theme::vocalInput(), pickupIn = micIn == 0 ? 1 : 0;
+            spasix::TrackSetup mic, pk;
+            mic.name = "Guitar - mic"; mic.inputChannel = micIn; mic.source = spasix::SourceType::AcousticGuitarMic; mic.colour = 0xffd4a537;
+            pk.name = "Guitar - pickup"; pk.inputChannel = pickupIn; pk.source = spasix::SourceType::AcousticGuitarDI; pk.colour = 0xfff08c2e;
+            beginLayerTracks ({ mic, pk }, "GUITAR ON MIC + PICKUP");
+            resized();
+            return;
+        }
+        const auto kind = kindList[(size_t) juce::jlimit (0, (int) kindList.size() - 1, kindIndex)];
         const int pickedInput = juce::jmax (0, w->getComboBoxComponent ("input")->getSelectedItemIndex());
         const int input = pickedInput == instrumentItem ? AudioEngine::instrumentInput : pickedInput;
         auto name = w->getTextEditorContents ("name").trim();
@@ -960,6 +974,24 @@ void RecordPage::startLayering()
         beginLayer (kind, input, name);
         if (input == AudioEngine::instrumentInput && ! instruments.isVisible()) { instruments.setVisible (true); resized(); }
     }), true);
+}
+
+void RecordPage::beginLayerTracks (const std::vector<spasix::TrackSetup>& tracks, const juce::String& what)
+{
+    // several new lanes on this take at once (e.g. one guitar on its mic and its pickup)
+    if (! sessionBeforeLayer) sessionBeforeLayer = engine.getSession();
+    auto s = engine.getSession();
+    s.tracks = tracks;
+    s.bleedCancel = false;
+    engine.setSession (s, true);
+    const int sel = engine.getSelectedTake();
+    if (sel >= 0 && sel < engine.getTakes().size() && ! engine.getTakes()[sel].trackFiles.isEmpty())
+    {
+        engine.addToSession (sel);
+        engine.setLayerMode (true);
+    }
+    stateLabel.setText ("ADDING " + what + " - press REC (you hear the tracks already there)", juce::dontSendNotification);
+    resized();
 }
 
 void RecordPage::beginLayer (spasix::SourceType kind, int input, const juce::String& name, juce::uint32 colour)
@@ -1122,6 +1154,9 @@ void RecordPage::addTrack()
 
     std::vector<spasix::SourceType> kindList;
     juce::StringArray kinds;
+    // first: the same guitar on the studio mic AND the pickup - two lanes of one guitar, recorded together
+    kinds.add ("Guitar on mic + pickup  (the same guitar, 2 lines)");
+    kindList.push_back (spasix::SourceType::AcousticGuitarMic);   // marker for the pair (index 0)
     for (auto o : spasix::allSourceTypes)
         if (o != spasix::SourceType::OneMicCombined && o != spasix::SourceType::PhoneOrLaptopMic)
         {
@@ -1189,7 +1224,7 @@ void RecordPage::addTrack()
             {
                 in->setSelectedItemIndex (best, juce::dontSendNotification);
                 if (kind != nullptr && kind->getSelectedItemIndex() == 0)
-                    for (size_t k = 0; k < kindList.size(); ++k) if (kindList[k] == bestKind) { kind->setSelectedItemIndex ((int) k, juce::dontSendNotification); break; }
+                    for (size_t k = 1; k < kindList.size(); ++k) if (kindList[k] == bestKind) { kind->setSelectedItemIndex ((int) k, juce::dontSendNotification); break; }
             }
         };
         poll->startTimer (150);
@@ -1199,7 +1234,27 @@ void RecordPage::addTrack()
     {
         juce::MessageManager::callAsync ([this] { scanWatcher.reset(); });
         if (r != 1) return;
-        const auto kind = kindList[(size_t) juce::jlimit (0, (int) kindList.size() - 1, w->getComboBoxComponent ("kind")->getSelectedItemIndex())];
+        const int kindIndex = w->getComboBoxComponent ("kind")->getSelectedItemIndex();
+        if (kindIndex == 0)
+        {
+            // the guitar pair: mic on the vocal input, pickup on the other one
+            const int micIn = Theme::vocalInput(), pickupIn = micIn == 0 ? 1 : 0;
+            spasix::TrackSetup mic, pk;
+            mic.name = "Guitar - mic"; mic.inputChannel = micIn; mic.source = spasix::SourceType::AcousticGuitarMic; mic.colour = 0xffd4a537;
+            pk.name = "Guitar - pickup"; pk.inputChannel = pickupIn; pk.source = spasix::SourceType::AcousticGuitarDI; pk.colour = 0xfff08c2e;
+            if (onTake) beginLayerTracks ({ mic, pk }, "GUITAR ON MIC + PICKUP");
+            else
+            {
+                auto s2 = engine.getSession();
+                s2.tracks.push_back (mic); s2.tracks.push_back (pk);
+                if (s2.tracks.size() > 2) s2.mode = spasix::RecordingMode::Band;
+                engine.setSession (s2, true);
+                stateLabel.setText ("ADDED THE GUITAR ON MIC + PICKUP - press REC to record", juce::dontSendNotification);
+            }
+            resized();
+            return;
+        }
+        const auto kind = kindList[(size_t) juce::jlimit (0, (int) kindList.size() - 1, kindIndex)];
         const int picked = juce::jmax (0, w->getComboBoxComponent ("input")->getSelectedItemIndex());
         const int input = picked == instrumentItem ? AudioEngine::instrumentInput : picked;
         auto name = w->getTextEditorContents ("name").trim();
@@ -1231,4 +1286,16 @@ void RecordPage::addTrack()
         if (input == AudioEngine::instrumentInput && ! instruments.isVisible()) instruments.setVisible (true);
         resized();
     }), true);
+}
+
+void RecordPage::paintOverChildren (juce::Graphics& g)
+{
+    // the tempo number is a field you type into: a gold box around it says so
+    if (bpm.isVisible())
+    {
+        auto b = bpm.getBounds().toFloat();
+        auto box = juce::Rectangle<float> (b.getX() + 10.0f, b.getBottom() - 18.0f - 26.0f, b.getWidth() - 20.0f, 24.0f);
+        g.setColour (Theme::gold.withAlpha (0.8f));
+        g.drawRoundedRectangle (box, 6.0f, 1.4f);
+    }
 }
