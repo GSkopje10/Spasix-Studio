@@ -961,7 +961,7 @@ juce::String SoundPage::nameOf (TrackRef r) const
         return "Track " + juce::String (r.track + 1);
     }
     const auto stems = engine.getStems();
-    return r.stem < (int) stems.size() ? stems[(size_t) r.stem].name : juce::String();
+    return r.stem >= 0 && r.stem < (int) stems.size() ? stems[(size_t) r.stem].name : juce::String();   // nothing picked (-1): no name - it crashed here
 }
 
 SourceType SoundPage::sourceOf (TrackRef r) const
@@ -1930,7 +1930,8 @@ void SoundPage::requestSuggestions()
 
 void SoundPage::showSuggestions (const std::vector<std::pair<juce::String, int>>& top)
 {
-    if (top.empty()) { suggestLabel.setText ({}, juce::dontSendNotification); for (auto& b : suggestButtons) b.setVisible (false); return; }
+    // nothing picked any more (the take or tab changed while the AI was listening): nothing to suggest
+    if (top.empty() || (selected.track < 0 && selected.stem < 0)) { suggestLabel.setText ({}, juce::dontSendNotification); for (auto& b : suggestButtons) b.setVisible (false); return; }
     suggestLabel.setText ("AI SUGGESTS FOR " + nameOf (selected).toUpperCase() + ":", juce::dontSendNotification);
     for (size_t i = 0; i < suggestButtons.size(); ++i)
     {
