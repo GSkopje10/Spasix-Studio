@@ -426,6 +426,7 @@ juce::String AudioEngine::autoSetup()
     }
     if (err.isNotEmpty()) return "Could not open " + bestDevice + ": " + err;
 
+    if (outputOnOtherClock()) setOutputDevice (deviceManager.getAudioDeviceSetup().outputDeviceName);   // one clock for the recording
     juce::String msg = "Connected: " + bestDevice;
     if (keepHeadphones && ! bestType.containsIgnoreCase ("ASIO"))
     {
@@ -564,6 +565,7 @@ juce::String AudioEngine::setInputDevice (const juce::String& name)
         const auto out = bridge.getDeviceName();
         if (auto* type = deviceManager.getCurrentDeviceTypeObject()) err = bridge.open (*type, out, sampleRate);
     }
+    if (err.isEmpty() && outputOnOtherClock()) err = setOutputDevice (setup.outputDeviceName);   // one clock for the recording
     return err;
 }
 
@@ -640,12 +642,19 @@ juce::String AudioEngine::setOutputDevice (const juce::String& name)
             }
     }
 
-    // 1) the simple case: one device pair at one sample rate
+    // 1) the simple case: input and output on ONE piece of hardware (one clock), e.g. the Scarlett's inputs + its
+    //    headphone out. Two different devices (Scarlett in + Bluetooth / laptop out) run on two clocks that drift
+    //    apart: opened as one pair, Windows drops or repeats a sample every few seconds - IN THE RECORDING (a small
+    //    crack every ~5 s). Those always go through the bridge: the recording stays on the Scarlett's own clock.
     bridge.close();
-    setup.outputDeviceName = name;
-    setup.useDefaultOutputChannels = true;
-    setup.sampleRate = 0;
-    auto err = deviceManager.setAudioDeviceSetup (setup, true);
+    juce::String err = "two clocks";
+    if (sameHardware (setup.inputDeviceName, name) || setup.inputDeviceName.isEmpty())
+    {
+        setup.outputDeviceName = name;
+        setup.useDefaultOutputChannels = true;
+        setup.sampleRate = 0;
+        err = deviceManager.setAudioDeviceSetup (setup, true);
+    }
 
     // 2) different clocks / sample rates (Scarlett at 48 kHz + Bluetooth at 44.1 kHz): keep recording
     //    from the input device and play through a resampling bridge on the output device
@@ -673,6 +682,23 @@ void AudioEngine::startLatencyTest (int clicks, double intervalSec)
     position = 0;
     state = State::Calibrating;
     sendChangeMessage();
+}
+
+bool AudioEngine::sameHardware (const juce::String& a, const juce::String& b)
+{
+    // Windows names both ends of one interface "Analogue 1 + 2 (Focusrite USB Audio)" / "Speakers (Focusrite USB Audio)"
+    auto box = [] (const juce::String& n) { return n.containsChar ('(') ? n.fromLastOccurrenceOf ("(", false, false).upToLastOccurrenceOf (")", false, false).trim() : n.trim(); };
+    if (a == b) return true;
+    const auto x = box (a), y = box (b);
+    return x.isNotEmpty() && x.equalsIgnoreCase (y);
+}
+
+bool AudioEngine::outputOnOtherClock() const
+{
+    if (bridge.isOpen()) return false;
+    if (deviceManager.getCurrentAudioDeviceType().containsIgnoreCase ("ASIO")) return false;
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    return setup.inputDeviceName.isNotEmpty() && setup.outputDeviceName.isNotEmpty() && ! sameHardware (setup.inputDeviceName, setup.outputDeviceName);
 }
 
 juce::String AudioEngine::deviceKey() const

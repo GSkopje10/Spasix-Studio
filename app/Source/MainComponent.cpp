@@ -327,6 +327,9 @@ MainComponent::MainComponent()
     // listening through the Scarlett on Windows Audio: its ASIO driver is better in every way (exact delay, lowest latency)
     if (AudioEngine::isFocusriteName (engine.getOutputDeviceName()) && ! engine.getDeviceManager().getCurrentAudioDeviceType().containsIgnoreCase ("ASIO"))
         engine.switchToAsio();
+    // listening on other hardware than the one you record from (Bluetooth / laptop): through the bridge, so the
+    // recording keeps the interface's own clock (opened as one pair it cracked every ~5 s)
+    if (engine.outputOnOtherClock()) engine.setOutputDevice (engine.getOutputDeviceName());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
     engine.setLearnedSyncMs ((float) props().getDoubleValue ("learnedSyncMs", 0.0));
     engine.setRoundTripMs ((float) props().getDoubleValue ("roundTripMs", -1.0), props().getValue ("roundTripKey"));   // the measured recording delay   // what the automatic sync learned about this computer

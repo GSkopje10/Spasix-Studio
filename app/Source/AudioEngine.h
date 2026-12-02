@@ -171,6 +171,10 @@ public:
     void setRoundTripMs (float ms, const juce::String& key) { roundTripMs = ms; roundTripKey = key; }
     /** Which driver, devices, rate and buffer are in use: a measured delay only holds for this combination. */
     juce::String deviceKey() const;
+    /** One interface's two ends ("Analogue 1 + 2 (Focusrite USB Audio)" / "Speakers (Focusrite USB Audio)"). */
+    static bool sameHardware (const juce::String& a, const juce::String& b);
+    /** Recording from one device while listening on another, opened as one pair: two clocks - cracks in the takes. */
+    bool outputOnOtherClock() const;
     /** The Focusrite's own ASIO driver (exact delay, lowest latency - what Cubase uses), when it is installed and you
         listen through the interface. "" = now on ASIO; otherwise why not (nothing changes then). */
     juce::String switchToAsio();

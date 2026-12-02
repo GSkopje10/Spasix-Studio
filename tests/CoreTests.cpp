@@ -568,6 +568,29 @@ int main()
         }
     });
 
+    test ("repair never 'fills' a real quiet moment: a guitar note stopped by hand, the next 20 ms later (it cracked)", []
+    {
+        const double fs = 48000.0;
+        std::mt19937 rng (5);
+        std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+        std::vector<float> x ((size_t) (fs * 6), 0.0f);
+        for (auto& v : x) v = 0.0003f * uni (rng);   // the room: about -70 dBFS
+        // fingerpicked notes, each one damped abruptly; 20 ms of near-quiet before the next
+        for (double t = 0.3; t < 5.5; t += 0.42)
+        {
+            const int a = (int) (t * fs), len = (int) (fs * 0.4);
+            for (int i = 0; i < len && a + i < (int) x.size(); ++i)
+                x[(size_t) (a + i)] += 0.25f * (float) std::exp (-i / (fs * 0.3)) * (float) std::sin (2 * M_PI * 196.0 * i / fs);
+        }
+        const auto orig = x;
+        const auto rep = repairTrack (x, fs, 0.0f);   // strength 0: no noise reduction, only the repairs
+        float worst = 0;
+        for (size_t i = 1; i < x.size(); ++i) worst = std::max (worst, std::abs ((x[i] - x[i - 1]) - (orig[i] - orig[i - 1])));
+        std::printf ("    gaps 'fixed' %d, biggest new step %.4f\n", rep.gapsFixed, worst);
+        CHECK (rep.gapsFixed == 0);
+        CHECK (worst < 0.01f);
+    });
+
     test ("repair removes hiss, a click and a dropout but keeps the music", []
     {
         // a phrase: tone bursts with pauses, steady hiss underneath

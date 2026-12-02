@@ -137,7 +137,9 @@ namespace
         return fixed;
     }
 
-    /** The signal vanishing for a moment between two loud parts: fill it with the audio just before it. */
+    /** The signal vanishing for a moment between two loud parts: fill it with the audio just before it.
+        Only a REAL dropout counts: the sound falls to (almost) digital silence, far below any room or string noise.
+        A note you stop with your hand and the next one 20 ms later is music - it once got "filled" and cracked. */
     int fixGaps (std::vector<float>& x, double fs)
     {
         const int n = (int) x.size();
@@ -161,16 +163,20 @@ namespace
             while (g < frames && e[(size_t) g] < before - 24.0f && g - f < 60) ++g;
             const int len = g - f;
             if (g >= frames || len < 2 || len >= 60) { f = g; continue; }
+            float deepest = -200.0f; for (int k = f; k < g; ++k) deepest = std::max (deepest, e[(size_t) k]);
+            if (deepest > -75.0f) { f = g; continue; }   // room / string noise is still there: a real quiet moment, not missing audio
             const float after = std::max ({ e[(size_t) g], e[(size_t) std::min (frames - 1, g + 1)], e[(size_t) std::min (frames - 1, g + 2)] });
             if (after < before - 12.0f) { f = g; continue; }   // a real stop (end of a phrase), not a dropout
             // fill: repeat the audio just before the gap, crossfaded into what comes after
             const int s0 = f * hop, s1 = g * hop, L = s1 - s0;
             if (s0 - L < 0 || s1 + 64 >= n) { f = g; continue; }
+            const int fadeIn = std::min (32, L / 4);   // into the fill smoothly too (no step where it starts)
             for (int i = 0; i < L; ++i)
             {
                 const float t = (float) i / (float) L;
+                const float in = i < fadeIn ? (float) (i + 1) / (float) (fadeIn + 1) : 1.0f;
                 const float src = x[(size_t) (s0 - L + i)];
-                x[(size_t) (s0 + i)] = src * (1.0f - t * t) + x[(size_t) (s0 + i)] * (t * t);
+                x[(size_t) (s0 + i)] = in * (src * (1.0f - t * t) + x[(size_t) (s0 + i)] * (t * t)) + (1.0f - in) * x[(size_t) (s0 + i)];
             }
             ++fixed;
             f = g;
