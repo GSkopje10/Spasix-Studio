@@ -8,6 +8,7 @@
 #include "spasix/Tonal.h"
 #include "spasix/Spectrum.h"
 #include "spasix/Detect.h"
+#include "spasix/Recipe.h"
 #include "MixAssistant.h"
 #include "Automation.h"
 #include "Styles.h"
@@ -187,6 +188,36 @@ private:
             onMessageThread ([this, number] { engine.reloadTake (number); });
             done.add ("Clean-up: " + cleaned.upToFirstOccurrenceOf ("\n", false, false));
 
+            // ---- 2b. the same guitar on a mic and a pickup: lined up to the sample (the mic hears it a few ms later -
+            //          played together the two thinned each other; lined up, the guitar is full)
+            ti = indexOf (number);
+            if (ti < 0) return "Stopped - the take is gone.";
+            {
+                const auto tk = engine.getTakes()[ti];
+                int micT = -1, pkT = -1;
+                for (int t = 0; t < tk.trackFiles.size() && t < tk.sources.size(); ++t)
+                {
+                    if (tk.sources[t] == (int) S::AcousticGuitarMic && micT < 0) micT = t;
+                    if (tk.sources[t] == (int) S::AcousticGuitarDI && pkT < 0) pkT = t;
+                }
+                if (micT >= 0 && pkT >= 0 && ! tk.trackFiles[pkT].getSiblingFile ("Before sync").getChildFile (tk.trackFiles[pkT].getFileName()).existsAsFile())
+                {
+                    double fs = 48000.0;
+                    const auto mx = readMono (tk.trackFiles[micT], fs), px = readMono (tk.trackFiles[pkT], fs);
+                    const int lag = spasix::micPickupLag (mx, px, fs);
+                    if (lag >= (int) (fs * 0.0005))   // half a millisecond or more: worth it
+                    {
+                        bool ok = false;
+                        onMessageThread ([this, ti, pkT, lag, &ok] { engine.stop(); ok = engine.delayTrack (ti, pkT, lag); });
+                        if (ok)
+                        {
+                            onMessageThread ([this, number] { engine.reloadTake (number); });
+                            done.add ("Guitar mic and pickup lined up: the mic heard it " + juce::String (lag * 1000.0 / fs, 1) + " ms later (fuller guitar)");
+                        }
+                    }
+                }
+            }
+
             // ---- 3 + 4. presets fitted to each recording, and levels
             ti = indexOf (number);
             if (ti < 0) return "Stopped - the take is gone.";
@@ -236,6 +267,27 @@ private:
                 if (source == S::AcousticGuitarMic && guitarPair)
                     for (const auto& p : spasix::presetLibrary()) if (juce::String (p.name) == "Real Acoustic Guitar") preset = &p;
                 auto s = preset != nullptr ? preset->settings : spasix::ChannelSettings();
+                // the vocal mic between phrases: it only hears the guitar there - it rests 6 dB down (fast open, slow close)
+                if (source == S::Vocal)
+                    for (int g = 0; g < tracks; ++g)
+                        if (g != t && g < take.sources.size() && spasix::isGuitar ((S) take.sources[g]))
+                        {
+                            double gfs = fs;
+                            const auto gx = readMono (take.trackFiles[g], gfs);
+                            const float thr = spasix::micRestThresholdDb (x, gx, fs);
+                            if (thr > -150.0f)
+                            {
+                                spasix::ModuleSettings rest;
+                                rest.type = spasix::ModuleType::Gate;
+                                rest.label = "Mic rest (AI)";
+                                rest.gate.thresholdDb = thr + 3.0f;   // the gate listens to peaks, the threshold was measured as RMS
+                                rest.gate.rangeDb = 6.0f; rest.gate.attackMs = 5.0f; rest.gate.holdMs = 600.0f; rest.gate.releaseMs = 1200.0f;
+                                rest.gate.hysteresisDb = 3.0f;
+                                s.inserts.insert (s.inserts.begin(), rest);
+                                done.add ("Mic rest on " + name + ": between phrases the mic only hears the guitar - it rests 6 dB down there");
+                            }
+                            break;
+                        }
                 // the 'Depth' presets were tuned by ear on your own sessions (EQ, de-esser, hall): the old per-track fit pulled
                 // their presence and air down by up to 9 dB and halved the hall - they keep their sound, and the tone match
                 // of the whole mix (4c) adapts them to a new guitar, mic or room instead
@@ -297,6 +349,7 @@ private:
                     if ((spasix::SourceType) tk.sources[t] == spasix::SourceType::Vocal && ! engine.hasAutomation (t, AutoParam::Volume))
                     {
                         const auto msg = Automation::rideVocal (engine, t, 5.0f);   // live sessions: you move closer / further - up to 5 dB
+                        lastRideTrack = t;
                         if (msg.startsWith ("Vocal ride")) rode.add (t < tk.trackNames.size() ? tk.trackNames[t] : juce::String ("vocal"));
                     }
             });
@@ -344,6 +397,45 @@ private:
         {
             const auto note = balanceVoice (indexOf (number), 4.5f);
             if (note.isNotEmpty()) done.add (note);
+        }
+
+        // ---- 4e. the song leveler: quiet sections up, loud ones down over seconds (up to 6 dB) - written as volume
+        //          automation on the tracks, so you see it and can change it (Mix > Automation)
+        if (! progress (0.719f, "Song leveler: even levels from start to end...")) return "Stopped.";
+        {
+            const int li = indexOf (number);
+            const auto mix = engine.renderMix (li);
+            if (mix.getNumSamples() > (int) (engine.getSampleRate() * 8.0))
+            {
+                std::vector<float> mono ((size_t) mix.getNumSamples());
+                for (int i = 0; i < mix.getNumSamples(); ++i) mono[(size_t) i] = 0.5f * (mix.getSample (0, i) + mix.getSample (mix.getNumChannels() > 1 ? 1 : 0, i));
+                const auto curve = spasix::songLevelerCurve (mono, engine.getSampleRate(), 6.0f, 0.7f);
+                float lo = 0, hi = 0; for (auto& c : curve) { lo = juce::jmin (lo, c.second); hi = juce::jmax (hi, c.second); }
+                if (! curve.empty() && (hi - lo) > 1.0f)
+                {
+                    const auto tk = engine.getTakes()[li];
+                    const int n = juce::jmin ((int) AudioEngine::maxTracks, tk.trackFiles.size());
+                    int applied = 0;
+                    onMessageThread ([this, n, curve, &applied]
+                    {
+                        for (int t = 0; t < n; ++t)
+                        {
+                            const auto before = engine.getAutomation (t, AutoParam::Volume);
+                            const bool vocalRide = ! before.empty() && before.size() > 4 && t == lastRideTrack;
+                            if (! before.empty() && ! vocalRide) continue;   // your own automation (or the leveler from before) stays
+                            std::vector<AutoPoint> pts;
+                            for (auto& [time, gain] : curve)
+                                pts.push_back ({ time, juce::jlimit (-40.0f, 12.0f, automationAt (before, time, 0.0f) + gain) });
+                            engine.setAutomation (t, AutoParam::Volume, pts);
+                            ++applied;
+                        }
+                        engine.setAutomationOn (true);
+                    });
+                    if (applied > 0)
+                        done.add ("Song leveler: quiet parts up to " + juce::String (hi, 1) + " dB, loud parts down to " + juce::String (lo, 1)
+                                  + " dB - even from start to end (Mix > Automation)");
+                }
+            }
         }
 
         // ---- 5. master
@@ -539,6 +631,7 @@ public:
 
 private:
     AudioEngine& engine;
+    int lastRideTrack = -1;   // the lead vocal the ride was just written on (the leveler adds to it)
     BusyOverlay& overlay;
     bool busy = false;
 };

@@ -303,6 +303,8 @@ public:
     /** Your own colour for a track of a take (0 = back to the instrument's colour). */
     void setTrackColour (int takeIndex, int track, juce::Colour c);
     void setTrackNotes (int takeIndex, int track, const juce::String& text);
+    /** Moves a track's recording later by `samples` (the file as recorded is kept in 'Before sync'). */
+    bool delayTrack (int takeIndex, int track, int samples);
     /** Your name for a take ("Final vocal", "Warm-up"...), shown next to its number. */
     void renameTake (int takeIndex, const juce::String& title);
     /** Who is recording and in which session: stamped on every new take, shown in the Library. */

@@ -4137,6 +4137,35 @@ void AudioEngine::setTrackColour (int takeIndex, int track, juce::Colour c)
     sendChangeMessage();
 }
 
+bool AudioEngine::delayTrack (int takeIndex, int track, int samples)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size() || track < 0 || track >= takes[takeIndex].trackFiles.size() || samples == 0) return false;
+    const auto f = takes[takeIndex].trackFiles[track];
+    std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (f) };
+    if (rd == nullptr) return false;
+    const int chans = (int) rd->numChannels, n = (int) rd->lengthInSamples;
+    const double rate = rd->sampleRate;
+    juce::AudioBuffer<float> b (chans, n);
+    rd->read (&b, 0, n, 0, true, true);
+    rd.reset();
+    const auto keep = f.getParentDirectory().getChildFile ("Before sync").getChildFile (f.getFileName());
+    keep.getParentDirectory().createDirectory();
+    if (! keep.existsAsFile() && ! f.copyFileTo (keep)) return false;   // never changed without its original kept
+    for (int c = 0; c < chans; ++c)
+    {
+        std::vector<float> x (b.getReadPointer (c), b.getReadPointer (c) + n);
+        spasix::shiftEarlier (x, -(long long) samples);
+        b.copyFrom (c, 0, x.data(), n);
+    }
+    juce::WavAudioFormat wav;
+    const auto tmp = f.getSiblingFile (f.getFileNameWithoutExtension() + ".align.tmp");
+    {
+        auto w = makeWriter (wav, tmp, rate, chans, 24);
+        if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, n)) { tmp.deleteFile(); return false; }
+    }
+    return tmp.moveFileTo (f);
+}
+
 void AudioEngine::renameTake (int takeIndex, const juce::String& title)
 {
     if (takeIndex < 0 || takeIndex >= takes.size()) return;

@@ -19,6 +19,7 @@
 #include "spasix/Biquad.h"
 #include "spasix/Repair.h"
 #include "spasix/Sync.h"
+#include "spasix/Recipe.h"
 #include "spasix/ToneMatch.h"
 #include "spasix/Instruments.h"
 #include "spasix/Detect.h"
@@ -589,6 +590,36 @@ int main()
         std::printf ("    gaps 'fixed' %d, biggest new step %.4f\n", rep.gapsFixed, worst);
         CHECK (rep.gapsFixed == 0);
         CHECK (worst < 0.01f);
+    });
+
+    test ("Claude's recipe: mic + pickup line-up, song leveler, mic rest threshold", []
+    {
+        const double fs = 48000.0;
+        std::mt19937 rng (3);
+        std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+        const int n = (int) (fs * 30);
+        // a guitar on the pickup, the same guitar 5.7 ms later on the mic (with room and a different tone)
+        std::vector<float> pk ((size_t) n), mic ((size_t) n);
+        float lp = 0;
+        for (int i = 0; i < n; ++i) { lp += 0.2f * (uni (rng) - lp); pk[(size_t) i] = 0.3f * lp * (float) (0.6 + 0.4 * std::sin (i / fs * 7.0)); }
+        for (int i = 0; i < n; ++i) mic[(size_t) i] = (i >= 275 ? 0.7f * pk[(size_t) (i - 275)] : 0.0f) + 0.01f * uni (rng);
+        const int lag = micPickupLag (mic, pk, fs);
+        std::printf ("    mic later by %d samples (%.2f ms)\n", lag, lag * 1000.0 / fs);
+        CHECK (std::abs (lag - 275) <= 2);
+        // a song with a quiet verse (10 s) and a loud chorus: the leveler lifts the verse, lowers the chorus
+        std::vector<float> song ((size_t) n);
+        for (int i = 0; i < n; ++i) song[(size_t) i] = (i < (int) (fs * 15) ? 0.05f : 0.3f) * uni (rng);
+        const auto curve = songLevelerCurve (song, fs);
+        float verse = 0, chorus = 0;
+        for (auto& [t, g] : curve) { if (t > 3 && t < 10) verse = std::max (verse, g); if (t > 20 && t < 27) chorus = std::min (chorus, g); }
+        std::printf ("    leveler: verse %+.1f dB, chorus %+.1f dB\n", verse, chorus);
+        CHECK (verse > 2.0f && chorus < 0.0f && verse <= 6.0f);
+        // the vocal mic: guitar bleed all the time, singing half the time - the threshold sits between them
+        std::vector<float> voc ((size_t) n);
+        for (int i = 0; i < n; ++i) voc[(size_t) i] = 0.3f * pk[(size_t) i] * 0.15f + (((i / (int) fs) % 2) == 0 ? 0.2f * (float) std::sin (2 * M_PI * 220.0 * i / fs) : 0.0f);
+        const float thr = micRestThresholdDb (voc, pk, fs);
+        std::printf ("    mic rest opens above %.1f dB\n", thr);
+        CHECK (thr > -55.0f && thr < -25.0f);   // between the bleed (about -60) and the singing (-17)
     });
 
     test ("a dropout on EVERY input at once is filled; a note stopped on one instrument is not", []

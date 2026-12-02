@@ -257,6 +257,28 @@ MainComponent::MainComponent()
     juce::Timer::callAfterDelay (4000, [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->checkForUpdate (false); });
     // after an update: what's new, once
     CrashReport::context() << "  |  audio in: " << engine.getInputDeviceName() << "  |  out: " << engine.getOutputDeviceName();
+    // tests only: "Song|take number|out.wav" - the AI Producer makes that take, the master is copied out, SpasiX quits
+    if (const auto tp = juce::SystemStats::getEnvironmentVariable ("SPASIX_TEST_PRODUCE", {}); tp.isNotEmpty())
+        juce::Timer::callAfterDelay (2500, [safe = juce::Component::SafePointer<MainComponent> (this), tp]
+        {
+            if (safe == nullptr) return;
+            const auto parts = juce::StringArray::fromTokens (tp, "|", "");
+            if (parts.size() < 3) return;
+            safe->setMode (Mode::Record);
+            if (safe->guide != nullptr) safe->guide->setVisible (false);
+            safe->engine.setSongName (parts[0]);
+            for (int i = 0; i < safe->engine.getTakes().size(); ++i) if (safe->engine.getTakes()[i].number == parts[1].getIntValue()) safe->engine.selectTake (i);
+            const auto out = juce::File (parts[2]);
+            safe->producer.run (true, {}, [safe, out, song = parts[0], number = parts[1]] (const juce::String& report)
+            {
+                out.getSiblingFile (out.getFileNameWithoutExtension() + ".report.txt").replaceWithText (report);
+                juce::File best;
+                for (auto& f : Library::masteredDir().findChildFiles (juce::File::findFiles, false, "*.wav"))
+                    if (f.getFileName().startsWith (song + " - Take " + number + " (master)") && (best == juce::File() || f.getLastModificationTime() > best.getLastModificationTime())) best = f;
+                if (best.existsAsFile()) best.copyFileTo (out);
+                juce::JUCEApplication::getInstance()->systemRequestedQuit();
+            });
+        });
     if (juce::SystemStats::getEnvironmentVariable ("SPASIX_TEST_CRASH", {}) == "1")   // tests only: prove the crash report works
         juce::Timer::callAfterDelay (4000, [] { CrashReport::step ("test crash"); volatile int* p = nullptr; *p = 1; });
     // SpasiX closed by a crash (or was cut off) last time: rescue recordings, offer to pick up where you were
