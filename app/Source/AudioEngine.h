@@ -446,6 +446,13 @@ public:
     bool canUndoEdit() const;
     bool canRedoEdit() const                  { return ! redoEdits.empty(); }
     void undoEdit();
+    /** Deleting is never final: a take / track moves to the song's "Recently deleted"; undoDelete() puts the last one back. */
+    void deleteTake (int takeIndex);
+    bool undoDelete();
+    bool canUndoDelete() const { return ! trash.empty(); }
+    /** Ctrl+Z: undoes the last thing - a deletion or a timeline edit. */
+    bool undoLast();
+    juce::File trashFolder() const;
     void redoEdit();
     /** Applies a take's edits to one buffer (trackIndex -1 = an AI part / stem). */
     static void applyEdits (juce::AudioBuffer<float>& b, double fs, const std::vector<TimelineEdit>& edits, int trackIndex);
@@ -689,6 +696,9 @@ private:
 
     // recording
     std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, maxTracks> writers;
+    struct Deleted { juce::File from, to; int takeNumber = 0, track = 0, source = 0; juce::String name; bool wholeTake = false; double atMs = 0; };
+    std::vector<Deleted> trash;
+    double lastEditMs = 0;
     juce::String syncNote;
     std::atomic<float> learnedSyncMs { 0.0f };
     juce::File colabFolder;

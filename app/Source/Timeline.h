@@ -81,6 +81,7 @@ private:
     double selA = -1, selB = -1, downT = 0;
     bool selecting = false, editable = false;
     bool moving = false;          // dragging a selected part of one track to a new place
+    bool scrubbing = false;       // dragging the playhead
     double moveOffset = 0;
     int selTrack = -1;                          // the lane a selection started on (Silence works on that track)
     int selectedRow = -1;                       // the track you clicked (highlighted)

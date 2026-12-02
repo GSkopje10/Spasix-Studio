@@ -376,6 +376,18 @@ void Timeline::paint (juce::Graphics& g)
     const double bpm = engine.getSession().bpm;
     g.setColour (Theme::panelHi);
     g.fillRect (ruler.withTrimmedLeft (headerW));
+    {
+        // where you are: always visible, big, from the beginning of the take
+        const bool rec = st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn;
+        auto clock = ruler.withWidth ((float) headerW).reduced (4.0f, 1.0f);
+        g.setColour ((rec ? Theme::red : Theme::gold).withAlpha (0.16f));
+        g.fillRoundedRectangle (clock, 6.0f);
+        g.setColour (rec ? Theme::red : Theme::text);
+        g.setFont (Theme::font (14.0f, true));
+        auto tenths = [] (double sec) { const int m = (int) (sec / 60.0); const double r = sec - m * 60.0;
+                                        return juce::String (m) + ":" + juce::String (r, 1).paddedLeft ('0', 4); };
+        g.drawText (tenths (pos) + "  /  " + tenths (lengthSec()), clock, juce::Justification::centred);
+    }
     g.setFont (Theme::font (11.0f, true));
     if (bpm > 0)
     {
@@ -585,8 +597,10 @@ void Timeline::paint (juce::Graphics& g)
 
 void Timeline::seekFrom (const juce::MouseEvent& e)
 {
-    if (! laneArea.contains (e.position.withY (laneArea.getCentreY()))) return;
-    engine.setPositionSec (juce::jmax (0.0, timeForX (e.position.x)));
+    if (e.position.x < laneArea.getX() - 12.0f || e.position.x > laneArea.getRight() + 12.0f) return;
+    double t = juce::jlimit (0.0, lengthSec(), timeForX (e.position.x));
+    if (t < visibleLen() * 0.012) t = 0.0;
+    engine.setPositionSec (t);
 }
 
 void Timeline::mouseDown (const juce::MouseEvent& e)
@@ -596,7 +610,16 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     if (e.position.y < laneArea.getY() - rulerH) return;   // the edit bar (its buttons handle themselves)
     if (e.position.x >= headerW)
     {
+        // the gold playhead can be grabbed and dragged anywhere, right back to 0:00
+        const float phX = xForTime (engine.getPositionSec(), laneArea);
+        if (std::abs (e.position.x - phX) <= 9.0f && engine.getState() != AudioEngine::State::Recording)
+        {
+            scrubbing = true;
+            engine.setPositionSec (juce::jmax (0.0, timeForX (e.position.x)));
+            return;
+        }
         downT = juce::jmax (0.0, timeForX (e.position.x));
+        if (downT < visibleLen() * 0.012) downT = 0.0;   // a click right at the start is the start
         selecting = false;
         // which lane? (on the ruler = every track)
         selTrack = -1;
@@ -629,7 +652,7 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     {
         const int take = engine.getSelectedTake();
         const auto ref = r;
-        Theme::confirm ("Delete " + r.name + "?", "This removes the recording / part from your computer. It can't be undone.", "Delete",
+        Theme::confirm ("Delete " + r.name + "?", "It moves to 'Recently deleted' - Ctrl+Z (Undo) brings it back.", "Delete",
                         [this, take, ref]
                         {
                             if (ref.track >= 0) engine.deleteTrack (take, ref.track);
@@ -660,6 +683,14 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
 void Timeline::mouseDrag (const juce::MouseEvent& e)
 {
     if (compact) { seekFrom (e); return; }
+    if (scrubbing)
+    {
+        double t = juce::jlimit (0.0, lengthSec(), timeForX (e.position.x));
+        if (t < visibleLen() * 0.012) t = 0.0;
+        engine.setPositionSec (t);
+        repaint();
+        return;
+    }
     if (e.mouseDownPosition.x < headerW) return;
     if (! editable) { seekFrom (e); return; }
     if (! selecting && e.getDistanceFromDragStart() < 5) return;
@@ -679,6 +710,7 @@ void Timeline::mouseDrag (const juce::MouseEvent& e)
 
 void Timeline::mouseUp (const juce::MouseEvent& e)
 {
+    if (scrubbing) { scrubbing = false; return; }
     if (compact || ! editable || e.mouseDownPosition.x < headerW) return;
     if (moving)
     {
@@ -846,7 +878,7 @@ void Timeline::showTrackMenu (int i)
                 self.selectedRow = -1;
             }
             else
-                Theme::confirm ("Delete " + r.name + "?", "This removes the recording / part from your computer. It can't be undone.", "Delete",
+                Theme::confirm ("Delete " + r.name + "?", "It moves to 'Recently deleted' - Ctrl+Z (Undo) brings it back.", "Delete",
                                 [safe, take, r] { if (safe != nullptr) safe->engine.deleteTrack (take, r.track); });
         }
         self.repaint();
@@ -870,7 +902,7 @@ bool Timeline::keyPressed (const juce::KeyPress& k)
         repaint();
         return true;
     }
-    if (editable && k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { engine.undoEdit(); selA = selB = -1; return true; }
+    if (editable && k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { engine.undoLast(); selA = selB = -1; return true; }
     if (editable && k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { engine.redoEdit(); selA = selB = -1; return true; }
     return false;
 }

@@ -710,7 +710,7 @@ void PoolPage::deleteSong()
     if (r < 0 || r >= songs.size()) return;
     const auto f = songs[r];
     const bool isOpen = f.getFileName() == engine.getSongName();
-    Theme::confirm ("Delete '" + f.getFileName() + "'?", "Its takes and recordings will be removed from your computer.\nYour exports are KEPT: they stay in Documents > SpasiX Studio > Exports."
+    Theme::confirm ("Delete '" + f.getFileName() + "'?", "It moves to SpasiX Studio > Songs > .Recently deleted songs (nothing is lost).\nYour exports stay in Documents > SpasiX Studio > Exports."
                     + juce::String (isOpen ? "\n\nIt's the open song: SpasiX opens your other song (or a new empty one) first." : ""),
                     "Delete", [this, f, isOpen]
     {
@@ -737,7 +737,13 @@ void PoolPage::deleteSong()
             kept.getParentDirectory().createDirectory();
             if (! ex.moveFileTo (kept) && ! ex.copyDirectoryTo (kept)) return;   // never lose an export
         }
-        f.deleteRecursively();
+        {
+            // never really deleted: SpasiX Studio > Songs > .Recently deleted songs
+            auto bin = Library::songsRoot().getChildFile (".Recently deleted songs");
+            bin.createDirectory();
+            auto dest = bin.getChildFile (f.getFileName() + " - " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"));
+            if (! f.moveFileTo (dest) && ! (f.copyDirectoryTo (dest) && f.deleteRecursively())) return;
+        }
         refreshAll();
     });
 }
@@ -747,13 +753,10 @@ void PoolPage::deleteTake()
     const int sel = engine.getSelectedTake();
     if (sel < 0 || sel >= engine.getTakes().size()) return;
     const auto t = engine.getTakes()[sel];
-    Theme::confirm ("Delete Take " + juce::String (t.number) + "?", "The recording of this take will be removed from your computer. This can't be undone.\nAnything you already exported stays safe in Exports.",
-                    "Delete", [this, folder = t.folder]
+    Theme::confirm ("Delete Take " + juce::String (t.number) + "?", "It moves to 'Recently deleted' - press Ctrl+Z (Undo) to bring it back.\nIts dry originals always stay in Exports > Dry Original recordings.",
+                    "Delete", [this, sel]
     {
-        engine.stop();
-        folder.deleteRecursively();
-        engine.scanTakesOnDisk();
-        if (engine.getTakes().size() > 0) engine.selectTake (engine.getTakes().size() - 1);
+        engine.deleteTake (sel);
         refreshAll();
     });
 }

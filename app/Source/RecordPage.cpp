@@ -148,6 +148,12 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     songName.onFocusLost = songName.onReturnKey;
 
     bpm.onChange = [this] (double) { pushTempo(); };
+    // the tempo is typed in: a clear box under the knob - click, type 96, Enter
+    bpm.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 92, 26);
+    bpm.slider.setColour (juce::Slider::textBoxBackgroundColourId, Theme::panelHi);
+    bpm.slider.setColour (juce::Slider::textBoxOutlineColourId, Theme::gold);
+    bpm.slider.setColour (juce::Slider::textBoxTextColourId, Theme::text);
+    bpm.slider.setTooltip ("Tempo: turn the knob, or click the number and type it (e.g. 96) and press Enter.");
     clickToggle.onClick = [this] { engine.setClick (clickToggle.getToggleState()); pushTempo(); };
     countInToggle.setToggleState (engine.isCountInOn(), juce::dontSendNotification);
     countInToggle.onClick = [this] { engine.setCountIn (countInToggle.getToggleState()); };
@@ -818,7 +824,7 @@ void RecordPage::resized()
         auto colA = toggles.removeFromLeft (toggles.getWidth() * 9 / 20), colB = toggles;
         for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle }) { t->setBounds (colA.removeFromTop (26)); colA.removeFromTop (12); }
         for (auto* t : { &autoPresetToggle, &handsFreeToggle, &captureToggle }) { t->setBounds (colB.removeFromTop (26)); colB.removeFromTop (12); }
-        bpm.setBounds (c.removeFromLeft (110).withSizeKeepingCentre (104, 130));
+        bpm.setBounds (c.removeFromLeft (116).withSizeKeepingCentre (110, 140));
 
         auto transport = c;
         auto recArea = transport.removeFromLeft (150);

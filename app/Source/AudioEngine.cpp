@@ -1407,14 +1407,89 @@ void AudioEngine::deleteTrack (int takeIndex, int track)
     if (takeIndex < 0 || takeIndex >= takes.size()) return;
     auto t = takes[takeIndex];
     if (track < 0 || track >= t.trackFiles.size()) return;
-    if (t.trackFiles.size() == 1 && t.stems.empty()) { t.folder.deleteRecursively(); scanTakesOnDisk(); if (takes.size() > 0) selectTake (takes.size() - 1); return; }
-    t.trackFiles[track].deleteFile();
+    if (t.trackFiles.size() == 1 && t.stems.empty()) { deleteTake (takeIndex); return; }
+    // never really deleted: it moves to "Recently deleted" and Ctrl+Z (Undo) brings it back
+    {
+        Deleted d;
+        d.from = t.trackFiles[track];
+        d.to = trashFolder().getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + " - Take " + juce::String (t.number) + " - " + d.from.getFileName());
+        trashFolder().createDirectory();
+        if (! d.from.moveFileTo (d.to)) return;   // could not keep it safe: nothing happens
+        d.takeNumber = t.number; d.track = track;
+        d.name = track < t.trackNames.size() ? t.trackNames[track] : d.from.getFileNameWithoutExtension();
+        d.source = track < t.sources.size() ? t.sources[track] : 0;
+        d.atMs = juce::Time::getMillisecondCounterHiRes();
+        trash.push_back (d);
+    }
     t.trackFiles.remove (track);
     if (track < t.trackNames.size()) t.trackNames.remove (track);
     if (track < t.sources.size()) t.sources.remove (track);
     writeTakeMeta (t);
     scanTakesOnDisk();
     for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
+}
+
+juce::File AudioEngine::trashFolder() const { return getSongFolder().getChildFile (".Recently deleted"); }
+
+void AudioEngine::deleteTake (int takeIndex)
+{
+    if (state != State::Stopped) stop();
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    const auto t = takes[takeIndex];
+    Deleted d;
+    d.wholeTake = true;
+    d.from = t.folder;
+    d.to = trashFolder().getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + " - " + t.folder.getFileName());
+    trashFolder().createDirectory();
+    if (! t.folder.moveFileTo (d.to)) return;
+    d.takeNumber = t.number;
+    d.atMs = juce::Time::getMillisecondCounterHiRes();
+    trash.push_back (d);
+    scanTakesOnDisk();
+    if (takes.size() > 0) selectTake (takes.size() - 1); else deselectTake();
+}
+
+bool AudioEngine::undoDelete()
+{
+    if (trash.empty()) return false;
+    if (state != State::Stopped) stop();
+    const auto d = trash.back();
+    trash.pop_back();
+    if (d.wholeTake)
+    {
+        auto back = d.from;
+        int n = d.takeNumber;
+        while (back.exists()) back = getSongFolder().getChildFile ("Take " + juce::String (++n));   // its number was used meanwhile
+        if (! d.to.moveFileTo (back)) return false;
+        scanTakesOnDisk();
+        for (int i = 0; i < takes.size(); ++i) if (takes[i].folder == back) { selectTake (i); break; }
+        return true;
+    }
+    if (! d.to.moveFileTo (d.from)) return false;
+    for (int i = 0; i < takes.size(); ++i)
+        if (takes[i].number == d.takeNumber)
+        {
+            auto t = takes[i];
+            const int at = juce::jlimit (0, t.trackFiles.size(), d.track);
+            t.trackFiles.insert (at, d.from);
+            t.trackNames.insert (juce::jmin (at, t.trackNames.size()), d.name);
+            t.sources.insert (juce::jmin (at, t.sources.size()), d.source);
+            writeTakeMeta (t);
+            scanTakesOnDisk();
+            for (int k = 0; k < takes.size(); ++k) if (takes[k].number == d.takeNumber) { selectTake (k); break; }
+            return true;
+        }
+    scanTakesOnDisk();
+    return true;
+}
+
+bool AudioEngine::undoLast()
+{
+    // Ctrl+Z: whatever you did last - a deleted recording, or an edit on the timeline
+    const bool del = ! trash.empty() && trash.back().atMs >= lastEditMs;
+    if (del) return undoDelete();
+    if (canUndoEdit()) { undoEdit(); return true; }
+    return undoDelete();
 }
 
 void AudioEngine::deleteStem (int takeIndex, int stem)
@@ -1428,8 +1503,11 @@ void AudioEngine::deleteStem (int takeIndex, int stem)
     const auto file = shown[(size_t) stem].file;
     for (size_t i = 0; i < t.stems.size(); ++i)
         if (t.stems[i].file == file) { t.stems.erase (t.stems.begin() + (long) i); break; }
-    file.deleteFile();
-    if (t.trackFiles.isEmpty() && t.stems.empty()) { t.folder.deleteRecursively(); scanTakesOnDisk(); return; }
+    if (t.trackFiles.isEmpty() && t.stems.size() <= 1) { deleteTake (takeIndex); return; }
+    {
+        trashFolder().createDirectory();
+        file.moveFileTo (trashFolder().getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + " - Take " + juce::String (t.number) + " - " + file.getFileName()));
+    }
     writeTakeMeta (t);
     scanTakesOnDisk();
     for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
@@ -3911,6 +3989,7 @@ void AudioEngine::saveEdits (const Take& t)
 
 void AudioEngine::addEdit (const TimelineEdit& e)
 {
+    lastEditMs = juce::Time::getMillisecondCounterHiRes();
     const int ti = selectedTake;
     if (ti < 0 || ti >= takes.size()) return;
     if (state != State::Stopped) stop();

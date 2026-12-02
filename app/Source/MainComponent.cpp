@@ -791,6 +791,12 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* src)
 bool MainComponent::keyPressed (const juce::KeyPress& k)
 {
     if (guide != nullptr && guide->isVisible()) return false;
+    if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
+    {
+        // Undo anywhere: brings back the last deleted recording, or undoes the last edit
+        if (engine.undoLast()) { autoNote = "Undone - it's back."; updateNextStep(); }
+        return true;
+    }
     if (k == juce::KeyPress::spaceKey)
     {
         engine.getState() == AudioEngine::State::Stopped ? engine.startPlayback() : engine.pause();

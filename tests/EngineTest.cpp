@@ -625,6 +625,38 @@ int main()
         CHECK (std::abs (e.getLearnedSyncMs() - 15.0f) < 2.0f);   // half of it after one take
         dir.deleteRecursively();
     }
+    // 20. nothing is lost: delete a track, Undo; delete the take, Undo
+    {
+        std::printf ("20. delete and undo\n");
+        AudioEngine e;
+        e.setSongName ("SpasiX Undo Test");
+        auto song = e.getSongFolder();
+        song.deleteRecursively();
+        auto take = song.getChildFile ("Take 1");
+        take.createDirectory();
+        for (auto name : { "Lead Vocal", "Guitar" })
+        {
+            juce::AudioBuffer<float> b (1, 48000 * 2);
+            for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.1f * (float) std::sin (i * 0.05));
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (take.getChildFile (juce::String (name) + ".wav")), 48000.0, 1, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+        e.scanTakesOnDisk();
+        CHECK (e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 2);
+        e.selectTake (0);
+        e.deleteTrack (0, 1);
+        CHECK (e.getTakes()[0].trackFiles.size() == 1);
+        CHECK (e.trashFolder().getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 1);   // kept, not deleted
+        CHECK (e.undoLast());
+        CHECK (e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 2);
+        e.deleteTake (0);
+        CHECK (e.getTakes().isEmpty());
+        CHECK (e.undoLast());
+        CHECK (e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 2);
+        std::printf ("    track and take deleted and brought back: %s\n", e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 2 ? "yes" : "no");
+        song.deleteRecursively();
+    }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);
     return failures == 0 ? 0 : 1;
 }
