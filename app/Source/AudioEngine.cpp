@@ -1233,12 +1233,24 @@ bool AudioEngine::startRecording()
         const auto& tr = session.tracks[(size_t) t];
         if (! tr.armed) continue;   // a line switched off: nothing is recorded on it
         // in a Colab every recorded track carries who recorded it: "Ana - Bass"
-        const juce::String trName = colabFolder != juce::File() && colabPerson.isNotEmpty() && ! juce::String (tr.name).startsWith (colabPerson + " - ")
-                                        ? colabPerson + " - " + juce::String (tr.name) : juce::String (tr.name);
+        // every line says what it is: "Guitar - mic", "Guitar - pickup" (two lines of one guitar can't be told apart later otherwise)
+        juce::String baseName (tr.name);
+        {
+            const auto l = baseName.toLowerCase();
+            const bool hasRole = l.contains ("mic") || l.contains ("pickup") || l.contains ("cable") || l.contains (" di") || l.contains ("amp");
+            if (! hasRole)
+            {
+                if (tr.source == SourceType::AcousticGuitarMic || tr.source == SourceType::ElectricGuitarMic) baseName << " - mic";
+                else if (tr.source == SourceType::AcousticGuitarDI) baseName << " - pickup";
+                else if (tr.source == SourceType::ElectricGuitarDI) baseName << " - cable";
+            }
+        }
+        const juce::String trName = colabFolder != juce::File() && colabPerson.isNotEmpty() && ! baseName.startsWith (colabPerson + " - ")
+                                        ? colabPerson + " - " + baseName : baseName;
         auto file = takeFolder.getChildFile (juce::File::createLegalFileName (trName) + ".wav");
         if (overdubTake >= 0)   // never over an existing part: "Bass.wav", "Bass 2.wav"...
             for (int k = 2; file.exists(); ++k)
-                file = takeFolder.getChildFile (juce::File::createLegalFileName (juce::String (tr.name) + " " + juce::String (k)) + ".wav");
+                file = takeFolder.getChildFile (juce::File::createLegalFileName (trName + " " + juce::String (k)) + ".wav");
         auto writer = makeWriter (wav, file, sampleRate, 1, 24);
         if (writer == nullptr) return false;
         writers[(size_t) t] = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), writerThread, 1 << 20);   // ~22 s of slack if the disk stalls (antivirus, cloud sync)
@@ -1250,7 +1262,7 @@ bool AudioEngine::startRecording()
     pendingTake.mode = juce::String (toString (session.mode));
     pendingTake.artist = artist;
     pendingTake.session = sessionName.isNotEmpty() ? sessionName : "Session " + juce::Time::getCurrentTime().formatted ("%d %b %Y");
-    for (auto& tr : session.tracks) if (tr.armed) { pendingTake.sources.add ((int) tr.source); pendingTake.colours.add ((int) tr.colour); }
+    for (auto& tr : session.tracks) if (tr.armed) { pendingTake.sources.add ((int) tr.source); pendingTake.colours.add ((int) tr.colour); pendingTake.inputs.add (tr.inputChannel); }
     if (pendingTake.trackFiles.isEmpty()) { if (overdubTake < 0) takeFolder.deleteRecursively(); return false; }   // every line is switched off
     pendingTake.backing = backingFile;
     pendingTake.backingGainDb = session.backingGainDb;
@@ -1450,6 +1462,8 @@ void AudioEngine::finishRecording()
             t.trackNames.add (k < pendingTake.trackNames.size() ? pendingTake.trackNames[k] : pendingTake.trackFiles[k].getFileNameWithoutExtension());
             t.trackFiles.add (pendingTake.trackFiles[k]);
             t.sources.add (k < pendingTake.sources.size() ? pendingTake.sources[k] : (int) SourceType::Generic);
+            while (t.inputs.size() < t.trackFiles.size() - 1) t.inputs.add (-1);
+            t.inputs.add (k < pendingTake.inputs.size() ? pendingTake.inputs[k] : -1);
         }
         t.lengthSec = juce::jmax (t.lengthSec, pendingTake.lengthSec);
         writeTakeMeta (t);
@@ -1606,6 +1620,7 @@ void AudioEngine::deleteTrack (int takeIndex, int track)
     if (track < t.sources.size()) t.sources.remove (track);
     if (track < t.colours.size()) t.colours.remove (track);
     if (track < t.notes.size()) t.notes.remove (track);
+    if (track < t.inputs.size()) t.inputs.remove (track);
     writeTakeMeta (t);
     scanTakesOnDisk();
     for (int i = 0; i < takes.size(); ++i) if (takes[i].number == t.number) { selectTake (i); break; }
@@ -1870,6 +1885,7 @@ void AudioEngine::scanTakesOnDisk()
         if (auto* src = meta["sources"].getArray()) for (auto& v : *src) t.sources.add ((int) v);
         if (auto* cl = meta["colours"].getArray()) for (auto& v : *cl) t.colours.add ((int) v);
         if (auto* nl = meta["notes"].getArray()) for (auto& v : *nl) t.notes.add (v.toString());
+        if (auto* il = meta["inputs"].getArray()) for (auto& v : *il) t.inputs.add ((int) v);
         t.songNotes = meta["songNotes"].toString();
         t.title = meta["title"].toString(); t.session = meta["session"].toString(); t.artist = meta["artist"].toString();
         t.chainApplied = (bool) meta.getProperty ("chainApplied", false);
@@ -2903,7 +2919,9 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
         for (int i = 0; i < n; ++i)
         {
             const float p0 = (float) i / (float) n, p1 = (float) (i + 1) / (float) n;
-            const auto name = i < t.trackNames.size() ? t.trackNames[i] : "Track " + juce::String (i + 1);
+            // the track's name says what it is and where it came from: "Guitar - mic (input 2)"
+            const auto name = (i < t.trackNames.size() ? t.trackNames[i] : "Track " + juce::String (i + 1))
+                            + (i < t.inputs.size() && t.inputs[i] >= 0 && t.inputs[i] != instrumentInput ? " (input " + juce::String (t.inputs[i] + 1) + ")" : juce::String());
             auto mix = renderMix (takeIndex, renderStep (p0, p0 + (p1 - p0) * 0.6f, (dry ? "Dry " : "Effects on ") + name + "..."), nullptr, dry, i, true);
             if (mix.getNumSamples() == 0) { res.message = "Stopped."; return res; }
             // a line that recorded nothing (no instrument on its input) isn't exported
@@ -3207,6 +3225,9 @@ void AudioEngine::writeTakeMeta (const Take& t)
     juce::Array<juce::var> notes;
     for (auto& n : t.notes) notes.add (n);
     meta->setProperty ("notes", notes);
+    juce::Array<juce::var> ins;
+    for (int i : t.inputs) ins.add (i);
+    meta->setProperty ("inputs", ins);
     meta->setProperty ("songNotes", t.songNotes);
     meta->setProperty ("title", t.title);
     meta->setProperty ("session", t.session);

@@ -230,14 +230,18 @@ private:
                     double fs = 48000.0;
                     const auto mx = readMono (tk.trackFiles[micT], fs), px = readMono (tk.trackFiles[pkT], fs);
                     const int lag = spasix::micPickupLag (mx, px, fs);
-                    if (lag >= (int) (fs * 0.0005))   // half a millisecond or more: worth it
+                    if (std::abs (lag) >= (int) (fs * 0.0005))   // half a millisecond or more: worth it
                     {
+                        // the later one stays, the earlier one waits for it: usually the mic is later (the air), but a
+                        // pickup preamp can be later too - whichever it is
+                        const int later = lag > 0 ? pkT : micT, by = std::abs (lag);
                         bool ok = false;
-                        onMessageThread ([this, ti, pkT, lag, &ok] { engine.stop(); ok = engine.delayTrack (ti, pkT, lag); });
+                        onMessageThread ([this, ti, later, by, &ok] { engine.stop(); ok = engine.delayTrack (ti, later, by); });
                         if (ok)
                         {
                             onMessageThread ([this, number] { engine.reloadTake (number); });
-                            done.add ("Guitar mic and pickup lined up: the mic heard it " + juce::String (lag * 1000.0 / fs, 1) + " ms later (fuller guitar)");
+                            done.add ("Guitar mic and pickup lined up: the " + juce::String (lag > 0 ? "mic" : "pickup") + " came in "
+                                      + juce::String (std::abs (lag) * 1000.0 / fs, 1) + " ms later (fuller guitar)");
                         }
                     }
                 }
@@ -291,15 +295,14 @@ private:
                 // (wood and air), the pickup line its own; the two are placed left / right below = one wide acoustic guitar
                 if (source == S::AcousticGuitarMic && guitarPair)
                 {
-                    // Claude's masters: the VIP version (built from your own recordings) - brighter and more open than the
-                    // plain one the studio used (measured on 'Rebuild Me': 4 dB more air, 1.4 dB more presence)
                     const spasix::Preset* vip = nullptr, * plain = nullptr;
                     for (const auto& p : spasix::presetLibrary())
                     {
                         if (juce::String (p.name) == "VIP Guitar - Real Acoustic") vip = &p;
                         if (juce::String (p.name) == "Real Acoustic Guitar") plain = &p;
                     }
-                    preset = vip != nullptr ? vip : plain != nullptr ? plain : preset;
+                    // you preferred the depth of the plain one on 'Rebuild Me' (the VIP one sounded too crisp and light): it stays
+                    preset = plain != nullptr ? plain : vip != nullptr ? vip : preset;
                 }
                 auto s = preset != nullptr ? preset->settings : spasix::ChannelSettings();
                 // the vocal mic between phrases: it only hears the guitar there - it rests 6 dB down (fast open, slow close)

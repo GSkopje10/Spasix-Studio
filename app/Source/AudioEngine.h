@@ -92,6 +92,7 @@ struct Take
     std::vector<Stem> stems;
     std::vector<TimelineEdit> edits;   // cut / silence / keep / fades, applied on load and export
     juce::Array<int> colours;          // per track: your own colour (ARGB), 0 = the instrument's colour
+    juce::Array<int> inputs;           // per track: the interface input it was recorded from (-1 = not known)
     juce::String title, session, artist;   // your name for the take, the session it was recorded in, who recorded it
     juce::StringArray notes;           // per track: your notes (how it's played, the idea) - shown in the Mix, sent to Claude
     juce::String songNotes;            // about the whole take / song

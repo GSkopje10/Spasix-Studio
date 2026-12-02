@@ -745,7 +745,9 @@ void PoolPage::refreshFiles()
         {
             files.push_back ({ {}, "Header", "RECORDED  -  exactly as you played it (one file per track, kept in the song)" });
             for (int k = 0; k < t.trackFiles.size(); ++k)
-                files.push_back ({ t.trackFiles[k], "Recorded", k < t.trackNames.size() ? t.trackNames[k] : t.trackFiles[k].getFileNameWithoutExtension() });
+                files.push_back ({ t.trackFiles[k], "Recorded", (k < t.trackNames.size() ? t.trackNames[k] : t.trackFiles[k].getFileNameWithoutExtension())
+                                   + (k < t.inputs.size() && t.inputs[k] >= 0 && t.inputs[k] < 64 ? "   -   input " + juce::String (t.inputs[k] + 1) : juce::String())
+                                   + (k < t.sources.size() ? "   -   " + juce::String (spasix::toString ((spasix::SourceType) t.sources[k])) : juce::String()) });
         }
         // the files you exported from this take: "Song - Take 2 (master) - date", "Song - Take 2 - Guitar - date.mp3"...
         const auto copies = duplicateCopies();
