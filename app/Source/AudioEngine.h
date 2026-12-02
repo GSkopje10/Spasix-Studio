@@ -169,6 +169,9 @@ public:
     void setRoundTripMs (float ms, const juce::String& key) { roundTripMs = ms; roundTripKey = key; }
     /** Which driver, devices, rate and buffer are in use: a measured delay only holds for this combination. */
     juce::String deviceKey() const;
+    /** The Focusrite's own ASIO driver (exact delay, lowest latency - what Cubase uses), when it is installed and you
+        listen through the interface. "" = now on ASIO; otherwise why not (nothing changes then). */
+    juce::String switchToAsio();
     /** True when the interface runs on Windows Audio (not ASIO): its reported delay is often 50-200 ms short. */
     bool delayIsUncertain() const;
     void registerTap();

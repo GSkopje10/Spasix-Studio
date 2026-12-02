@@ -16,8 +16,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # ASIO: the Focusrite's own low-latency driver, with its real delay (like Cubase). Steinberg's ASIO SDK,
+      # used under its GPL v3 option - pinned to the exact download it was checked against.
+      - name: ASIO SDK
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip" -OutFile asiosdk.zip
+          $h = (Get-FileHash asiosdk.zip -Algorithm SHA256).Hash
+          if ($h -ne "D5EBF0C20DD2C5F43771FD0C1418F4B361BF52434EE670097CFA6B3A335E2ECA") { throw "ASIO SDK download changed: $h" }
+          Expand-Archive asiosdk.zip -DestinationPath asio
+          $common = Get-ChildItem -Recurse -Path asio -Filter iasiodrv.h | Select-Object -First 1
+          "ASIO_DIR=$($common.Directory.Parent.FullName -replace '\\','/')" | Out-File -Append $env:GITHUB_ENV
+
       - name: Configure
-        run: cmake -S . -B build -A x64   # newest installed Visual Studio
+        run: cmake -S . -B build -A x64 -DSPASIX_ENABLE_ASIO=ON "-DSPASIX_ASIO_SDK_DIR=${{ env.ASIO_DIR }}"   # newest installed Visual Studio
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -34,6 +46,7 @@ jobs:
           $pdb = Get-ChildItem -Recurse -Path build/app -Filter "SpasiX Studio.pdb" | Select-Object -First 1
           if ($pdb) { Copy-Item $pdb.FullName dist/ }
           Copy-Item README.md dist/
+          Copy-Item "${{ env.ASIO_DIR }}/LICENSE.txt" "dist/ASIO SDK licence.txt"
 
       # Video import/export uses FFmpeg (LGPL build). The video picture is only copied, never re-encoded.
       - name: Bundle FFmpeg

@@ -63,14 +63,14 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         g.setFont (Theme::font (14.0f, true));
         g.drawText (title, 14, 4, w - 20, 20, juce::Justification::centredLeft, true);
         juce::String sub = clock (t.lengthSec) + "   -   " + t.recorded.formatted ("%d %b %H:%M");
-        if (! t.trackNames.isEmpty()) sub << "   -   " << t.trackNames.joinIntoString (", ");
-        if (t.exported) sub << "   -   exported";
+        if (! t.trackNames.isEmpty()) sub << "   -   " << t.trackNames.size() << (t.trackNames.size() == 1 ? " track: " : " tracks: ") << t.trackNames.joinIntoString (", ");
+        if (t.exported) sub << "   -   mastered";
         g.setColour (Theme::textDim);
         g.setFont (Theme::font (11.5f));
         g.drawText (sub, 14, 24, w - 20, h - 28, juce::Justification::topLeft, true);
     };
     takeModel.clicked = [this] (int r) { if (r != engine.getSelectedTake()) { engine.stop(); engine.selectTake (r); } refreshVersions(); refreshFiles(); };
-    takeModel.doubleClicked = [this] (int r) { engine.selectTake (r); if (onOpenTake) onOpenTake(); };
+    takeModel.doubleClicked = [this] (int r) { playTakeNow (r); };   // double-click = hear it, right here
     takeList.setModel (&takeModel);
     takeList.setRowHeight (52);
 
@@ -132,46 +132,34 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     {
         if (r < 0 || r >= (int) files.size()) return;
         const auto& f = files[(size_t) r];
+        if (f.kind == "Header")
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (11.5f, true));
+            g.drawText (f.label, 6, 0, w - 12, h, juce::Justification::bottomLeft, true);
+            return;
+        }
         rowBackground (g, w, h, sel, false);
-        g.setColour (f.kind == "Master" ? Theme::gold : f.kind == "Dry" || f.kind == "Dry original" || f.kind == "Dry export" ? Theme::cyan
-                     : f.kind == "Cleaned" ? Theme::green : f.kind == "Export" ? Theme::goldDeep : Theme::magenta);
-        if (f.file == loadedPreview && engine.isPreviewPlaying())
-        {
-            g.setColour (Theme::green);
-            g.fillEllipse (4.0f, (float) h * 0.5f - 4.0f, 8.0f, 8.0f);
-            g.setColour (Theme::cyan);
-        }
-        // a coloured badge (DRY blue, MASTERED gold), the name without the song and the date, then the date and the size
-        {
-            const auto col = f.kind == "Mastered" ? Theme::gold : Theme::cyan;
-            auto badge = juce::Rectangle<float> (14.0f, (float) h * 0.5f - 11.0f, 78.0f, 22.0f);
-            g.setColour (col.withAlpha (0.18f));
-            g.fillRoundedRectangle (badge, 11.0f);
-            g.setColour (col);
-            g.drawRoundedRectangle (badge, 11.0f, 1.2f);
-            g.setFont (Theme::font (10.5f, true));
-            g.drawText (f.kind == "Mastered" ? "MASTERED" : "DRY", badge, juce::Justification::centred);
-        }
-        auto title = f.file.getFileNameWithoutExtension();
-        const auto song = engine.getSongName() + " - ";
-        if (title.startsWithIgnoreCase (song)) title = title.substring (song.length());
-        juce::String date;
-        if (title.length() > 13 && title.fromLastOccurrenceOf (" - ", false, false).matchesWildcard ("????-??-??*", true))
-        {
-            date = title.fromLastOccurrenceOf (" - ", false, false);
-            title = title.upToLastOccurrenceOf (" - ", false, false);
-        }
-        if (date.isEmpty()) date = Library::dateStamp (f.file.getLastModificationTime());
+        const bool playing = f.file == loadedPreview && playerSource == PlayerSource::File && engine.isPreviewPlaying();
+        // a coloured badge: RECORDED (as played) / MASTERED / MIX / DRY (an export without effects)
+        const auto col = f.kind == "Recorded" ? Theme::cyan : f.kind == "Mastered" ? Theme::gold : f.kind == "Mix" ? Theme::magenta : Theme::green;
+        auto badge = juce::Rectangle<float> (10.0f, (float) h * 0.5f - 11.0f, 92.0f, 22.0f);
+        g.setColour (col.withAlpha (playing ? 0.9f : 0.18f));
+        g.fillRoundedRectangle (badge, 11.0f);
+        g.setColour (playing ? juce::Colours::white : col);
+        g.drawRoundedRectangle (badge, 11.0f, 1.2f);
+        g.setFont (Theme::font (10.5f, true));
+        g.drawText (playing ? juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6 PLAYING")) : f.kind.toUpperCase(), badge, juce::Justification::centred);
         g.setColour (Theme::text);
         g.setFont (Theme::font (13.5f, true));
-        g.drawText (title, 104, 0, w - 300, h, juce::Justification::centredLeft, true);
+        g.drawFittedText (f.label, 112, 0, w - 112 - 150, h, juce::Justification::centredLeft, 1, 0.7f);
         g.setColour (Theme::textDim);
         g.setFont (Theme::font (11.5f));
-        g.drawText (date + "   " + f.file.getFileExtension().substring (1).toUpperCase(), w - 196, 0, 120, h, juce::Justification::centredRight);
-        g.drawText (juce::File::descriptionOfSizeInBytes (f.file.getSize()), w - 76, 0, 70, h, juce::Justification::centredRight);
+        g.drawText (f.file.getFileExtension().substring (1).toUpperCase() + "   " + juce::File::descriptionOfSizeInBytes (f.file.getSize()),
+                    w - 146, 0, 140, h, juce::Justification::centredRight);
     };
-    fileModel.clicked = [this] (int r) { fileSel = r; };
-    fileModel.doubleClicked = [this] (int r) { if (r >= 0 && r < (int) files.size()) playFile (files[(size_t) r].file); };
+    fileModel.clicked = [this] (int r) { fileSel = r >= 0 && r < (int) files.size() && files[(size_t) r].kind != "Header" ? r : -1; };
+    fileModel.doubleClicked = [this] (int r) { if (r >= 0 && r < (int) files.size() && files[(size_t) r].kind != "Header") playFile (files[(size_t) r].file); };
     fileModel.drag = [this] (int r) { return r >= 0 && r < (int) files.size() ? juce::var ("poolfile:" + files[(size_t) r].file.getFullPathName()) : juce::var(); };
     fileList.setModel (&fileModel);
     fileList.setRowHeight (40);
@@ -264,7 +252,7 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     showFile.onClick = [this]
     {
         if (fileSel >= 0 && fileSel < (int) files.size()) files[(size_t) fileSel].file.revealToUser();
-        else { const auto d = showExports ? Library::masteredDir() : Library::dryDir(); d.createDirectory(); d.startAsProcess(); }
+        else { Library::exportsRoot().createDirectory(); Library::exportsRoot().startAsProcess(); }
     };
 
     hint.setFont (Theme::font (13.0f));
@@ -315,8 +303,168 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     for (auto* c : std::initializer_list<juce::Component*> { &addTake, &addFile, &comparePlay, &compareStop, &compareSeek, &levelMatch, &compareInfo })
         addAndMakeVisible (c);
 
+    // ---- the player along the bottom
+    playerPlay.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    playerPlay.onClick = [this] { playerToggle(); };
+    playerBack.onClick = [this] { playerJump (-5.0, false); };
+    playerFwd.onClick = [this] { playerJump (5.0, false); };
+    playerStart.onClick = [this] { playerJump (0.0, true); };
+    wave.onSeek = [this] (double frac) { playerJump (frac * playerLength(), true); };
+    playerTitle.setFont (Theme::font (14.0f, true));
+    playerTitle.setColour (juce::Label::textColourId, Theme::text);
+    playerTime.setFont (Theme::font (14.0f, true));
+    playerTime.setColour (juce::Label::textColourId, Theme::text);
+    playerTime.setJustificationType (juce::Justification::centredRight);
+    for (auto* c : std::initializer_list<juce::Component*> { &playerPlay, &playerBack, &playerFwd, &playerStart, &playerTitle, &playerTime, &wave })
+        addAndMakeVisible (c);
+
+    // ---- clear names, full words
+    newSongButton.setButtonText ("+ New song");
+    playTake.setButtonText (juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6  Play take")));
+    playTake.onClick = [this] { if (engine.getSelectedTake() >= 0) playTakeNow (engine.getSelectedTake()); };
+    continueTake.setButtonText ("Record more on it");
+    openTake.setButtonText ("Open in Mix");
+    exportDry.setButtonText ("Export dry");
+    deleteTakeButton.setButtonText ("Delete take");
+    showFile.setButtonText ("Show in folder");
+    forClaude.setButtonText ("For Claude: small MP3");
+    forClaudeWav.setButtonText ("For Claude: report (zip)");
+    versionsButton.setTooltip ("Every sound you saved on this take (presets, effects, volumes): load one, compare, rename, favourite.");
+    versionsButton.onClick = [this] { showVersionsMenu(); };
+    addAndMakeVisible (versionsButton);
+    cleanupButton.setColour (juce::TextButton::buttonColourId, Theme::amber.darker (0.4f));
+    cleanupButton.setTooltip ("Older SpasiX versions put a copy of every recording into Exports. This moves those copies out of the way (nothing is deleted).");
+    cleanupButton.onClick = [this] { tidyDuplicates(); };
+    addChildComponent (cleanupButton);
+    hint.setText ("Pick a song, then a take.  Double-click a take or a file to hear it in the player below.  "
+                  "RECORDED = exactly as you played it.  MASTERED / MIX / DRY = files you exported.", juce::dontSendNotification);
+    // one place for everything: the old 4th column, the tabs and the small player are gone
+    for (auto* c : std::initializer_list<juce::Component*> { &versionList, &loadVersionButton, &compareVersion, &renameVersionButton, &starVersion, &saveVersionButton,
+                                                             &dryTab, &exportsTab, &dryNote, &fileSeek, &nowPlaying, &playFileButton, &takeFolder })
+        c->setVisible (false);
+
     engine.addChangeListener (this);
     startTimerHz (10);
+}
+
+void PoolPage::playTakeNow (int r)
+{
+    if (r < 0 || r >= engine.getTakes().size()) return;
+    engine.playPreview (false);
+    if (r != engine.getSelectedTake()) { engine.stop(); engine.selectTake (r); refreshVersions(); refreshFiles(); }
+    takeList.selectRow (r, true, true);
+    const auto& t = engine.getTakes().getReference (r);
+    playerSource = PlayerSource::Take;
+    // the waveform of its longest track
+    juce::File longest; juce::int64 size = -1;
+    for (auto& f : t.trackFiles) if (f.getSize() > size) { size = f.getSize(); longest = f; }
+    wave.setSource (longest);
+    playerTitle.setText ("Take " + juce::String (t.number) + "  -  all " + juce::String (t.trackFiles.size()) + " tracks together (your mix)", juce::dontSendNotification);
+    if (engine.getState() != AudioEngine::State::Playing) engine.startPlayback();
+}
+
+void PoolPage::playerToggle()
+{
+    if (playerSource == PlayerSource::File) { engine.playPreview (! engine.isPreviewPlaying()); return; }
+    if (playerSource == PlayerSource::Take)
+    {
+        if (engine.getState() == AudioEngine::State::Playing) engine.pause();
+        else engine.startPlayback();
+        return;
+    }
+    if (engine.getSelectedTake() >= 0) playTakeNow (engine.getSelectedTake());
+}
+
+double PoolPage::playerLength() const
+{
+    if (playerSource == PlayerSource::File) return engine.getPreviewLengthSec();
+    const int sel = engine.getSelectedTake();
+    return playerSource == PlayerSource::Take && sel >= 0 && sel < engine.getTakes().size() ? engine.getTakes()[sel].lengthSec : 0.0;
+}
+
+double PoolPage::playerPos() const
+{
+    if (playerSource == PlayerSource::File) return engine.getPreviewPosSec();
+    return playerSource == PlayerSource::Take ? engine.getPositionSec() : 0.0;
+}
+
+void PoolPage::playerJump (double sec, bool absolute)
+{
+    const double len = playerLength();
+    const double to = juce::jlimit (0.0, juce::jmax (0.0, len - 0.05), absolute ? sec : playerPos() + sec);
+    if (playerSource == PlayerSource::File) engine.seekPreview (to);
+    else if (playerSource == PlayerSource::Take) engine.setPositionSec (to);
+}
+
+void PoolPage::showVersionsMenu()
+{
+    refreshVersions();
+    juce::PopupMenu m;
+    m.addSectionHeader ("Sounds you tried on this take");
+    for (int i = 0; i < (int) versions.size(); ++i)
+    {
+        const auto& v = versions[(size_t) i];
+        juce::PopupMenu sub;
+        sub.addItem (1000 + i, "Load & play");
+        sub.addItem (2000 + i, "Add to Compare (A / B / C / D)");
+        if (! v.original) { sub.addItem (3000 + i, "Rename..."); sub.addItem (4000 + i, v.favourite ? "Not a favourite" : "Favourite"); }
+        m.addSubMenu ((v.favourite ? juce::String (juce::CharPointer_UTF8 ("\xe2\x98\x85 ")) : juce::String()) + v.name
+                      + (v.original ? juce::String ("  (as recorded)") : "  -  " + v.saved.formatted ("%d %b %H:%M")), sub);
+    }
+    m.addSeparator();
+    m.addItem (1, "Save the sound you have now as a new one");
+    juce::Component::SafePointer<PoolPage> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (versionsButton), [safe] (int id)
+    {
+        if (safe == nullptr || id == 0) return;
+        auto& p = *safe;
+        const int sel = p.engine.getSelectedTake();
+        if (id == 1) { if (sel >= 0) { p.engine.saveVersion (sel, p.engine.describeCurrentSound()); p.refreshVersions(); } return; }
+        const int i = id % 1000, what = id / 1000;
+        if (i < 0 || i >= (int) p.versions.size()) return;
+        p.versionList.selectRow (i);
+        if (what == 1) { p.loadSelectedVersion(); p.playerSource = PlayerSource::Take; }
+        else if (what == 2) p.compareRender (sel, p.versions[(size_t) i].name, p.engine.settingsOfVersion (p.versions[(size_t) i]));
+        else if (what == 3) p.renameSelectedVersion();
+        else if (what == 4) { p.engine.setVersionFavourite (p.versions[(size_t) i], ! p.versions[(size_t) i].favourite); p.refreshVersions(); }
+    });
+}
+
+juce::Array<juce::File> PoolPage::duplicateCopies() const
+{
+    // the copies older versions filed in Exports / Dry Original recordings: "Song - Take N - <a track's own name> - date.wav"
+    juce::Array<juce::File> out;
+    const auto song = engine.getSongName();
+    if (Library::isUnnamed (song)) return out;
+    for (auto& f : Library::filesOfSong (Library::dryDir(), song))
+    {
+        if (! f.hasFileExtension ("wav")) continue;
+        auto title = f.getFileNameWithoutExtension().substring (juce::File::createLegalFileName (song).length() + 3);
+        for (auto& t : engine.getTakes())
+            for (int k = 0; k < t.trackFiles.size(); ++k)
+                if (title.startsWith ("Take " + juce::String (t.number) + " - " + juce::File::createLegalFileName (t.trackFiles[k].getFileNameWithoutExtension()) + " - ")
+                    && title.fromLastOccurrenceOf (" - ", false, false).matchesWildcard ("????-??-??", true))
+                    out.addIfNotAlreadyThere (f);
+    }
+    return out;
+}
+
+void PoolPage::tidyDuplicates()
+{
+    const auto copies = duplicateCopies();
+    if (copies.isEmpty()) return;
+    const auto dest = Library::root().getChildFile ("Backup of recordings").getChildFile (juce::File::createLegalFileName (engine.getSongName()));
+    Theme::confirm ("Tidy up duplicates?",
+                    juce::String (copies.size()) + " files in Exports > Dry Original recordings are only copies of this song's recordings "
+                    "(older SpasiX versions made them). They move to 'SpasiX Studio > Backup of recordings' - nothing is deleted, "
+                    "and your recordings stay in the song.",
+                    "Move them", [this, copies, dest]
+    {
+        dest.createDirectory();
+        for (auto& f : copies) f.moveFileTo (dest.getChildFile (f.getFileName()));
+        refreshFiles();
+        resized();
+    });
 }
 
 int PoolPage::freeSlot() const
@@ -389,7 +537,16 @@ void PoolPage::compareRender (int sel, const juce::String& name, std::optional<s
 
 void PoolPage::timerCallback()
 {
-    playTake.setButtonText (engine.getState() == AudioEngine::State::Playing ? "Pause" : "Play");
+    {
+        const bool playing = playerSource == PlayerSource::File ? engine.isPreviewPlaying() : engine.getState() == AudioEngine::State::Playing;
+        const juce::String t = playing ? juce::String (juce::CharPointer_UTF8 ("\xe2\x9d\x9a\xe2\x9d\x9a  Pause")) : juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6  Play"));
+        if (playerPlay.getButtonText() != t) playerPlay.setButtonText (t);
+        const double len = playerLength(), pos = playerPos();
+        wave.setPosition (len > 0 ? pos / len : 0.0);
+        playerTime.setText (len > 0 ? clock (pos) + "  /  " + clock (len) : juce::String(), juce::dontSendNotification);
+        if (playerSource == PlayerSource::None && engine.getSelectedTake() >= 0 && playerTitle.getText().isEmpty())
+            playerTitle.setText ("Selected: Take " + juce::String (engine.getTakes()[engine.getSelectedTake()].number) + "  -  press Play", juce::dontSendNotification);
+    }
     {
         const bool p = engine.isPreviewPlaying();
         playFileButton.setButtonText (p ? "Pause" : "Play");
@@ -500,21 +657,45 @@ void PoolPage::refreshFiles()
 {
     files.clear();
     const int sel = engine.getSelectedTake();
+    const auto song = engine.getSongName();
     if (sel >= 0 && sel < engine.getTakes().size())
     {
         const auto& t = engine.getTakes().getReference (sel);
-        if (! showExports && Library::isUnnamed (engine.getSongName()))
+        if (! t.trackFiles.isEmpty())
         {
-            // a song without a name is not filed yet: its takes, exactly as recorded
-            for (auto& f : engine.dryOriginals (sel)) files.push_back ({ f, "Dry" });
-            juce::ignoreUnused (t);
+            files.push_back ({ {}, "Header", "RECORDED  -  exactly as you played it (one file per track, kept in the song)" });
+            for (int k = 0; k < t.trackFiles.size(); ++k)
+                files.push_back ({ t.trackFiles[k], "Recorded", k < t.trackNames.size() ? t.trackNames[k] : t.trackFiles[k].getFileNameWithoutExtension() });
         }
+        // the files you exported from this take: "Song - Take 2 (master) - date", "Song - Take 2 - Guitar - date.mp3"...
+        const auto copies = duplicateCopies();
+        const auto prefix = "Take " + juce::String (t.number);
+        std::vector<FileRow> made;
+        for (auto* dir : { &Library::masteredDir, &Library::dryDir })
+            for (auto& f : Library::filesOfSong ((*dir)(), song))
+            {
+                if (copies.contains (f)) continue;   // an old copy of a recording, not an export
+                auto title = f.getFileNameWithoutExtension().substring (juce::File::createLegalFileName (song).length() + 3);
+                if (! (title.startsWith (prefix + " ") || title == prefix)) continue;
+                const auto rest = title.substring (prefix.length());
+                const auto kind = rest.containsIgnoreCase ("(master)") ? "Mastered" : rest.containsIgnoreCase ("(mix") || rest.containsIgnoreCase ("(with effects)") ? "Mix" : "Dry";
+                juce::String label = rest.trimCharactersAtStart (" -");
+                if (label.fromLastOccurrenceOf (" - ", false, false).matchesWildcard ("????-??-??*", true))
+                    label = label.upToLastOccurrenceOf (" - ", false, false) + "   " + label.fromLastOccurrenceOf (" - ", false, false);
+                label = label.replace ("(master)", "the finished song").replace ("(dry original)", "whole song, no effects")
+                             .replace ("(mix, no mastering)", "mix, not mastered").replace ("(dry)", "").trim();
+                if (label.isEmpty() || label.matchesWildcard ("????-??-??*", true)) label = "whole song  " + label;
+                made.push_back ({ f, kind, label });
+            }
+        files.push_back ({ {}, "Header", made.empty() ? juce::String ("EXPORTS  -  none yet (Master & Export makes them)")
+                                                      : juce::String ("EXPORTS  -  files you made from this take (in Exports)") });
+        for (auto& m : made) files.push_back (m);
     }
-    // Exports / Dry Original recordings and Exports / Mastered: everything of this song, newest first
-    if (! showExports && ! Library::isUnnamed (engine.getSongName()))
-        for (auto& f : Library::filesOfSong (Library::dryDir(), engine.getSongName())) files.push_back ({ f, "Dry" });
-    if (showExports)
-        for (auto& f : Library::filesOfSong (Library::masteredDir(), engine.getSongName())) files.push_back ({ f, "Mastered" });
+    if (files.empty()) files.push_back ({ {}, "Header", "Click a take (middle) to see its recordings and exports here." });
+    const int dupes = duplicateCopies().size();
+    const bool showTidy = dupes > 0;
+    cleanupButton.setButtonText ("Tidy up " + juce::String (dupes) + " duplicate copies (older SpasiX versions made them)");
+    if (cleanupButton.isVisible() != showTidy) { cleanupButton.setVisible (showTidy); resized(); }
     fileSel = -1;
     fileList.updateContent();
     fileList.deselectAllRows();
@@ -526,13 +707,13 @@ void PoolPage::playFile (const juce::File& f) { togglePreview (f); }
 void PoolPage::togglePreview (const juce::File& f)
 {
     // everything plays inside SpasiX (never in another app): same button pauses and carries on
-    if (f == loadedPreview)
+    if (f == loadedPreview && playerSource == PlayerSource::File)
     {
         engine.playPreview (! engine.isPreviewPlaying());
         return;
     }
     if (f.hasFileExtension ("mp4;mov;mkv;avi;webm")) { f.startAsProcess(); return; }   // videos open in your player
-    nowPlaying.setText ("Loading " + f.getFileName() + "...", juce::dontSendNotification);
+    playerTitle.setText ("Loading " + f.getFileName() + "...", juce::dontSendNotification);
     juce::Component::SafePointer<PoolPage> safe (this);
     auto* eng = &engine;
     juce::Thread::launch ([safe, eng, f]
@@ -542,8 +723,14 @@ void PoolPage::togglePreview (const juce::File& f)
         juce::MessageManager::callAsync ([safe, f, err]
         {
             if (safe == nullptr) return;
-            if (err.isNotEmpty()) { safe->nowPlaying.setText (err, juce::dontSendNotification); return; }
+            if (err.isNotEmpty()) { safe->playerTitle.setText (err, juce::dontSendNotification); return; }
             safe->loadedPreview = f;
+            safe->playerSource = PlayerSource::File;
+            safe->wave.setSource (f);
+            juce::String name = f.getFileNameWithoutExtension();
+            for (auto& row : safe->files) if (row.file == f && row.label.isNotEmpty()) name = row.kind + ":  " + row.label;
+            safe->playerTitle.setText (name, juce::dontSendNotification);
+            if (safe->engine.getState() == AudioEngine::State::Playing) safe->engine.pause();
             safe->engine.playPreview (true);
         });
     });
@@ -641,8 +828,8 @@ void PoolPage::makeClaudeFile()
     for (auto& f : dry) if (f != vocal && ! guitar.existsAsFile()) guitar = f;
     if (! vocal.existsAsFile()) { vocal = guitar; guitar = juce::File(); }
     const auto& t = engine.getTakes()[sel];
-    Library::dryDir().createDirectory();
-    const auto out = Library::dryDir().getChildFile (juce::File::createLegalFileName (engine.getSongName() + " - Take " + juce::String (t.number) + " - for Claude - "
+    Library::exportsRoot().getChildFile ("For Claude").createDirectory();
+    const auto out = Library::exportsRoot().getChildFile ("For Claude").getChildFile (juce::File::createLegalFileName (engine.getSongName() + " - Take " + juce::String (t.number) + " - for Claude - "
                                                                                      + Library::dateStamp()) + ".mp3");
     busy = true;
     overlay.start ("Making a small file for Claude", false, true);
@@ -759,7 +946,7 @@ void PoolPage::deleteTake()
     const int sel = engine.getSelectedTake();
     if (sel < 0 || sel >= engine.getTakes().size()) return;
     const auto t = engine.getTakes()[sel];
-    Theme::confirm ("Delete Take " + juce::String (t.number) + "?", "It moves to 'Recently deleted' - press Ctrl+Z (Undo) to bring it back.\nIts dry originals always stay in Exports > Dry Original recordings.",
+    Theme::confirm ("Delete Take " + juce::String (t.number) + "?", "It moves to 'Recently deleted' - press Ctrl+Z (Undo) to bring it back.\nA copy of its recordings always stays in SpasiX Studio > Backup of recordings.",
                     "Delete", [this, sel]
     {
         engine.deleteTake (sel);
@@ -1026,8 +1213,12 @@ void PoolPage::paint (juce::Graphics& g)
 {
     Theme::drawPanel (g, songPanel.toFloat(), "1   Songs", Theme::violet);
     Theme::drawPanel (g, takePanel.toFloat(), "2   Takes of '" + engine.getSongName() + "'", Theme::magenta);
-    Theme::drawPanel (g, versionPanel.toFloat(), "3   Sounds you tried on this take", Theme::green);
-    Theme::drawPanel (g, filePanel.toFloat(), "4   Files - play, or drag out", Theme::gold);
+    {
+        const int sel = engine.getSelectedTake();
+        const juce::String t = sel >= 0 && sel < engine.getTakes().size() ? "3   Files of Take " + juce::String (engine.getTakes()[sel].number) : juce::String ("3   Files");
+        Theme::drawPanel (g, filePanel.toFloat(), t + "  -  double-click to hear, drag out to share", Theme::gold);
+    }
+    Theme::drawPanel (g, playerPanel.toFloat(), {}, Theme::violet);
     if (compareToggle.getToggleState()) Theme::drawPanel (g, comparePanel.toFloat(), "Compare versions - same moment, same loudness", Theme::cyan);
 }
 
@@ -1069,76 +1260,57 @@ void PoolPage::resized()
         p.removeFromTop (6);
         compareSeek.setBounds (p.removeFromTop (26));
     }
-    const int w = r.getWidth();
-    songPanel = r.removeFromLeft (w * 20 / 100).withTrimmedRight (6);
-    takePanel = r.removeFromLeft (w * 24 / 100).withTrimmedLeft (6).withTrimmedRight (6);
-    versionPanel = r.removeFromLeft (w * 30 / 100).withTrimmedLeft (6).withTrimmedRight (6);
-    filePanel = r.withTrimmedLeft (6);
-
-    auto layout = [] (juce::Rectangle<int> panel, juce::ListBox& list, std::initializer_list<juce::TextButton*> buttons)
+    // the player along the whole bottom
+    playerPanel = r.removeFromBottom (96);
+    r.removeFromBottom (10);
     {
-        auto p = panel.reduced (12, 10).withTrimmedTop (30);
-        auto row = p.removeFromBottom (34);
+        auto p = playerPanel.reduced (14, 10);
+        auto top = p.removeFromTop (24);
+        playerTime.setBounds (top.removeFromRight (160));
+        playerTitle.setBounds (top);
+        p.removeFromTop (6);
+        auto b = p;
+        playerStart.setBounds (b.removeFromLeft (150).reduced (0, 4)); b.removeFromLeft (8);
+        playerBack.setBounds (b.removeFromLeft (84).reduced (0, 4)); b.removeFromLeft (6);
+        playerPlay.setBounds (b.removeFromLeft (130).reduced (0, 2)); b.removeFromLeft (6);
+        playerFwd.setBounds (b.removeFromLeft (84).reduced (0, 4)); b.removeFromLeft (14);
+        wave.setBounds (b);
+    }
+    const int w = r.getWidth();
+    songPanel = r.removeFromLeft (w * 22 / 100).withTrimmedRight (6);
+    takePanel = r.removeFromLeft (w * 34 / 100).withTrimmedLeft (6).withTrimmedRight (6);
+    filePanel = r.withTrimmedLeft (6);
+    versionPanel = {};
+
+    auto buttonRow = [] (juce::Rectangle<int> row, std::initializer_list<juce::Component*> buttons)
+    {
         const int bw = (row.getWidth() - 8 * ((int) buttons.size() - 1)) / (int) buttons.size();
         for (auto* b : buttons) { b->setBounds (row.removeFromLeft (bw)); row.removeFromLeft (8); }
-        p.removeFromBottom (8);
-        list.setBounds (p);
     };
-    layout (songPanel, songList, { &newSongButton, &openSong, &renameSongButton, &deleteSongButton });
-    layout (takePanel, takeList, { &continueTake, &playTake, &openTake, &exportDry, &deleteTakeButton });
     {
-        auto lb = takeList.getBounds();
-        importButton.setBounds (lb.removeFromTop (36));
-        lb.removeFromTop (8);
-        takeList.setBounds (lb);
-    }
-    takeFolder.setVisible (false);
-    {
-        // tabs: the dry recordings | the exports; a player under the list
-        auto p = filePanel.reduced (12, 10).withTrimmedTop (30);
-        auto tabs = p.removeFromTop (30);
-        dryTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2).reduced (2, 0));
-        exportsTab.setBounds (tabs.reduced (2, 0));
-        p.removeFromTop (2);
-        // the 'for Claude' buttons belong to the DRY recordings
-        forClaude.setVisible (! showExports);
-        forClaudeWav.setVisible (! showExports);
-        dryNote.setVisible (! showExports);
-        if (! showExports)
-        {
-            dryNote.setBounds (p.removeFromTop (18));
-            auto cl = p.removeFromBottom (34);
-            forClaude.setBounds (cl.removeFromLeft ((cl.getWidth() - 8) / 2));
-            cl.removeFromLeft (8);
-            forClaudeWav.setBounds (cl);
-            p.removeFromBottom (6);
-        }
-        p.removeFromTop (4);
-        auto row = p.removeFromBottom (34);
-        playFileButton.setBounds (row.removeFromLeft ((row.getWidth() - 8) / 2));
-        row.removeFromLeft (8);
-        showFile.setBounds (row);
+        auto p = songPanel.reduced (12, 10).withTrimmedTop (30);
+        buttonRow (p.removeFromBottom (34), { &openSong, &renameSongButton, &deleteSongButton });
         p.removeFromBottom (6);
-        fileSeek.setBounds (p.removeFromBottom (22));
-        nowPlaying.setBounds (p.removeFromBottom (20));
-        p.removeFromBottom (4);
+        buttonRow (p.removeFromBottom (34), { &newSongButton });
+        p.removeFromBottom (8);
+        songList.setBounds (p);
+    }
+    {
+        auto p = takePanel.reduced (12, 10).withTrimmedTop (30);
+        importButton.setBounds (p.removeFromTop (36));
+        p.removeFromTop (8);
+        buttonRow (p.removeFromBottom (34), { &openTake, &exportDry, &deleteTakeButton });
+        p.removeFromBottom (6);
+        buttonRow (p.removeFromBottom (34), { &playTake, &continueTake, &versionsButton });
+        p.removeFromBottom (8);
+        takeList.setBounds (p);
+    }
+    {
+        auto p = filePanel.reduced (12, 10).withTrimmedTop (30);
+        buttonRow (p.removeFromBottom (34), { &showFile, &forClaudeWav, &forClaude });
+        p.removeFromBottom (6);
+        if (cleanupButton.isVisible()) { cleanupButton.setBounds (p.removeFromBottom (32)); p.removeFromBottom (6); }
         fileList.setBounds (p);
     }
     overlay.setBounds (getLocalBounds());
-    {
-        // two rows of buttons under the versions
-        auto p = versionPanel.reduced (12, 10).withTrimmedTop (30);
-        auto row2 = p.removeFromBottom (34);
-        p.removeFromBottom (6);
-        auto row1 = p.removeFromBottom (34);
-        p.removeFromBottom (8);
-        versionList.setBounds (p);
-        const int w1 = (row1.getWidth() - 16) / 3;
-        loadVersionButton.setBounds (row1.removeFromLeft (w1)); row1.removeFromLeft (8);
-        compareVersion.setBounds (row1.removeFromLeft (w1)); row1.removeFromLeft (8);
-        saveVersionButton.setBounds (row1);
-        const int w2 = (row2.getWidth() - 8) / 2;
-        renameVersionButton.setBounds (row2.removeFromLeft (w2)); row2.removeFromLeft (8);
-        starVersion.setBounds (row2);
-    }
 }

@@ -324,6 +324,9 @@ MainComponent::MainComponent()
 
     // remember the audio devices, headphone delay and guide preference between sessions
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
+    // listening through the Scarlett on Windows Audio: its ASIO driver is better in every way (exact delay, lowest latency)
+    if (AudioEngine::isFocusriteName (engine.getOutputDeviceName()) && ! engine.getDeviceManager().getCurrentAudioDeviceType().containsIgnoreCase ("ASIO"))
+        engine.switchToAsio();
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
     engine.setLearnedSyncMs ((float) props().getDoubleValue ("learnedSyncMs", 0.0));
     engine.setRoundTripMs ((float) props().getDoubleValue ("roundTripMs", -1.0), props().getValue ("roundTripKey"));   // the measured recording delay   // what the automatic sync learned about this computer

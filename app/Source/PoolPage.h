@@ -6,6 +6,54 @@
 
 #include <optional>
 
+/** The player's waveform: click or drag anywhere to jump there. */
+class WaveSeek : public juce::Component, private juce::ChangeListener
+{
+public:
+    WaveSeek() { fm.registerBasicFormats(); thumb.addChangeListener (this); }
+    ~WaveSeek() override { thumb.removeChangeListener (this); }
+    void setSource (const juce::File& f) { if (f == source) return; source = f; thumb.setSource (f.existsAsFile() ? new juce::FileInputSource (f) : nullptr); repaint(); }
+    void setPosition (double frac) { if (std::abs (frac - pos) > 0.0005) { pos = frac; repaint(); } }
+    std::function<void (double)> onSeek;   // 0..1
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (Theme::bg1);
+        g.fillRoundedRectangle (r, 6.0f);
+        if (thumb.getTotalLength() > 0)
+        {
+            const auto played = r.withWidth (r.getWidth() * (float) pos);
+            g.setColour (Theme::violet.withAlpha (0.45f));
+            thumb.drawChannels (g, r.reduced (2.0f).toNearestInt(), 0.0, thumb.getTotalLength(), 1.0f);
+            g.saveState();
+            g.reduceClipRegion (played.toNearestInt());
+            g.setColour (Theme::violet);
+            thumb.drawChannels (g, r.reduced (2.0f).toNearestInt(), 0.0, thumb.getTotalLength(), 1.0f);
+            g.restoreState();
+        }
+        else
+        {
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (13.0f));
+            g.drawText ("Double-click a take or a file to hear it here", r, juce::Justification::centred);
+        }
+        const float x = r.getX() + r.getWidth() * (float) pos;
+        g.setColour (Theme::gold);
+        g.fillRect (x - 1.0f, r.getY(), 2.0f, r.getHeight());
+    }
+    void mouseDown (const juce::MouseEvent& e) override { seekTo (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { seekTo (e); }
+
+private:
+    void seekTo (const juce::MouseEvent& e) { pos = juce::jlimit (0.0, 1.0, (double) e.x / juce::jmax (1, getWidth())); repaint(); if (onSeek) onSeek (pos); }
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { repaint(); }
+    juce::AudioFormatManager fm;
+    juce::AudioThumbnailCache cache { 4 };
+    juce::AudioThumbnail thumb { 512, fm, cache };
+    juce::File source;
+    double pos = 0.0;
+};
+
 /** The Pool - everything you made, in one place (like Cubase's Pool / project browser):
     your songs, every take of the open song (each REC makes a new take - nothing is overwritten),
     and the files: recordings and exports. Play, open, rename, delete, show in folder,
@@ -92,7 +140,7 @@ private:
     AudioEngine& engine;
     juce::Array<juce::File> songs;
     juce::Array<int> songTakeCounts;   // counted when the list refreshes, never while painting
-    struct FileRow { juce::File file; juce::String kind; };
+    struct FileRow { juce::File file; juce::String kind, label; };   // kind "Header": a section title (label), not a file
     std::vector<FileRow> files;
     int fileSel = -1;
 
@@ -131,4 +179,23 @@ private:
     juce::Label compareInfo;
     juce::TextButton compareToggle { "Compare versions (A / B / C / D)" };
     bool busy = false;
+
+    // ---- the player along the bottom: whatever you double-clicked (a take = all its tracks; a file)
+    enum class PlayerSource { None, Take, File };
+    PlayerSource playerSource = PlayerSource::None;
+    juce::TextButton playerPlay, playerBack { juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x80\xe2\x97\x80  5 s")) },
+                     playerFwd { juce::String (juce::CharPointer_UTF8 ("5 s  \xe2\x96\xb6\xe2\x96\xb6")) },
+                     playerStart { juce::String (juce::CharPointer_UTF8 ("\xe2\x8f\xae  From the start")) };
+    juce::Label playerTitle, playerTime;
+    WaveSeek wave;
+    juce::Rectangle<int> playerPanel;
+    void playTakeNow (int takeIndex);
+    void playerToggle();
+    void playerJump (double deltaSec, bool absolute);
+    double playerLength() const;
+    double playerPos() const;
+    juce::TextButton versionsButton { "Sounds you tried..." }, cleanupButton { "Tidy up duplicates" };
+    void showVersionsMenu();
+    juce::Array<juce::File> duplicateCopies() const;
+    void tidyDuplicates();
 };

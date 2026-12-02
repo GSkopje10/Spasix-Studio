@@ -435,6 +435,41 @@ juce::String AudioEngine::autoSetup()
     return msg;
 }
 
+juce::String AudioEngine::switchToAsio()
+{
+    if (deviceManager.getCurrentAudioDeviceType().containsIgnoreCase ("ASIO")) return {};
+    for (auto* type : deviceManager.getAvailableDeviceTypes())
+    {
+        if (! type->getTypeName().containsIgnoreCase ("ASIO")) continue;
+        type->scanForDevices();
+        juce::String dev;
+        for (auto& n : type->getDeviceNames (true)) if (isFocusriteName (n)) { dev = n; break; }
+        if (dev.isEmpty()) return "No Focusrite ASIO driver found.";
+        const auto before = deviceManager.createStateXml();
+        bridge.close();
+        deviceManager.setCurrentAudioDeviceType (type->getTypeName(), true);
+        auto setup = deviceManager.getAudioDeviceSetup();
+        setup.inputDeviceName = dev;
+        setup.outputDeviceName = dev;
+        setup.useDefaultInputChannels = false;
+        setup.inputChannels.clear();
+        setup.inputChannels.setRange (0, 64, true);
+        setup.useDefaultOutputChannels = true;
+        setup.sampleRate = 48000.0;
+        setup.bufferSize = 256;   // 5 ms: safe from cuts, still tight
+        auto err = deviceManager.setAudioDeviceSetup (setup, true);
+        if (err.isNotEmpty()) { setup.sampleRate = 0; setup.bufferSize = 0; err = deviceManager.setAudioDeviceSetup (setup, true); }
+        if (err.isNotEmpty())
+        {
+            deviceManager.initialise (64, 2, before.get(), true);   // back to how it was
+            return "The ASIO driver didn't open: " + err;
+        }
+        sendChangeMessage();
+        return {};
+    }
+    return "This SpasiX was built without ASIO.";
+}
+
 void AudioEngine::restoreDeviceState (const juce::XmlElement* savedState)
 {
     if (savedState != nullptr)
@@ -585,6 +620,7 @@ juce::String AudioEngine::getOutputDeviceName() const
 
 juce::String AudioEngine::setOutputDevice (const juce::String& name)
 {
+    if (isFocusriteName (name) && ! isBluetoothName (name) && switchToAsio().isEmpty()) return {};
     auto setup = deviceManager.getAudioDeviceSetup();
 
     // ASIO drives one device only - Bluetooth or laptop outputs need Windows Audio (WASAPI)
@@ -1844,7 +1880,9 @@ void AudioEngine::scanTakesOnDisk()
 juce::File AudioEngine::getDryFolder() const
 {
     // a Colab keeps its dry recordings inside the shared song: Colab song / Dry Original recordings
-    return colabFolder != juce::File() ? colabFolder.getChildFile ("Dry Original recordings") : Library::dryDir();
+    // the safety copy of every recording (kept even if a take or song is deleted) lives out of the way, in
+    // SpasiX Studio / Backup of recordings - Exports only holds files you exported yourself (no duplicates there)
+    return colabFolder != juce::File() ? colabFolder.getChildFile ("Dry Original recordings") : Library::root().getChildFile ("Backup of recordings");
 }
 
 void AudioEngine::setColab (const juce::File& sharedSongFolder, const juce::String& person)
@@ -1871,7 +1909,7 @@ void AudioEngine::leaveColab()
 
 void AudioEngine::syncDryFolder()
 {
-    // every recorded take, exactly as recorded, in Exports / Dry Original recordings:
+    // every recorded take, exactly as recorded, in the backup folder:
     // "Song - Take 3 - Lead Vocal - 2026-12-01.wav" (the day it was recorded). Kept for good - deleting a take or a song
     // never deletes these. Hard links on NTFS: the same file under a second name, so it costs no extra disk space.
     std::vector<std::pair<juce::File, juce::File>> todo;
@@ -2723,7 +2761,8 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
     auto writeAll = [&] (const juce::AudioBuffer<float>& buf, const juce::String& fileBase, float p0, float p1) -> bool
     {
         const float* chans[2] = { buf.getReadPointer (0), buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0) };
-        const auto legal = sameNameAs.isNotEmpty() ? sameNameAs : freshName (exports, juce::File::createLegalFileName (fileBase + (pluginSound.load() && o.what != W::Dry && o.what != W::TracksDry ? " - Plugin sound" : "") + dateEnd));
+        // the same export on the same day replaces the old file - never "(2)", "(3)"... copies
+        const auto legal = sameNameAs.isNotEmpty() ? sameNameAs : (juce::File::createLegalFileName (fileBase + (pluginSound.load() && o.what != W::Dry && o.what != W::TracksDry ? " - Plugin sound" : "") + dateEnd));
         const auto wavFile = exports.getChildFile (legal + ".wav");
         const auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-export-" + juce::String (juce::Random::getSystemRandom().nextInt()) + ".wav");
         const auto wavTarget = (o.wav && ! skipWav) ? wavFile : tmpWav;
@@ -2869,8 +2908,9 @@ AudioEngine::ExportResult AudioEngine::writeMaster (std::vector<float>& l, std::
 
     auto exports = Library::masteredDir();
     exports.createDirectory();
-    const auto uniqueBase = freshName (exports, juce::File::createLegalFileName ((baseName.startsWithIgnoreCase (songName) ? baseName : songName + " - " + baseName)
-                                                                                  + (pluginSound.load() ? " - Plugin sound" : "") + " - " + Library::dateStamp()));
+    // the same master on the same day replaces the old one (no "(2)" copies)
+    const auto uniqueBase = juce::File::createLegalFileName ((baseName.startsWithIgnoreCase (songName) ? baseName : songName + " - " + baseName)
+                                                             + (pluginSound.load() ? " - Plugin sound" : "") + " - " + Library::dateStamp());
     res.wav  = exports.getChildFile (uniqueBase + ".wav");
     res.flac = exports.getChildFile (uniqueBase + ".flac");
 
