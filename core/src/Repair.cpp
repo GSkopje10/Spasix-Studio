@@ -95,13 +95,31 @@ namespace
         The missing piece is rebuilt from the note itself: the waveform before the hole is continued forwards at its own
         pitch period, the waveform after it backwards, and the two are cross-faded - so the voice or the string keeps
         ringing through the hole instead of stuttering. */
+    /** Rebuilds x[i, e) from the note itself: the waveform before continued forwards at its pitch period, the one after
+        continued backwards, cross-faded. */
+    void rebuildGap (std::vector<float>& x, int i, int e, double fs)
+    {
+        const int n = (int) x.size(), L = e - i;
+        const int lo = std::max (8, (int) (fs / 1000.0)), hiMax = (int) (fs * 0.031), win = (int) (fs * 0.0107);
+        if (L <= 0 || i - L < 0 || e + L > n) return;
+        const int hi1 = std::min (hiMax, i - 1 - win), hi2 = std::min (hiMax, n - e - 1 - win);
+        const int p1 = hi1 > lo ? periodAt (x, i, -1, lo, hi1, win) : L;
+        const int p2 = hi2 > lo ? periodAt (x, e - 1, 1, lo, hi2, win) : L;
+        std::vector<float> fwd ((size_t) L), bwd ((size_t) L);
+        for (int k = 0; k < L; ++k) fwd[(size_t) k] = k - p1 >= 0 ? fwd[(size_t) (k - p1)] : x[(size_t) (i + k - p1)];
+        for (int k = L - 1; k >= 0; --k) bwd[(size_t) k] = k + p2 < L ? bwd[(size_t) (k + p2)] : x[(size_t) (i + k + p2)];
+        for (int k = 0; k < L; ++k)
+        {
+            const float w = 0.5f - 0.5f * (float) std::cos (3.14159265358979 * (k + 0.5) / L);
+            x[(size_t) (i + k)] = (1.0f - w) * fwd[(size_t) k] + w * bwd[(size_t) k];
+        }
+    }
+
     int fixDigitalHoles (std::vector<float>& x, double fs)
     {
         const int n = (int) x.size();
         const int minRun = 4, maxRun = (int) (fs * 0.1);   // 24-bit audio never has 4 exact zeros in a row inside sound
-        const int lo = std::max (8, (int) (fs / 1000.0)), hiMax = (int) (fs * 0.031), win = (int) (fs * 0.0107);
         int fixed = 0;
-        std::vector<float> fwd, bwd;
         for (int i = 1; i < n; )
         {
             if (x[(size_t) i] != 0.0f || x[(size_t) i - 1] == 0.0f) { ++i; continue; }
@@ -115,20 +133,7 @@ namespace
                 for (int k = 0; k < L; ++k) { before += std::abs (x[(size_t) (i - L + k)]); after += std::abs (x[(size_t) (e + k)]); }
                 if (before / L > 1e-4 && after / L > 1e-4)
                 {
-                    // how far we can look on each side for the period
-                    const int hi1 = std::min (hiMax, i - 1 - win), hi2 = std::min (hiMax, n - e - 1 - win);
-                    const int p1 = hi1 > lo ? periodAt (x, i, -1, lo, hi1, win) : L;
-                    const int p2 = hi2 > lo ? periodAt (x, e - 1, 1, lo, hi2, win) : L;
-                    fwd.assign ((size_t) L, 0.0f); bwd.assign ((size_t) L, 0.0f);
-                    for (int k = 0; k < L; ++k)   // continue forwards (repeating what is already continued)
-                        fwd[(size_t) k] = k - p1 >= 0 ? fwd[(size_t) (k - p1)] : x[(size_t) (i + k - p1)];
-                    for (int k = L - 1; k >= 0; --k)
-                        bwd[(size_t) k] = k + p2 < L ? bwd[(size_t) (k + p2)] : x[(size_t) (i + k + p2)];
-                    for (int k = 0; k < L; ++k)
-                    {
-                        const float w = 0.5f - 0.5f * (float) std::cos (3.14159265358979 * (k + 0.5) / L);
-                        x[(size_t) (i + k)] = (1.0f - w) * fwd[(size_t) k] + w * bwd[(size_t) k];
-                    }
+                    rebuildGap (x, i, e, fs);
                     ++fixed;
                 }
             }
@@ -182,21 +187,6 @@ namespace
             f = g;
         }
         return fixed;
-    }
-
-    /** Fills [s0, s1) with the audio just before it, faded in and crossfaded into what comes after. */
-    void fillFromBefore (std::vector<float>& x, long s0, long s1)
-    {
-        const long L = s1 - s0;
-        if (L <= 0 || s0 - L < 0 || s1 >= (long) x.size()) return;
-        const long fadeIn = std::min (32L, L / 4);
-        for (long i = 0; i < L; ++i)
-        {
-            const float t = (float) i / (float) L;
-            const float in = i < fadeIn ? (float) (i + 1) / (float) (fadeIn + 1) : 1.0f;
-            const float src = x[(size_t) (s0 - L + i)];
-            x[(size_t) (s0 + i)] = in * (src * (1.0f - t * t) + x[(size_t) (s0 + i)] * (t * t)) + (1.0f - in) * x[(size_t) (s0 + i)];
-        }
     }
 
     /** Gentle spectral gate: bins at the noise floor are turned down, music above it untouched. */
@@ -417,8 +407,18 @@ RepairReport repairTrack (std::vector<float>& x, double fs, float strength, cons
     r.clipsFixed = fixClipping (x, fs);
     r.clicksFixed = fixClicks (x, fs);
     r.gapsFixed = fixGaps (x, fs);
-    if (shared != nullptr)   // the computer lost audio on every input at once: fill it on this track too
-        for (auto& g : *shared) { fillFromBefore (x, g.first, g.second); ++r.gapsFixed; }
+    if (shared != nullptr)   // the computer lost audio on every input at once: rebuild it on this track too
+        for (auto& g : *shared)
+        {
+            // the inside of the gap (the found range has a millisecond of sound on each side)
+            const long m = (long) (fs * 0.0015), a0 = g.first + m, a1 = g.second - m;
+            double e = 0;
+            for (long k = a0; k < a1 && k < (long) x.size(); ++k) e += (double) x[(size_t) k] * x[(size_t) k];
+            const double db = 10.0 * std::log10 (e / (double) std::max (1L, a1 - a0) + 1e-12);
+            if (db > -45.0) continue;   // already rebuilt (an exact-zero hole) - never twice
+            rebuildGap (x, (int) g.first, (int) g.second, fs);
+            ++r.gapsFixed;
+        }
     // measure the background in the quietest 20 % of 20 ms frames, before and after
     const int hop = std::max (16, (int) (fs * 0.02));
     const int frames = (int) x.size() / hop;
