@@ -146,6 +146,18 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     songName.setFont (Theme::font (18.0f, true));
     songName.onReturnKey = [this] { engine.setSongName (songName.getText()); takeList.updateContent(); rebuildLanes(); };
     songName.onFocusLost = songName.onReturnKey;
+    songName.setTextToShowWhenEmpty ("Song name", Theme::textDim);
+    songName.setTooltip ("The song. Every take, track and export is filed under it in the Library.");
+    artistName.setTextToShowWhenEmpty ("Artist", Theme::textDim);
+    artistName.setTooltip ("Who is recording (you, a friend, a band) - saved with the song and every take.");
+    artistName.setText (engine.getArtist(), false);
+    artistName.onReturnKey = [this] { engine.setArtist (artistName.getText()); };
+    artistName.onFocusLost = artistName.onReturnKey;
+    sessionField.setTextToShowWhenEmpty ("Session (e.g. Living room, 2 Dec)", Theme::textDim);
+    sessionField.setTooltip ("The recording session - every take you record now carries this name in the Library.");
+    sessionField.onReturnKey = [this] { engine.setSessionName (sessionField.getText()); };
+    sessionField.onFocusLost = sessionField.onReturnKey;
+    for (auto* ed : { &artistName, &sessionField }) { ed->setFont (Theme::font (14.0f)); addAndMakeVisible (ed); }
 
     bpm.onChange = [this] (double) { pushTempo(); };
     // the tempo is typed in: a clear box under the knob - click, type 96, Enter
@@ -306,6 +318,22 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     captureToggle.onClick = [this] { engine.setCaptureComputer (captureToggle.getToggleState()); };
 
     timeline.onAddTrack = [this] { addTrack(); };
+    timeline.onStartOver = [this] (int track)
+    {
+        // record one track again: its recording goes (Ctrl+Z brings it back), a fresh line for it is armed
+        const int sel = engine.getSelectedTake();
+        if (sel < 0 || sel >= engine.getTakes().size() || track < 0 || track >= engine.getTakes()[sel].trackFiles.size()) return;
+        const auto t = engine.getTakes()[sel];
+        const auto name = track < t.trackNames.size() ? t.trackNames[track] : juce::String ("Track");
+        const auto kind = track < t.sources.size() ? (spasix::SourceType) t.sources[track] : spasix::SourceType::Generic;
+        const auto colour = track < t.colours.size() ? (juce::uint32) t.colours[track] : 0u;
+        int input = 0;   // the input this kind of track recorded from in this session, if there is one
+        for (auto& st : engine.getSession().tracks) if (st.source == kind) { input = st.inputChannel; break; }
+        engine.deleteTrack (sel, track);
+        if (engine.getTakes()[sel].trackFiles.isEmpty()) { engine.deselectTake(); rebuildLanes(); return; }
+        beginLayer (kind, input, name, colour);
+        rebuildLanes();
+    };
     noInterfaceNote.setText ("NO AUDIO INTERFACE - recording with the laptop mic: one track, demo quality. Connect your Focusrite for real tracks.", juce::dontSendNotification);
     noInterfaceNote.setFont (Theme::font (13.5f, true));
     noInterfaceNote.setColour (juce::Label::textColourId, Theme::amber);
@@ -375,7 +403,9 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
     importButton.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.3f));
     importButton.onClick = [this] { importAudio(); };
     deleteButton.onClick = [this] { deleteTake(); };
-    deleteButton.setTooltip ("Removes this recording from the Record tab, so you can start fresh.\n(A safety copy stays in the Pool, step 6, in case you need it back.)");
+    deleteButton.setButtonText ("Put this take away");
+    deleteButton.setTooltip ("Clears the tracks area so you can start something new. Nothing is deleted: the whole take stays in the Library (step 6).\n"
+                             "To record ONE track again: right-click it > Start over.");
     newRecording.setColour (juce::TextButton::buttonColourId, Theme::red.darker (0.45f));
     newRecording.setTooltip ("A fresh, empty arrange, ready to record. Your earlier takes stay in the Pool.");
     newRecording.onClick = [this] { engine.deselectTake(); rebuildLanes(); takeList.updateContent(); };
@@ -524,6 +554,7 @@ void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
     backingVolume.setVisible (engine.hasBackingTrack());
     backingVolume.setValue (engine.getBackingGainDb(), juce::dontSendNotification);
     takeList.updateContent();
+    if (! artistName.hasKeyboardFocus (true) && artistName.getText() != engine.getArtist()) artistName.setText (engine.getArtist(), false);
     if (engine.isLayerMode() && engine.getSelectedTake() < 0 && engine.getState() == AudioEngine::State::Stopped) stopLayering();
     resized();   // the swap button shows only for takes with a vocal and a guitar
     {
@@ -812,56 +843,62 @@ void RecordPage::resized()
     auto r = getLocalBounds().reduced (16);
     takePanel = r.removeFromRight (300).withTrimmedLeft (12);
     auto mainArea = r;
-    controlPanel = mainArea.removeFromTop (212);   // compact: the tracks get the room
+    controlPanel = mainArea.removeFromTop (156);   // one compact strip: the tracks are what matters - they get the room
     mainArea.removeFromTop (10);
     lanePanel = mainArea;
 
     {
-        // left: song + backing track  |  your options  |  tempo  |  REC  |  time and play / stop
-        auto c = controlPanel.reduced (20, 10);
-        c.removeFromTop (26);
-        auto left = c.removeFromLeft (250);
-        songLabel.setBounds (left.removeFromTop (16));
-        songName.setBounds (left.removeFromTop (32));
-        left.removeFromTop (10);
-        auto br = left.removeFromTop (30);
-        loadBacking.setBounds (br.removeFromLeft (170));
-        br.removeFromLeft (8);
+        // song + backing  |  options (3 columns)  |  tempo  |  REC  |  time, click & tempo
+        auto c = controlPanel.reduced (18, 8);
+        c.removeFromTop (24);
+        auto left = c.removeFromLeft (260);
+        songLabel.setVisible (false);
+        songName.setBounds (left.removeFromTop (30));
+        left.removeFromTop (6);
+        artistName.setBounds (left.removeFromTop (28));
+        left.removeFromTop (6);
+        sessionField.setBounds (left.removeFromTop (28));
+        c.removeFromLeft (16);
+
+        auto toggles = c.removeFromLeft (juce::jlimit (420, 640, c.getWidth() - 640));
+        const int tw = toggles.getWidth() / 3;
+        auto colA = toggles.removeFromLeft (tw), colB = toggles.removeFromLeft (tw), colC = toggles;
+        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle }) { t->setBounds (colA.removeFromTop (26)); colA.removeFromTop (8); }
+        for (auto* t : { &monitorFxToggle, &autoPresetToggle, &handsFreeToggle }) { t->setBounds (colB.removeFromTop (26)); colB.removeFromTop (8); }
+        captureToggle.setBounds (colC.removeFromTop (26));
+        colC.removeFromTop (6);
+        auto br = colC.removeFromTop (28);
+        loadBacking.setBounds (br.removeFromLeft (juce::jmin (160, br.getWidth() - 40)));
+        br.removeFromLeft (6);
         clearBacking.setBounds (br);
-        left.removeFromTop (4);
-        backingLabel.setBounds (left.removeFromTop (22));
-        backingVolume.setBounds (left.removeFromTop (24));
-        c.removeFromLeft (20);
+        colC.removeFromTop (2);
+        backingLabel.setBounds (colC.removeFromTop (16));
+        backingVolume.setBounds (colC.removeFromTop (18));
+        bpm.setBounds (c.removeFromLeft (100).withSizeKeepingCentre (96, juce::jmin (124, c.getHeight() + 8)));
 
-        // the options in two columns
-        auto toggles = c.removeFromLeft (juce::jlimit (440, 600, c.getWidth() - 640));
-        auto colA = toggles.removeFromLeft (toggles.getWidth() * 9 / 20), colB = toggles;
-        for (auto* t : { &clickToggle, &countInToggle, &monitorToggle, &monitorFxToggle }) { t->setBounds (colA.removeFromTop (26)); colA.removeFromTop (12); }
-        for (auto* t : { &autoPresetToggle, &handsFreeToggle, &captureToggle }) { t->setBounds (colB.removeFromTop (26)); colB.removeFromTop (12); }
-        bpm.setBounds (c.removeFromLeft (116).withSizeKeepingCentre (110, 140));
-
-        auto transport = c;
-        auto recArea = transport.removeFromLeft (150);
-        recButton.setBounds (recArea.withSizeKeepingCentre (140, 140));
-        auto right = transport.reduced (8, 0);
-        timeLabel.setBounds (right.removeFromTop (36));
-        stateLabel.setBounds (right.removeFromTop (16));
-        timingLabel.setBounds (right.removeFromTop (16));
-        right.removeFromTop (2);
+        auto recArea = c.removeFromLeft (118);
+        recButton.setBounds (recArea.withSizeKeepingCentre (108, 108));
+        auto right = c.reduced (8, 0);
         {
-            // click & tempo, under the clock
-            auto ct = right.withSizeKeepingCentre (juce::jmin (520, right.getWidth()), right.getHeight());
-            clickLabel.setBounds (ct.removeFromTop (14));
+            auto top = right.removeFromTop (26);
+            timeLabel.setBounds (top.removeFromLeft (120));
+            stateLabel.setBounds (top);
+            timingLabel.setBounds (right.removeFromTop (14));
+        }
+        right.removeFromTop (4);
+        {
+            // click & tempo: every box wide enough to read
+            auto ct = right;
+            clickLabel.setVisible (false);
             auto r1 = ct.removeFromTop (28);
-            const int w = (r1.getWidth() - 16) / 3;
-            tapButton.setBounds (r1.removeFromLeft (w - 70)); r1.removeFromLeft (4);
-            resetTempo.setBounds (r1.removeFromLeft (66)); r1.removeFromLeft (8);
-            signatureBox.setBounds (r1.removeFromLeft (w)); r1.removeFromLeft (8);
+            tapButton.setVisible (false);
+            resetTempo.setBounds (r1.removeFromLeft (70)); r1.removeFromLeft (6);
+            signatureBox.setBounds (r1.removeFromLeft (juce::jmax (90, r1.getWidth() / 2 - 3))); r1.removeFromLeft (6);
             countInBars.setBounds (r1);
-            ct.removeFromTop (4);
-            auto r2 = ct.removeFromTop (26);
-            clickSound.setBounds (r2.removeFromLeft (w)); r2.removeFromLeft (8);
-            clickListen.setBounds (r2.removeFromLeft (juce::jmin (170, r2.getWidth() / 2))); r2.removeFromLeft (8);
+            ct.removeFromTop (6);
+            auto r2 = ct.removeFromTop (28);
+            clickListen.setBounds (r2.removeFromLeft (juce::jmin (170, r2.getWidth() / 2))); r2.removeFromLeft (6);
+            clickSound.setBounds (r2.removeFromLeft (juce::jmax (90, r2.getWidth() / 2))); r2.removeFromLeft (6);
             clickVolume.setBounds (r2);
             ct.removeFromTop (4);
             punchToggle.setVisible (engine.isLayerMode());

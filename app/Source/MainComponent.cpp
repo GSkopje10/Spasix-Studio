@@ -932,6 +932,11 @@ void MainComponent::updateNextStep()
 
     if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn)
         text = {};   // the red recording banner says it (text under it showed through)
+    else if (mode == Mode::Karaoke)
+    {
+        text = page == &pool ? "Your songs, takes and exports - double-click to hear them."
+                             : "Find a song, sing over it - your mic sounds like a concert. Record it to keep it.";
+    }
     else if (page == &style)
     {
         text = "Step 1: pick the sound of your song (or let the AI decide). It sets the presets and the master for every take.";

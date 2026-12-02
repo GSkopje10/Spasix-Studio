@@ -707,7 +707,7 @@ void MasterPage::resized()
     rr.removeFromTop (10);
     {
         // SpasiX Master tools: tonal balance / width & limiter / each track
-        const int h = juce::jmax (220, rr.getHeight() - 78 - 50);
+        const int h = juce::jmax (220, rr.getHeight() - 78 - 96);   // leave the result text room for 4 lines (it was cut off)
         mixerBox = rr.removeFromTop (h).expanded (14, 0);
         auto box = mixerBox.reduced (14, 0).withTrimmedTop (36).withTrimmedBottom (10);
         auto tabs = box.removeFromTop (30);

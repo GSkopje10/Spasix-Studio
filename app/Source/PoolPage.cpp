@@ -43,7 +43,8 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         g.drawText (f.getFileName() + (current ? "   (open)" : ""), 14, 4, w - 20, h / 2, juce::Justification::centredLeft, true);
         g.setColour (Theme::textDim);
         g.setFont (Theme::font (11.5f));
-        g.drawText (juce::String (takes) + " take" + (takes == 1 ? "" : "s") + "   -   " + f.getLastModificationTime().formatted ("%d %b %Y %H:%M"),
+        const auto artist = AudioEngine::artistOf (f);
+        g.drawText ((artist.isNotEmpty() ? artist + "   -   " : juce::String()) + juce::String (takes) + " take" + (takes == 1 ? "" : "s") + "   -   " + f.getLastModificationTime().formatted ("%d %b %Y %H:%M"),
                     14, h / 2, w - 20, h / 2 - 4, juce::Justification::centredLeft, true);
     };
     songModel.doubleClicked = [this] (int) { openSong.triggerClick(); };
@@ -58,6 +59,9 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
         const auto& t = engine.getTakes().getReference (r);
         rowBackground (g, w, h, sel, r == engine.getSelectedTake());
         juce::String title = t.trackFiles.isEmpty() ? juce::String ("Imported song") : "Take " + juce::String (t.number);
+        if (t.title.isNotEmpty()) title << "  -  " << t.title;
+        if (t.session.isNotEmpty() || t.artist.isNotEmpty())
+            title << "      " << (t.session.isNotEmpty() ? t.session : juce::String()) << (t.session.isNotEmpty() && t.artist.isNotEmpty() ? "  |  " : "") << t.artist;
         for (auto& st : t.stems) if (t.trackFiles.isEmpty() && (st.group == "song" || st.group == "import")) { title = st.name; break; }
         g.setColour (Theme::text);
         g.setFont (Theme::font (14.0f, true));
@@ -71,6 +75,27 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     };
     takeModel.clicked = [this] (int r) { if (r != engine.getSelectedTake()) { engine.stop(); engine.selectTake (r); } refreshVersions(); refreshFiles(); };
     takeModel.doubleClicked = [this] (int r) { playTakeNow (r); };   // double-click = hear it, right here
+    takeModel.rightClicked = [this] (int r)
+    {
+        if (r < 0 || r >= engine.getTakes().size()) return;
+        if (r != engine.getSelectedTake()) { engine.stop(); engine.selectTake (r); refreshVersions(); refreshFiles(); }
+        takeList.selectRow (r);
+        juce::PopupMenu m;
+        m.addItem (1, "Rename this take...");
+        m.addItem (2, "Play it");
+        m.addItem (3, "Record more on it");
+        m.addSeparator();
+        m.addItem (4, "Delete take...");
+        juce::Component::SafePointer<PoolPage> safe (this);
+        m.showMenuAsync ({}, [safe, r] (int id)
+        {
+            if (safe == nullptr) return;
+            if (id == 1) safe->renameTakeAsk (r);
+            else if (id == 2) safe->playTakeNow (r);
+            else if (id == 3) safe->continueTake.triggerClick();
+            else if (id == 4) safe->deleteTake();
+        });
+    };
     takeList.setModel (&takeModel);
     takeList.setRowHeight (52);
 
@@ -160,6 +185,40 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     };
     fileModel.clicked = [this] (int r) { fileSel = r >= 0 && r < (int) files.size() && files[(size_t) r].kind != "Header" ? r : -1; };
     fileModel.doubleClicked = [this] (int r) { if (r >= 0 && r < (int) files.size() && files[(size_t) r].kind != "Header") playFile (files[(size_t) r].file); };
+    fileModel.rightClicked = [this] (int r)
+    {
+        if (r < 0 || r >= (int) files.size() || files[(size_t) r].kind == "Header") return;
+        fileSel = r; fileList.selectRow (r);
+        const auto row = files[(size_t) r];
+        juce::PopupMenu m;
+        if (row.kind == "Recorded") m.addItem (1, "Rename this track...");
+        m.addItem (2, "Play it");
+        m.addItem (3, "Show in folder");
+        juce::Component::SafePointer<PoolPage> safe (this);
+        m.showMenuAsync ({}, [safe, row] (int id)
+        {
+            if (safe == nullptr) return;
+            if (id == 2) safe->playFile (row.file);
+            else if (id == 3) row.file.revealToUser();
+            else if (id == 1)
+            {
+                const int sel = safe->engine.getSelectedTake();
+                if (sel < 0 || sel >= safe->engine.getTakes().size()) return;
+                const int track = safe->engine.getTakes()[sel].trackFiles.indexOf (row.file);
+                if (track < 0) return;
+                auto* w = new juce::AlertWindow ("Rename track", "", juce::MessageBoxIconType::NoIcon);
+                w->addTextEditor ("name", row.label, "Name:");
+                w->addButton ("Rename", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, sel, track] (int res)
+                {
+                    if (res != 1 || safe == nullptr) return;
+                    const auto n = w->getTextEditorContents ("name").trim();
+                    if (n.isNotEmpty()) { safe->engine.renameTrack (sel, track, n); safe->refreshFiles(); }
+                }), true);
+            }
+        });
+    };
     fileModel.drag = [this] (int r) { return r >= 0 && r < (int) files.size() ? juce::var ("poolfile:" + files[(size_t) r].file.getFullPathName()) : juce::var(); };
     fileList.setModel (&fileModel);
     fileList.setRowHeight (40);
@@ -336,7 +395,7 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     cleanupButton.setTooltip ("Older SpasiX versions put a copy of every recording into Exports. This moves those copies out of the way (nothing is deleted).");
     cleanupButton.onClick = [this] { tidyDuplicates(); };
     addChildComponent (cleanupButton);
-    hint.setText ("Pick a song, then a take.  Double-click a take or a file to hear it in the player below.  "
+    hint.setText ("Right-click a take or a track to rename it.  Pick a song, then a take.  Double-click a take or a file to hear it in the player below.  "
                   "RECORDED = exactly as you played it.  MASTERED / MIX / DRY = files you exported.", juce::dontSendNotification);
     // one place for everything: the old 4th column, the tabs and the small player are gone
     for (auto* c : std::initializer_list<juce::Component*> { &versionList, &loadVersionButton, &compareVersion, &renameVersionButton, &starVersion, &saveVersionButton,
@@ -345,6 +404,24 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
 
     engine.addChangeListener (this);
     startTimerHz (10);
+}
+
+void PoolPage::renameTakeAsk (int r)
+{
+    if (r < 0 || r >= engine.getTakes().size()) return;
+    const auto& t = engine.getTakes().getReference (r);
+    auto* w = new juce::AlertWindow ("Name Take " + juce::String (t.number),
+                                     "e.g. 'Final vocal', 'Warm-up', 'Best guitar'. The take keeps its number.", juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor ("name", t.title, "Name:");
+    w->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<PoolPage> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, w, r] (int res)
+    {
+        if (res != 1 || safe == nullptr) return;
+        safe->engine.renameTake (r, w->getTextEditorContents ("name"));
+        safe->takeList.repaint();
+    }), true);
 }
 
 void PoolPage::playTakeNow (int r)
@@ -359,7 +436,9 @@ void PoolPage::playTakeNow (int r)
     juce::File longest; juce::int64 size = -1;
     for (auto& f : t.trackFiles) if (f.getSize() > size) { size = f.getSize(); longest = f; }
     wave.setSource (longest);
-    playerTitle.setText ("Take " + juce::String (t.number) + "  -  all " + juce::String (t.trackFiles.size()) + " tracks together (your mix)", juce::dontSendNotification);
+    playerTitle.setText ("Take " + juce::String (t.number) + (t.title.isNotEmpty() ? "  -  " + t.title : juce::String())
+                         + (t.trackFiles.size() == 1 ? juce::String ("  -  its track") : "  -  all " + juce::String (t.trackFiles.size()) + " tracks together (your mix)"),
+                         juce::dontSendNotification);
     if (engine.getState() != AudioEngine::State::Playing) engine.startPlayback();
 }
 

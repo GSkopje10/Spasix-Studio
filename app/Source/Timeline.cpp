@@ -470,7 +470,8 @@ void Timeline::paint (juce::Graphics& g)
             g.drawText ("double-click: rename  |  right-click: more", text.removeFromBottom (14.0f), juce::Justification::centredLeft, true);
         }
 
-        // what this lane is doing right now: a coloured badge under its buttons
+        // what this lane is doing right now: a coloured badge under its buttons (only where it fits)
+        if (row.getHeight() >= 60.0f)
         {
             const auto stNow = engine.getState();
             const bool recNow = stNow == AudioEngine::State::Recording || stNow == AudioEngine::State::CountIn;
@@ -550,7 +551,7 @@ void Timeline::paint (juce::Graphics& g)
             // nothing at all on this input for the last seconds: say so now, not after the take
             float loudest = 0.0f;
             for (auto v : hist) loudest = juce::jmax (loudest, v);
-            if (r.armed && hist.size() > 20 && loudest < 0.0025f)
+            if (r.armed && hist.size() > 20 && loudest < 0.0025f && row.getHeight() >= 60.0f)   // slim lanes (Mix): no room for it
             {
                 const auto names = engine.getInputChannelNames();
                 const juce::String in = r.input == AudioEngine::instrumentInput ? juce::String ("the SpasiX instrument")
@@ -909,6 +910,8 @@ void Timeline::showTrackMenu (int i)
             menu.addItem (131, "Make both lines one guitar  (mic + pickup)", ! busy);
     }
     menu.addSeparator();
+    if (! r.fromSession && r.track >= 0 && onStartOver)
+        menu.addItem (140, juce::String (juce::CharPointer_UTF8 ("\xe2\x86\xba  Start over: record this track again...")), ! busy && engine.getLoadedTrack (r.track) != nullptr);
     const bool canDelete = r.fromSession ? engine.getSession().tracks.size() > 1 : engine.getLoadedTrack (r.track) != nullptr;
     menu.addItem (2, r.fromSession ? "Remove this track" : "Delete this track's recording...", canDelete && ! busy);
 
@@ -947,6 +950,13 @@ void Timeline::showTrackMenu (int i)
         {
             auto s = self.engine.getSession();
             if (r.track < (int) s.tracks.size()) { s.tracks[(size_t) r.track].inputChannel = res == 299 ? AudioEngine::instrumentInput : res - 300; self.engine.setSession (s, true); }
+        }
+        else if (res == 140)
+        {
+            Theme::confirm ("Start " + r.name + " over?",
+                            "Its recording in this take is removed (it goes to 'Recently deleted' - Ctrl+Z brings it back), "
+                            "and a fresh line for " + r.name + " is ready: press REC and play it again over the other tracks.",
+                            "Start over", [safe, r] { if (safe != nullptr && safe->onStartOver) safe->onStartOver (r.track); });
         }
         else if (res == 2)
         {

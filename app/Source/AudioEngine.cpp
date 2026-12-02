@@ -1015,6 +1015,7 @@ void AudioEngine::setSongName (const juce::String& name)
     sessionTakes.clear();
     if (mixDirty) saveMix();
     songName = legal.isEmpty() ? "My Song" : legal;
+    artist = artistOf (getSongFolder());   // each song remembers its artist
     scanTakesOnDisk();
     loadMix();
 }
@@ -1231,6 +1232,8 @@ bool AudioEngine::startRecording()
 
     // a small JSON sidecar keeps the take's context
     pendingTake.mode = juce::String (toString (session.mode));
+    pendingTake.artist = artist;
+    pendingTake.session = sessionName.isNotEmpty() ? sessionName : "Session " + juce::Time::getCurrentTime().formatted ("%d %b %Y");
     for (auto& tr : session.tracks) if (tr.armed) { pendingTake.sources.add ((int) tr.source); pendingTake.colours.add ((int) tr.colour); }
     if (pendingTake.trackFiles.isEmpty()) { if (overdubTake < 0) takeFolder.deleteRecursively(); return false; }   // every line is switched off
     pendingTake.backing = backingFile;
@@ -1852,6 +1855,7 @@ void AudioEngine::scanTakesOnDisk()
         if (auto* cl = meta["colours"].getArray()) for (auto& v : *cl) t.colours.add ((int) v);
         if (auto* nl = meta["notes"].getArray()) for (auto& v : *nl) t.notes.add (v.toString());
         t.songNotes = meta["songNotes"].toString();
+        t.title = meta["title"].toString(); t.session = meta["session"].toString(); t.artist = meta["artist"].toString();
         t.chainApplied = (bool) meta.getProperty ("chainApplied", false);
         t.bandDone = (bool) meta.getProperty ("bandDone", false);
         t.exported = (bool) meta.getProperty ("exported", false);
@@ -3162,6 +3166,9 @@ void AudioEngine::writeTakeMeta (const Take& t)
     for (auto& n : t.notes) notes.add (n);
     meta->setProperty ("notes", notes);
     meta->setProperty ("songNotes", t.songNotes);
+    meta->setProperty ("title", t.title);
+    meta->setProperty ("session", t.session);
+    meta->setProperty ("artist", t.artist);
     juce::Array<juce::var> names;   // the names you gave the tracks (the files keep theirs)
     for (auto& n : t.trackNames) names.add (n);
     meta->setProperty ("names", names);
@@ -4128,6 +4135,31 @@ void AudioEngine::setTrackColour (int takeIndex, int track, juce::Colour c)
     t.colours.set (track, (int) c.getARGB());
     writeTakeMeta (t);
     sendChangeMessage();
+}
+
+void AudioEngine::renameTake (int takeIndex, const juce::String& title)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) return;
+    auto& t = takes.getReference (takeIndex);
+    t.title = title.trim();
+    writeTakeMeta (t);
+    sendChangeMessage();
+}
+
+void AudioEngine::setArtist (const juce::String& a)
+{
+    artist = a.trim();
+    auto f = getSongFolder().getChildFile ("song.json");
+    auto o = juce::JSON::parse (f);
+    if (! o.isObject()) o = juce::var (new juce::DynamicObject());
+    o.getDynamicObject()->setProperty ("artist", artist);
+    getSongFolder().createDirectory();
+    f.replaceWithText (juce::JSON::toString (o));
+}
+
+juce::String AudioEngine::artistOf (const juce::File& songFolder)
+{
+    return juce::JSON::parse (songFolder.getChildFile ("song.json"))["artist"].toString();
 }
 
 void AudioEngine::setTrackNotes (int takeIndex, int track, const juce::String& text)

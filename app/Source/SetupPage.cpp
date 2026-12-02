@@ -1057,7 +1057,9 @@ void SetupPage::resized()
         auto p = routingPanel.reduced (20, 14);
         p.removeFromTop (34);
         const bool laptopMode = engine.getSession().mode == RecordingMode::QuickSketch || engine.getSession().mode == RecordingMode::OneMic;
-        noInterfaceText.setBounds (p.removeFromTop (laptopMode ? 120 : 150));
+        // the text takes what is left after the buttons and every track row - the rows are never cut off
+        const int rowsH = (int) rows.size() * 30 + 10;
+        noInterfaceText.setBounds (p.removeFromTop (juce::jlimit (60, laptopMode ? 120 : 150, p.getHeight() - 36 - rowsH)));
         auto b = p.removeFromTop (36);
         findInterface.setBounds (b.removeFromLeft (200)); b.removeFromLeft (10);
         if (laptopAnyway.isVisible()) laptopAnyway.setBounds (b.removeFromLeft (juce::jmin (380, b.getWidth())));

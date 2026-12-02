@@ -193,7 +193,7 @@ private:
 
     AudioEngine& engine;
     juce::Label songLabel { {}, "SONG" };
-    juce::TextEditor songName;
+    juce::TextEditor songName, artistName, sessionField;   // the song, who records it, which session
     Knob bpm { "Tempo", 40, 220, 90, " bpm", 1 };
     juce::ToggleButton clickToggle { "Click (metronome)" }, countInToggle { "Count-in before REC" }, monitorToggle { "Hear myself" }, monitorFxToggle { "Studio sound in my headphones" },
                        autoPresetToggle { "AI produces every take by itself" },

@@ -92,6 +92,7 @@ struct Take
     std::vector<Stem> stems;
     std::vector<TimelineEdit> edits;   // cut / silence / keep / fades, applied on load and export
     juce::Array<int> colours;          // per track: your own colour (ARGB), 0 = the instrument's colour
+    juce::String title, session, artist;   // your name for the take, the session it was recorded in, who recorded it
     juce::StringArray notes;           // per track: your notes (how it's played, the idea) - shown in the Mix, sent to Claude
     juce::String songNotes;            // about the whole take / song
     bool chainApplied = false, bandDone = false, exported = false;
@@ -301,7 +302,16 @@ public:
     void saveTakeMeta (int takeIndex);
     /** Your own colour for a track of a take (0 = back to the instrument's colour). */
     void setTrackColour (int takeIndex, int track, juce::Colour c);
-    void setTrackNotes (int takeIndex, int track, const juce::String& text);   // track -1: the notes of the whole take
+    void setTrackNotes (int takeIndex, int track, const juce::String& text);
+    /** Your name for a take ("Final vocal", "Warm-up"...), shown next to its number. */
+    void renameTake (int takeIndex, const juce::String& title);
+    /** Who is recording and in which session: stamped on every new take, shown in the Library. */
+    void setArtist (const juce::String& a);
+    juce::String getArtist() const          { return artist; }
+    void setSessionName (const juce::String& s) { sessionName = s.trim(); }
+    juce::String getSessionName() const     { return sessionName; }
+    /** The artist saved with a song (song.json), for the Library's song list. */
+    static juce::String artistOf (const juce::File& songFolder);   // track -1: the notes of the whole take
 
     // ---- groups (buses) and the shared room: like a console, every track plays through its group
     /** The group a track of a take plays through (its own choice, or by its kind). */
@@ -725,7 +735,8 @@ private:
     juce::Random clickNoise;
     std::atomic<float> measuredLatencyMs { -1.0f }, testResultMs { -1.0f };
     std::atomic<bool> delayCheck { false };
-    juce::String timingInfo, lastSyncInfo;   // for each take's 'Timing log.txt'
+    juce::String timingInfo, lastSyncInfo;
+    juce::String artist, sessionName;   // for each take's 'Timing log.txt'
     std::atomic<float> delayCheckResultMs { -1.0f }, roundTripMs { -1.0f };
     juce::String roundTripKey, delayCheckInput;
     std::vector<float> delaySignal;

@@ -103,11 +103,15 @@ private:
     {
         std::function<int()> rows;
         std::function<void (int, juce::Graphics&, int, int, bool)> paintRow;
-        std::function<void (int)> clicked, doubleClicked;
+        std::function<void (int)> clicked, doubleClicked, rightClicked;
         std::function<juce::var (int)> drag;
         int getNumRows() override { return rows ? rows() : 0; }
         void paintListBoxItem (int r, juce::Graphics& g, int w, int h, bool sel) override { if (paintRow) paintRow (r, g, w, h, sel); }
-        void listBoxItemClicked (int r, const juce::MouseEvent&) override { if (clicked) clicked (r); }
+        void listBoxItemClicked (int r, const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu() && rightClicked) { rightClicked (r); return; }
+            if (clicked) clicked (r);
+        }
         void listBoxItemDoubleClicked (int r, const juce::MouseEvent&) override { if (doubleClicked) doubleClicked (r); }
         juce::var getDragSourceDescription (const juce::SparseSet<int>& s) override { return drag && s.size() > 0 ? drag (s[0]) : juce::var(); }
     };
@@ -190,6 +194,7 @@ private:
     WaveSeek wave;
     juce::Rectangle<int> playerPanel;
     void playTakeNow (int takeIndex);
+    void renameTakeAsk (int takeIndex);
     void playerToggle();
     void playerJump (double deltaSec, bool absolute);
     double playerLength() const;

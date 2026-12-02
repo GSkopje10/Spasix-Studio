@@ -22,6 +22,7 @@ public:
 
     /** The "+ Add track" lane under the tracks calls this (Record tab). */
     std::function<void()> onAddTrack;
+    std::function<void (int track)> onStartOver;   // re-record one track of the take (after asking)
     void resized() override;
 
     /** Editing: an edit bar (zoom, cut, silence, keep only, fades, undo / redo); drag on the lanes to select. */
