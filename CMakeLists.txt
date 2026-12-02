@@ -31,7 +31,8 @@ add_library (spasix_core STATIC
     core/src/Session.cpp
     core/src/Groups.cpp
     core/src/Spectrum.cpp
-    core/src/Tonal.cpp)
+    core/src/Tonal.cpp
+    core/src/Sync.cpp)
 
 target_include_directories (spasix_core PUBLIC core/include)
 

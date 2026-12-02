@@ -114,6 +114,14 @@ public:
     void pollRecordingLog();
     /** After a take: "Recording check: 1 cut..." once (empty when the recording was clean). */
     juce::String consumeRecordingCheck() { auto c = recordingCheck; recordingCheck.clear(); return c; }
+    /** After a take: "Sync: your new part was 23 ms late - lined up..." once (empty when nothing had to move). */
+    juce::String consumeSyncNote() { auto c = syncNote; syncNote.clear(); return c; }
+    /** Lines new recordings (parts) up with what was heard while recording them (tracks, a backing track or the click):
+        rewrites them in place, keeps each as recorded in "Before sync", learns the delay. Returns what it did ("" = nothing). */
+    juce::String lineUp (const juce::Array<juce::File>& parts, const juce::Array<juce::File>& heard, const juce::File& backing, double clickBpm, long long startSample);
+    /** What the automatic sync learned about this computer's real recording delay (saved with the settings). */
+    float getLearnedSyncMs() const       { return learnedSyncMs.load(); }
+    void setLearnedSyncMs (float ms)     { learnedSyncMs = juce::jlimit (-60.0f, 250.0f, ms); }
 
     /** Picks the best available driver and device (Focusrite/Scarlett, ASIO first), 48 kHz, low latency. */
     juce::String autoSetup();
@@ -681,6 +689,8 @@ private:
 
     // recording
     std::array<std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>, maxTracks> writers;
+    juce::String syncNote;
+    std::atomic<float> learnedSyncMs { 0.0f };
     juce::File colabFolder;
     juce::String colabPerson, soloSongName;
     juce::String mixFileName (bool autosave) const;

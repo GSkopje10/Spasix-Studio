@@ -4,6 +4,7 @@
 #include "LastExport.h"
 #include "Library.h"
 #include "spasix/Repair.h"
+#include "spasix/Sync.h"
 #include "spasix/BleedRemoval.h"
 
 #if ! JUCE_WINDOWS
@@ -1171,6 +1172,8 @@ bool AudioEngine::startRecording()
                                            : d->getOutputLatencyInSamples() + (long long) (bridge.getLatencyMs() * 0.001 * sampleRate);
         recordSkip = d->getInputLatencyInSamples() + out;
     }
+    // what the automatic sync learned about this computer (the driver's own numbers are often 10-40 ms off)
+    recordSkip = juce::jmax (0LL, recordSkip + (long long) std::llround (learnedSyncMs.load() * 0.001 * sampleRate));
 
     // the recording log: every glitch with its exact time in the take
     {
@@ -1278,6 +1281,12 @@ void AudioEngine::finishRecording()
         }
         t.lengthSec = juce::jmax (t.lengthSec, pendingTake.lengthSec);
         writeTakeMeta (t);
+        // automatic sync: the new part against the tracks you heard while you played it
+        {
+            juce::Array<juce::File> heard;
+            for (int k = 0; k < t.trackFiles.size() - pendingTake.trackFiles.size(); ++k) heard.add (t.trackFiles[k]);
+            syncNote = lineUp (pendingTake.trackFiles, heard, {}, 0.0, recordStart);
+        }
         const int number = t.number;
         scanTakesOnDisk();
         for (int i = 0; i < takes.size(); ++i) if (takes[i].number == number) { selectTake (i); break; }
@@ -1292,6 +1301,9 @@ void AudioEngine::finishRecording()
         return;
     }
     pendingTake.reports.resize ((size_t) pendingTake.trackFiles.size());
+    // automatic sync of a first take: against the backing track, or the click you played to
+    if (pendingTake.backing.existsAsFile() || (pendingTake.clickUsed && pendingTake.bpm > 0))
+        syncNote = lineUp (pendingTake.trackFiles, {}, pendingTake.backing, pendingTake.clickUsed ? pendingTake.bpm : 0.0, 0);
     takes.add (pendingTake);
     sessionTakes.addIfNotAlreadyThere (pendingTake.number);
     selectTake (takes.size() - 1);
@@ -2260,6 +2272,81 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
         }
     }
     return lines.joinIntoString ("\n") + "\nYour untouched originals are kept - 'Restore original' puts them back.";
+}
+
+juce::String AudioEngine::lineUp (const juce::Array<juce::File>& parts, const juce::Array<juce::File>& heard, const juce::File& backing,
+                                  double clickBpm, long long startSample)
+{
+    if (parts.isEmpty()) return {};
+    const double fs = sampleRate;
+    auto readMono = [this] (const juce::File& f, std::vector<float>& out, int& channels)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (f) };
+        if (r == nullptr || r->lengthInSamples <= 0) return false;
+        channels = (int) r->numChannels;
+        juce::AudioBuffer<float> b ((int) r->numChannels, (int) r->lengthInSamples);
+        r->read (&b, 0, b.getNumSamples(), 0, true, true);
+        out.assign ((size_t) b.getNumSamples(), 0.0f);
+        for (int c = 0; c < b.getNumChannels(); ++c)
+            for (int i = 0; i < b.getNumSamples(); ++i) out[(size_t) i] += b.getSample (c, i) / (float) b.getNumChannels();
+        return true;
+    };
+    // what you played (all new tracks together) and what you heard
+    std::vector<float> part, ref, tmp;
+    int ch = 1;
+    for (auto& f : parts) if (readMono (f, tmp, ch)) { if (part.size() < tmp.size()) part.resize (tmp.size(), 0.0f); for (size_t i = 0; i < tmp.size(); ++i) part[i] += tmp[i]; }
+    for (auto& f : heard) if (readMono (f, tmp, ch)) { if (ref.size() < tmp.size()) ref.resize (tmp.size(), 0.0f); for (size_t i = 0; i < tmp.size(); ++i) ref[i] += tmp[i]; }
+    if (ref.empty() && backing.existsAsFile())
+    {
+        const auto b = loadResampled (backing, fs);
+        ref.assign ((size_t) b.getNumSamples(), 0.0f);
+        for (int c = 0; c < b.getNumChannels(); ++c) for (int i = 0; i < b.getNumSamples(); ++i) ref[(size_t) i] += b.getSample (c, i);
+    }
+    if (ref.empty() && clickBpm > 0) ref = spasix::clickReference ((int) part.size(), fs, clickBpm, 0);
+    if (part.empty() || ref.empty()) return {};
+    // only where you were actually recording (a punch-in starts later)
+    const auto from = (size_t) juce::jlimit (0LL, (long long) part.size(), startSample);
+    const int len = (int) juce::jmin (part.size() - from, ref.size() > from ? ref.size() - from : (size_t) 0);
+    if (len < (int) (fs * 3)) return {};
+    const auto r = spasix::findLateness (part.data() + from, len, ref.data() + from, len, fs);
+    if (! r.found || std::abs (r.lagMs) < 2.0) return {};
+    // move it into place - the file as it was recorded stays in "Before sync"
+    const long long lag = std::llround (r.lagMs * 0.001 * fs);
+    int moved = 0;
+    for (auto& f : parts)
+    {
+        std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (f) };
+        if (rd == nullptr) continue;
+        const int chans = (int) rd->numChannels, n = (int) rd->lengthInSamples;
+        juce::AudioBuffer<float> b (chans, n);
+        rd->read (&b, 0, n, 0, true, true);
+        rd.reset();
+        const auto keep = f.getParentDirectory().getChildFile ("Before sync").getChildFile (f.getFileName());
+        keep.getParentDirectory().createDirectory();
+        if (! keep.existsAsFile() && ! f.copyFileTo (keep)) continue;   // never change it without its original kept
+        for (int c = 0; c < chans; ++c)
+        {
+            std::vector<float> x (b.getReadPointer (c), b.getReadPointer (c) + n);
+            spasix::shiftEarlier (x, lag);
+            b.copyFrom (c, 0, x.data(), n);
+        }
+        juce::WavAudioFormat wav;
+        const auto tmpFile = f.getSiblingFile (f.getFileNameWithoutExtension() + ".sync.tmp");
+        {
+            auto w = makeWriter (wav, tmpFile, fs, chans, 24);
+            if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, n)) { tmpFile.deleteFile(); continue; }
+        }
+        if (tmpFile.moveFileTo (f)) ++moved; else tmpFile.deleteFile();
+    }
+    if (moved == 0) return {};
+    // learn this computer's real delay, so the next recordings come in on time - only from parts played over other
+    // tracks (against the click, how you feel the beat counts too), and in half steps so one odd take can't throw it
+    if (! heard.isEmpty() && std::abs (r.lagMs) >= 4.0)
+        learnedSyncMs = (float) juce::jlimit (-60.0, 250.0, (double) learnedSyncMs.load() + 0.5 * r.lagMs);
+    return juce::String ("Sync: your new part was ") + juce::String (juce::roundToInt (std::abs (r.lagMs))) + " ms " + (r.lagMs > 0 ? "late" : "early")
+         + " - lined up with " + (heard.isEmpty() ? (backing.existsAsFile() ? "the backing track" : "the click") : "the other tracks")
+         + (heard.isEmpty() ? juce::String (". (The file as recorded is kept in 'Before sync'.)")
+                                       : juce::String (". SpasiX is learning your computer's delay, so the next takes come in on time. (The file as recorded is kept in 'Before sync'.)"));
 }
 
 void AudioEngine::reloadTake (int number)

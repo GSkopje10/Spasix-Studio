@@ -313,6 +313,7 @@ MainComponent::MainComponent()
     // remember the audio devices, headphone delay and guide preference between sessions
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
+    engine.setLearnedSyncMs ((float) props().getDoubleValue ("learnedSyncMs", 0.0));   // what the automatic sync learned about this computer
     engine.setMonitoring (false);   // never start by playing the mic back
     // 0 dB = you hear exactly what gets exported (the safety limiter still protects your ears);
     // the old -6 dB default made the app sound quieter than the exported master
@@ -373,6 +374,7 @@ void MainComponent::saveSettings()
 {
     if (auto xml = engine.getDeviceManager().createStateXml()) props().setValue ("audioDevice", xml.get());
     props().setValue ("headphoneDelayMs", (double) engine.getMeasuredLatencyMs());
+    props().setValue ("learnedSyncMs", (double) engine.getLearnedSyncMs());
     props().saveIfNeeded();
 }
 
@@ -850,7 +852,8 @@ void MainComponent::timerCallback()
     {
         seenTakes = engine.getFinishedTakeCount();
         autoNote.clear();
-        const auto check = engine.consumeRecordingCheck();   // cuts / pops / clipping found while recording, with times in the log
+        auto check = engine.consumeRecordingCheck();   // cuts / pops / clipping found while recording, with times in the log
+        if (const auto sync = engine.consumeSyncNote(); sync.isNotEmpty()) { check = check.isEmpty() ? sync : sync + "   " + check; saveSettings(); }
         if (mode == Mode::Record)
         {
             if (record.finishGuitarFirstVocal()) runProducer (false, false);   // guitar first: the vocal is in - now the AI finishes the whole song

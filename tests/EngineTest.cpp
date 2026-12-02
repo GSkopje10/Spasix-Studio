@@ -1,6 +1,7 @@
 // Headless test of the audio engine: records, layers a part over a take, plays it back - no sound card needed.
 #include <JuceHeader.h>
 #include "AudioEngine.h"
+#include "spasix/Sync.h"
 
 #include <cmath>
 #include <cstdio>
@@ -581,6 +582,47 @@ int main()
         RecordingLog clean; clean.start (fs, "test", 0);
         juce::Array<juce::File> none;
         CHECK (clean.finish (take, none, {}, 0).isEmpty());
+        dir.deleteRecursively();
+    }
+    // 19. automatic sync: a layered part recorded 30 ms late is lined up, its original kept
+    {
+        std::printf ("19. automatic sync of a late part\n");
+        AudioEngine e;
+        const double fs = 48000.0;
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-sync-test");
+        dir.deleteRecursively(); dir.createDirectory();
+        juce::Random rnd (3);
+        auto write = [&] (const juce::String& name, int lateSamples, double hz)
+        {
+            const int n = (int) (fs * 12);
+            juce::AudioBuffer<float> b (1, n); b.clear();
+            for (double t = fs * 0.5; t < n - fs; t += fs * 0.3125)   // 8ths at 96 bpm
+            {
+                const int h = (int) t + lateSamples;
+                for (int i = 0; i < (int) (fs * 0.2) && h + i < n; ++i)
+                    b.addSample (0, h + i, (float) (0.3 * std::exp (-i / (fs * 0.07)) * std::sin (2 * M_PI * hz * i / fs)));
+            }
+            auto f = dir.getChildFile (name);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), fs, 1, 24, {}, 0));
+            w->writeFromAudioSampleBuffer (b, 0, n);
+            return f;
+        };
+        const auto guitar = write ("Guitar.wav", 0, 196.0);
+        const auto part = write ("Bass.wav", (int) (fs * 0.030), 82.0);
+        const auto note = e.lineUp ({ part }, { guitar }, {}, 0.0, 0);
+        std::printf ("    %s\n", note.toRawUTF8());
+        CHECK (note.contains ("30 ms late") || note.contains ("29 ms late") || note.contains ("31 ms late"));
+        CHECK (note.contains ("learning"));
+        CHECK (dir.getChildFile ("Before sync").getChildFile ("Bass.wav").existsAsFile());
+        // measured again: now in time
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        auto readAll = [&] (const juce::File& f) { std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f)); std::vector<float> x ((size_t) r->lengthInSamples); juce::AudioBuffer<float> b (1, (int) r->lengthInSamples); r->read (&b, 0, b.getNumSamples(), 0, true, false); std::copy (b.getReadPointer (0), b.getReadPointer (0) + b.getNumSamples(), x.begin()); return x; };
+        const auto a2 = readAll (part), g2 = readAll (guitar);
+        const auto again = spasix::findLateness (a2.data(), (int) a2.size(), g2.data(), (int) g2.size(), fs);
+        std::printf ("    after: %.1f ms\n", again.lagMs);
+        CHECK (std::abs (again.lagMs) < 2.0);
+        CHECK (std::abs (e.getLearnedSyncMs() - 15.0f) < 2.0f);   // half of it after one take
         dir.deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);

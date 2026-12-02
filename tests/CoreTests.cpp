@@ -18,6 +18,7 @@
 #include "spasix/SongPolish.h"
 #include "spasix/Biquad.h"
 #include "spasix/Repair.h"
+#include "spasix/Sync.h"
 #include "spasix/ToneMatch.h"
 #include "spasix/Instruments.h"
 #include "spasix/Detect.h"
@@ -1457,6 +1458,66 @@ int main()
         CHECK (singPlain - singDuck > 10.0);
         CHECK (gapPlain - gapDuck < 3.0);
         CHECK_NEAR (run (0, 1.0, 1.9), singPlain, 0.01);   // off = exactly the old echo
+    });
+
+    test ("sync: a part recorded late is found to the millisecond (against other tracks or the click)", []
+    {
+        const double fs = 48000.0;
+        std::mt19937 rng (7);
+        std::uniform_real_distribution<double> uni (0.0, 1.0);
+        const int n = (int) (fs * 20);
+        const double bpm = 96.0, eighth = fs * 60.0 / bpm / 2.0;
+        std::vector<double> hits;
+        for (double t = fs * 0.5; t < n - fs; t += eighth) hits.push_back (t + (uni (rng) - 0.5) * fs * 0.008);   // played by a human: +-4 ms
+        // the guitar that was already there: bright strums that ring
+        std::vector<float> guitar ((size_t) n, 0.0f);
+        for (double h : hits)
+            for (int i = 0; i < (int) (fs * 0.25) && (int) h + i < n; ++i)
+                guitar[(size_t) ((int) h + i)] += (float) (0.3 * std::exp (-i / (fs * 0.08)) * (std::sin (2 * M_PI * 196 * i / fs) + 0.5 * std::sin (2 * M_PI * 1250 * i / fs) + 0.3 * (uni (rng) - 0.5)));
+        // the new part: a voice on most of the beats, softer attacks, a different sound - recorded 23.4 ms late
+        auto makePart = [&] (double lateMs)
+        {
+            std::vector<float> v ((size_t) n, 0.0f);
+            const int late = (int) (lateMs * fs / 1000.0);
+            for (size_t k = 0; k < hits.size(); ++k)
+            {
+                if (uni (rng) < 0.35) continue;
+                const int h = (int) hits[k] + late + (int) ((uni (rng) - 0.5) * fs * 0.006);
+                for (int i = 0; i < (int) (fs * 0.18) && h + i < n; ++i)
+                    if (h + i >= 0) v[(size_t) (h + i)] += (float) (0.25 * std::min (1.0, i / (fs * 0.004)) * std::exp (-i / (fs * 0.1)) * std::sin (2 * M_PI * 330 * i / fs));
+            }
+            for (auto& x : v) x += (float) (0.002 * (uni (rng) - 0.5));
+            return v;
+        };
+        const auto part = makePart (23.4);
+        const auto r = findLateness (part.data(), n, guitar.data(), n, fs);
+        std::printf ("    against the guitar: %.1f ms late (confidence %.1f)\n", r.lagMs, r.confidence);
+        CHECK (r.found);
+        CHECK_NEAR (r.lagMs, 23.4, 1.5);
+        // against the click: the first take of a song (the click was on), 37 ms late
+        const auto part2 = makePart (37.0);
+        const auto click = clickReference (n, fs, bpm * 2.0, (long long) (fs * 0.5));   // the 8th-note grid
+        const auto r2 = findLateness (part2.data(), n, click.data(), n, fs);
+        std::printf ("    against the click: %.1f ms late (confidence %.1f)\n", r2.lagMs, r2.confidence);
+        CHECK (r2.found);
+        CHECK_NEAR (r2.lagMs, 37.0, 2.0);
+        // in time already: about 0
+        const auto r3 = findLateness (guitar.data(), n, guitar.data(), n, fs);
+        CHECK_NEAR (r3.lagMs, 0.0, 0.6);
+        // nothing in common (random hits): no answer, nothing gets moved
+        std::vector<float> other ((size_t) n, 0.0f);
+        for (int k = 0; k < 60; ++k)
+        {
+            const int h = (int) (uni (rng) * (n - fs));
+            for (int i = 0; i < (int) (fs * 0.1); ++i) other[(size_t) (h + i)] += (float) (0.3 * std::exp (-i / (fs * 0.05)) * std::sin (2 * M_PI * 440 * i / fs));
+        }
+        const auto r4 = findLateness (other.data(), n, guitar.data(), n, fs);
+        std::printf ("    unrelated part: confidence %.1f (found: %s)\n", r4.confidence, r4.found ? "yes" : "no");
+        CHECK (! r4.found);
+        // moving it into place
+        std::vector<float> x { 0, 0, 1, 2, 3 };
+        shiftEarlier (x, 2);
+        CHECK (x[0] == 1 && x[2] == 3 && x[4] == 0);
     });
 
     test ("long recordings: every effect sounds the same after 13 minutes as at the start (no counter / precision drift)", []
