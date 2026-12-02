@@ -12,6 +12,7 @@
 #include "MixAssistant.h"
 #include "Automation.h"
 #include "Styles.h"
+#include "Library.h"
 
 /** The AI Producer: one click (or none - hands-free) from a dry take to a finished, exported song.
     1. trims the silence before you start and after you finish (non-destructive),
@@ -65,10 +66,34 @@ private:
         ev->wait (60000);
     }
 
-    int indexOf (int number) const
+    int indexOf (int number)
     {
-        for (int i = 0; i < engine.getTakes().size(); ++i) if (engine.getTakes()[i].number == number) return i;
-        return -1;
+        auto find = [&]
+        {
+            int found = -1;
+            onMessageThread ([&] { for (int i = 0; i < engine.getTakes().size(); ++i) if (engine.getTakes()[i].number == number) found = i; });
+            return found;
+        };
+        // the take list is rebuilt on the message thread (after the clean-up, the line-up): look it up there, and if it
+        // isn't listed (a rescan in between), scan the song folder once more - the take is on disk, it is never "gone"
+        int i = find();
+        if (i < 0)
+        {
+            log ("take " + juce::String (number) + " not in the list - rescanning the song folder");
+            onMessageThread ([this] { engine.stop(); engine.scanTakesOnDisk(); });
+            i = find();
+        }
+        if (i < 0) log ("take " + juce::String (number) + " still not found; takes on disk: "
+                        + juce::String (engine.getSongFolder().findChildFiles (juce::File::findDirectories, false, "Take *").size()));
+        return i;
+    }
+
+    /** Every step, with the time, in SpasiX Studio / Logs / ai-producer-log.txt (so anything odd can be traced). */
+    void log (const juce::String& line)
+    {
+        auto f = Library::root().getChildFile ("Logs").getChildFile ("ai-producer-log.txt");
+        f.getParentDirectory().createDirectory();
+        f.appendText (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M:%S") + "  " + engine.getSongName() + "  " + line + "\n");
     }
 
     static std::vector<float> readMono (const juce::File& f, double& fs)
@@ -145,7 +170,7 @@ private:
     juce::String work (int number, bool exportToo, juce::File saveTo)
     {
         juce::StringArray done;
-        auto progress = [this] (float p, const juce::String& what) { overlay.setProgress (p, what); return overlay.keepGoing(); };
+        auto progress = [this] (float p, const juce::String& what) { log (what); overlay.setProgress (p, what); return overlay.keepGoing(); };
         int ti = indexOf (number);
         if (ti < 0) return "Stopped - the take is gone.";
         auto take = engine.getTakes()[ti];
@@ -479,13 +504,7 @@ private:
             o.wav = true; o.mp3 = true;
             auto res = engine.exportTake (ti, o, [&] (float p, const juce::String& w) { return progress (0.80f + 0.12f * p, w); });
             if (! res.ok) return res.message.isNotEmpty() ? res.message : juce::String ("Stopped.");
-            if (recorded)
-            {
-                auto d = o;
-                d.what = AudioEngine::ExportOptions::What::Dry;
-                const auto dry = engine.exportTake (ti, d, [&] (float p, const juce::String& w) { return progress (0.92f + 0.06f * p, w); });
-                for (auto& f : dry.files) res.files.add (f);
-            }
+            juce::ignoreUnused (recorded);   // the AI exports the finished song only (Exports > Mastered); your dry recordings stay in the song
             const auto dest = saveTo.isDirectory() ? saveTo : ExportPlace::mode() == ExportPlace::Folder ? ExportPlace::folder() : juce::File();
             const auto copied = ExportPlace::copyTo (res.files, dest);
             juce::String files;

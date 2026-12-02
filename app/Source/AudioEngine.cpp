@@ -53,6 +53,19 @@ namespace
         return base + " " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S");
     }
 
+    /** Puts a finished temp file in the place of a recording WITHOUT a moment where neither exists: Windows'
+        ReplaceFile, retried (antivirus / indexer briefly hold new files). On failure the original stays as it was
+        and the temp file stays too - a recording is never left missing. */
+    bool safeReplace (const juce::File& tmp, const juce::File& target)
+    {
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            if (! target.existsAsFile() ? tmp.moveFileTo (target) : tmp.replaceFileIn (target)) return true;
+            juce::Thread::sleep (150);
+        }
+        return false;
+    }
+
     std::unique_ptr<juce::AudioFormatWriter> makeWriter (juce::AudioFormat& format, const juce::File& file, double fs, int channels, int bits)
     {
         file.deleteFile();
@@ -1878,6 +1891,23 @@ void AudioEngine::scanTakesOnDisk()
                 if (stem.file.existsAsFile()) t.stems.push_back (stem);
             }
 
+        // a recording that should be here but isn't (a replace that failed half-way in an older version): it comes back
+        // from the copy kept next to it - the finished temp file, 'Before sync' or 'Original recordings'
+        if (auto* order = meta["tracks"].getArray())
+            for (auto& v : *order)
+            {
+                const auto f = d.getChildFile (v.toString());
+                if (f.existsAsFile() || v.toString().isEmpty()) continue;
+                const auto base = f.getFileNameWithoutExtension();
+                for (auto& c : { d.getChildFile (base + ".clean.tmp"), d.getChildFile (base + ".bleed.tmp"), d.getChildFile (base + ".sync.tmp"),
+                                 d.getChildFile (base + ".align.tmp"), d.getChildFile ("Before sync").getChildFile (f.getFileName()),
+                                 d.getChildFile ("Original recordings").getChildFile (f.getFileName()) })
+                    if (c.existsAsFile() && c.getSize() > 1000)
+                    {
+                        const bool isTemp = c.getFileExtension() == ".tmp";
+                        if (isTemp ? c.moveFileTo (f) : c.copyFileTo (f)) break;
+                    }
+            }
         auto files = d.findChildFiles (juce::File::findFiles, false, "*.wav");
         files.sort();
         // keep the take's own track order (vocal, guitar, bass...) so each file meets its own kind and chain
@@ -2572,9 +2602,13 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
             b.copyFrom (c, 0, x.data(), (int) x.size());
         }
         juce::WavAudioFormat wav;
-        auto w = makeWriter (wav, f, fs, ch, 24);
-        if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples())) return "Couldn't write " + f.getFileName();
-        w.reset();
+        {
+            const auto tmp = f.getSiblingFile (f.getFileNameWithoutExtension() + ".clean.tmp");
+            auto w = makeWriter (wav, tmp, fs, ch, 24);
+            if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples())) { w.reset(); tmp.deleteFile(); return "Couldn't write " + f.getFileName() + " - it stays as it was."; }
+            w.reset();
+            if (! safeReplace (tmp, f)) return "Couldn't replace " + f.getFileName() + " (another program holds it) - it stays as it was.";
+        }
         juce::String l = name + ": ";
         juce::StringArray parts;
         if (total.clicksFixed > 0) parts.add (juce::String (total.clicksFixed) + " clicks smoothed");
@@ -2627,8 +2661,13 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
                         for (int s = 0; s < b.getNumSamples(); ++s)
                             b.setSample (c, s, b.getSample (c, s) + v[(size_t) s] - before[(size_t) s]);
                 juce::WavAudioFormat wav;
-                auto w = makeWriter (wav, f, fs, ch, 24);
-                if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples())) return "Couldn't write " + f.getFileName();
+                {
+                    const auto tmp = f.getSiblingFile (f.getFileNameWithoutExtension() + ".bleed.tmp");
+                    auto w = makeWriter (wav, tmp, fs, ch, 24);
+                    if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples())) { w.reset(); tmp.deleteFile(); return "Couldn't write " + f.getFileName() + " - it stays as it was."; }
+                    w.reset();
+                    if (! safeReplace (tmp, f)) return "Couldn't replace " + f.getFileName() + " - it stays as it was.";
+                }
                 lines.add (f.getFileNameWithoutExtension() + ": guitar taken out of the vocal mic (" + juce::String (r.betweenPhrasesDb, 1)
                            + " dB where you don't sing, your voice unchanged)");
             }
@@ -2703,7 +2742,7 @@ juce::String AudioEngine::lineUp (const juce::Array<juce::File>& parts, const ju
             auto w = makeWriter (wav, tmpFile, fs, chans, 24);
             if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, n)) { tmpFile.deleteFile(); continue; }
         }
-        if (tmpFile.moveFileTo (f)) ++moved; else tmpFile.deleteFile();
+        if (safeReplace (tmpFile, f)) ++moved;   // (on failure the recording stays as it was - never deleted)
     }
     if (moved == 0) return {};
     // learn this computer's real delay, so the next recordings come in on time - only from parts played over other
@@ -4166,7 +4205,7 @@ bool AudioEngine::delayTrack (int takeIndex, int track, int samples)
         auto w = makeWriter (wav, tmp, rate, chans, 24);
         if (w == nullptr || ! w->writeFromAudioSampleBuffer (b, 0, n)) { tmp.deleteFile(); return false; }
     }
-    return tmp.moveFileTo (f);
+    return safeReplace (tmp, f);
 }
 
 void AudioEngine::renameTake (int takeIndex, const juce::String& title)
