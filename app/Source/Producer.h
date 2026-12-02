@@ -195,11 +195,15 @@ private:
                 const auto b = spasix::musicBounds (mix, fs);
                 if (b.first >= 0)
                 {
-                    const double cutStart = juce::jmax (0.0, b.first - 0.15);   // a breath of room before the first note
+                    const double cutStart = juce::jmax (0.0, b.first - 1.0);   // a second of room before the first note (not sudden)
                     double end = b.second;
                     if (cutStart > 0.3)
                     {
-                        onMessageThread ([this, cutStart] { TimelineEdit e; e.type = TimelineEdit::Cut; e.start = 0; e.end = cutStart; engine.addEdit (e); });
+                        onMessageThread ([this, cutStart]
+                        {
+                            TimelineEdit e; e.type = TimelineEdit::Cut; e.start = 0; e.end = cutStart; engine.addEdit (e);
+                            TimelineEdit f; f.type = TimelineEdit::FadeIn; f.start = 0; f.end = 0.6; engine.addEdit (f);   // the room fades in
+                        });
                         done.add ("Starts at your first note (" + juce::String (cutStart, 1) + " s of noises / silence before it cut)");
                         end -= cutStart; len -= cutStart;
                     }
