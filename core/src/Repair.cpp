@@ -378,7 +378,8 @@ std::vector<std::pair<long, long>> findDropoutCandidates (const std::vector<floa
         int g = f;
         while (g < frames && e[(size_t) g] < before - 30.0f && g - f < 22) ++g;
         const int len = g - f;
-        float loudest = -200.0f; for (int k = f; k < g; ++k) loudest = std::max (loudest, e[(size_t) k]);
+        // the inside of the gap (its first and last millisecond are the edges, half sound)
+        float loudest = -200.0f; for (int k = len >= 4 ? f + 1 : f; k < (len >= 4 ? g - 1 : g); ++k) loudest = std::max (loudest, e[(size_t) k]);
         const float after = std::max ({ e[(size_t) g], e[(size_t) std::min (frames - 1, g + 1)], e[(size_t) std::min (frames - 1, g + 2)] });
         if (len >= 3 && len <= 20 && loudest < -50.0f && loudest < before - 36.0f && after > before - 15.0f)
             out.push_back ({ (long) (f - 1) * hop, (long) (g + 1) * hop });   // a frame of margin each side
