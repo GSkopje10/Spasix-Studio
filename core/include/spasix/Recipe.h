@@ -35,3 +35,11 @@ struct TempoReport
 };
 TempoReport analyseTempo (const float* x, int n, double sampleRate);
 } // namespace spasix
+
+namespace spasix
+{
+/** Where the music really starts and ends (seconds): the first moment you play at playing level and keep playing -
+    not a knock, a breath or the chair before it - and the last note with its ring, not the noises after.
+    {-1, -1} when it can't tell. */
+std::pair<double, double> musicBounds (const std::vector<float>& mono, double sampleRate);
+} // namespace spasix

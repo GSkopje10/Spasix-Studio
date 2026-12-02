@@ -651,6 +651,25 @@ int main()
         CHECK (r2.feel != TempoReport::Feel::Steady);
     });
 
+    test ("the song starts at the first note, not at a knock before it; ends after the last ring, not at the noises after", []
+    {
+        const double fs = 48000.0;
+        std::mt19937 rng (5);
+        std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+        std::vector<float> x ((size_t) (fs * 26), 0.0f);
+        for (auto& v : x) v = 0.0005f * uni (rng);   // the room
+        auto knock = [&] (double t) { for (int i = 0; i < (int) (fs * 0.08); ++i) x[(size_t) (t * fs) + (size_t) i] += 0.2f * (float) std::exp (-i / (fs * 0.01)) * uni (rng); };
+        knock (0.6); knock (1.4);            // the chair, the strap
+        for (double t = 3.0; t < 19.5; t += 0.7)   // the song: strums from 3 s to 19.5 s, the last one rings out
+            for (int i = 0; i < (int) (fs * (t > 18.8 ? 3.0 : 0.7)); ++i)
+                x[(size_t) (t * fs) + (size_t) i] += 0.25f * (float) std::exp (-i / (fs * (t > 18.8 ? 0.5 : 0.3))) * (float) std::sin (2 * M_PI * 196.0 * i / fs);
+        knock (23.5); knock (24.8);          // putting the guitar down
+        const auto b = musicBounds (x, fs);
+        std::printf ("    music from %.2f s to %.2f s\n", b.first, b.second);
+        CHECK (std::abs (b.first - 3.0) < 0.15);
+        CHECK (b.second > 19.5 && b.second < 23.0);
+    });
+
     test ("a dropout on EVERY input at once is filled; a note stopped on one instrument is not", []
     {
         const double fs = 48000.0;

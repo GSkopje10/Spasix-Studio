@@ -151,3 +151,46 @@ TempoReport analyseTempo (const float* x, int n, double fs)
     return r;
 }
 } // namespace spasix
+
+namespace spasix
+{
+std::pair<double, double> musicBounds (const std::vector<float>& x, double fs)
+{
+    const int h = std::max (1, (int) (fs * 0.05));   // 50 ms
+    const int n = (int) x.size() / h;
+    if (n < 40) return { -1, -1 };
+    std::vector<float> db ((size_t) n);
+    for (int f = 0; f < n; ++f)
+    {
+        double e = 0;
+        for (int i = 0; i < h; ++i) e += (double) x[(size_t) (f * h + i)] * x[(size_t) (f * h + i)];
+        db[(size_t) f] = (float) (10 * std::log10 (e / h + 1e-12));
+    }
+    auto sorted = db; std::sort (sorted.begin(), sorted.end());
+    const float ref = sorted[sorted.size() * 95 / 100];   // playing level
+    const float thr = ref - 24.0f;
+    // playing = at least 60 % of the next 1.5 s above the threshold (a knock or a breath is over in a moment)
+    const int win = 30;
+    auto playing = [&] (int f)
+    {
+        int on = 0, c = 0;
+        for (int k = f; k < std::min (n, f + win); ++k) { on += db[(size_t) k] > thr ? 1 : 0; ++c; }
+        return c > 0 && on >= c * 6 / 10;
+    };
+    int start = -1;
+    for (int f = 0; f < n; ++f) if (db[(size_t) f] > thr && playing (f)) { start = f; break; }
+    if (start < 0) return { -1, -1 };
+    int last = start;
+    for (int f = n - 1; f > start; --f)
+    {
+        // the last note: playing level held for a moment (going backwards)
+        int on = 0, c = 0;
+        for (int k = std::max (start, f - win + 1); k <= f; ++k) { on += db[(size_t) k] > thr ? 1 : 0; ++c; }
+        if (db[(size_t) f] > thr && on >= c * 6 / 10) { last = f; break; }
+    }
+    // its ring: until the sound falls 40 dB under the playing level (or 4 s)
+    int end = last;
+    while (end + 1 < n && end - last < 80 && db[(size_t) end + 1] > ref - 40.0f) ++end;
+    return { (double) start * h / fs, (double) (end + 1) * h / fs };
+}
+} // namespace spasix

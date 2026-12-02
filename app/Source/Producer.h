@@ -182,24 +182,36 @@ private:
             if (! progress (0.02f, "Listening for where the song starts and ends...")) return "Stopped.";
             if (take.edits.empty())
             {
-                double first = 1e9, last = 0, fs = 48000.0, len = 0;
+                // where the MUSIC starts and ends - a knock, a breath, the chair or putting the guitar down don't count
+                double fs = 48000.0, len = 0;
+                std::vector<float> mix;
                 for (auto& f : take.trackFiles)
                 {
                     const auto x = readMono (f, fs);
+                    if (mix.size() < x.size()) mix.resize (x.size(), 0.0f);
+                    for (size_t i = 0; i < x.size(); ++i) mix[i] += x[i];
                     len = juce::jmax (len, (double) x.size() / fs);
-                    for (size_t i = 0; i < x.size(); ++i) if (std::abs (x[i]) > 0.02f) { first = juce::jmin (first, (double) i / fs); break; }
-                    for (size_t i = x.size(); i-- > 0;) if (std::abs (x[i]) > 0.02f) { last = juce::jmax (last, (double) i / fs); break; }
                 }
-                if (first < 1e8 && first > 1.5)
+                const auto b = spasix::musicBounds (mix, fs);
+                if (b.first >= 0)
                 {
-                    onMessageThread ([this, first] { TimelineEdit e; e.type = TimelineEdit::Cut; e.start = 0; e.end = first - 0.4; engine.addEdit (e); });
-                    done.add ("Trimmed " + juce::String (first - 0.4, 1) + " s of silence before you start");
-                    last -= first - 0.4; len -= first - 0.4;
-                }
-                if (last > 0 && len - last > 4.0)
-                {
-                    onMessageThread ([this, last, len] { TimelineEdit e; e.type = TimelineEdit::Cut; e.start = last + 2.5; e.end = len; engine.addEdit (e); });
-                    done.add ("Trimmed the silence after the last note");
+                    const double cutStart = juce::jmax (0.0, b.first - 0.15);   // a breath of room before the first note
+                    double end = b.second;
+                    if (cutStart > 0.3)
+                    {
+                        onMessageThread ([this, cutStart] { TimelineEdit e; e.type = TimelineEdit::Cut; e.start = 0; e.end = cutStart; engine.addEdit (e); });
+                        done.add ("Starts at your first note (" + juce::String (cutStart, 1) + " s of noises / silence before it cut)");
+                        end -= cutStart; len -= cutStart;
+                    }
+                    if (len - end > 0.3)
+                    {
+                        onMessageThread ([this, end, len]
+                        {
+                            TimelineEdit f; f.type = TimelineEdit::FadeOut; f.start = juce::jmax (0.0, end - 1.5); f.end = end; engine.addEdit (f);
+                            TimelineEdit e; e.type = TimelineEdit::Cut; e.start = end; e.end = len; engine.addEdit (e);
+                        });
+                        done.add ("Ends when your last note has rung out (the noises after it cut, a soft fade)");
+                    }
                 }
             }
 
