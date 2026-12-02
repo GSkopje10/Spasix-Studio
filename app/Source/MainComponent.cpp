@@ -823,6 +823,12 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
         if (engine.undoLast()) { autoNote = "Undone - it's back."; updateNextStep(); }
         return true;
     }
+    if (k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)
+        || k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))
+    {
+        engine.redoEdit();   // Redo anywhere: Ctrl+Y or Ctrl+Shift+Z
+        return true;
+    }
     if (k == juce::KeyPress::spaceKey)
     {
         engine.getState() == AudioEngine::State::Stopped ? engine.startPlayback() : engine.pause();

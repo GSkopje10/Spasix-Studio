@@ -591,6 +591,35 @@ int main()
         CHECK (worst < 0.01f);
     });
 
+    test ("a dropout on EVERY input at once is filled; a note stopped on one instrument is not", []
+    {
+        const double fs = 48000.0;
+        std::mt19937 rng (9);
+        std::uniform_real_distribution<float> uni (-1.0f, 1.0f);
+        const int n = (int) (fs * 4);
+        std::vector<float> mic ((size_t) n), pk ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            mic[(size_t) i] = 0.12f * (float) std::sin (2 * M_PI * 220.0 * i / fs) + 0.0005f * uni (rng);
+            pk[(size_t) i]  = 0.20f * (float) std::sin (2 * M_PI * 110.0 * i / fs) + 0.0005f * uni (rng);
+        }
+        // the computer drops 9 ms on both (not exact zeros: decoded audio leaves a whisper)
+        for (int i = (int) (fs * 1.5); i < (int) (fs * 1.509); ++i) { mic[(size_t) i] = 0.0002f * uni (rng); pk[(size_t) i] = 0.0002f * uni (rng); }
+        // the guitarist stops the strings for 12 ms: the pickup goes quiet, the mic still hears the room and the voice
+        for (int i = (int) (fs * 2.5); i < (int) (fs * 2.512); ++i) pk[(size_t) i] = 0.0002f * uni (rng);
+        const auto pkBefore = pk;
+        const auto shared = sharedDropouts ({ findDropoutCandidates (mic, fs), findDropoutCandidates (pk, fs) }, fs);
+        std::printf ("    candidates: mic %zu, pickup %zu, shared %zu\n", findDropoutCandidates (mic, fs).size(), findDropoutCandidates (pk, fs).size(), shared.size());
+        CHECK (shared.size() == 1);
+        repairTrack (mic, fs, 0.0f, &shared);
+        repairTrack (pk, fs, 0.0f, &shared);
+        auto level = [&] (const std::vector<float>& x, double a, double b) { double e = 0; for (int i = (int) (a * fs); i < (int) (b * fs); ++i) e += (double) x[(size_t) i] * x[(size_t) i]; return 10 * std::log10 (e / ((b - a) * fs) + 1e-12); };
+        std::printf ("    dropout now: mic %.0f dB, pickup %.0f dB; the stopped note: %.0f dB (as played)\n", level (mic, 1.502, 1.507), level (pk, 1.502, 1.507), level (pk, 2.502, 2.51));
+        CHECK (level (mic, 1.502, 1.507) > -30.0);
+        CHECK (level (pk, 1.502, 1.507) > -30.0);
+        CHECK (level (pk, 2.502, 2.51) < -60.0);   // the music stays as you played it
+    });
+
     test ("repair removes hiss, a click and a dropout but keeps the music", []
     {
         // a phrase: tone bursts with pauses, steady hiss underneath

@@ -184,6 +184,21 @@ namespace
         return fixed;
     }
 
+    /** Fills [s0, s1) with the audio just before it, faded in and crossfaded into what comes after. */
+    void fillFromBefore (std::vector<float>& x, long s0, long s1)
+    {
+        const long L = s1 - s0;
+        if (L <= 0 || s0 - L < 0 || s1 >= (long) x.size()) return;
+        const long fadeIn = std::min (32L, L / 4);
+        for (long i = 0; i < L; ++i)
+        {
+            const float t = (float) i / (float) L;
+            const float in = i < fadeIn ? (float) (i + 1) / (float) (fadeIn + 1) : 1.0f;
+            const float src = x[(size_t) (s0 - L + i)];
+            x[(size_t) (s0 + i)] = in * (src * (1.0f - t * t) + x[(size_t) (s0 + i)] * (t * t)) + (1.0f - in) * x[(size_t) (s0 + i)];
+        }
+    }
+
     /** Gentle spectral gate: bins at the noise floor are turned down, music above it untouched. */
     float reduceNoise (std::vector<float>& x, double /*fs*/, float strength)
     {
@@ -343,7 +358,57 @@ static int fixClipping (std::vector<float>& x, double fs)
     return fixed;
 }
 
-RepairReport repairTrack (std::vector<float>& x, double fs, float strength)
+std::vector<std::pair<long, long>> findDropoutCandidates (const std::vector<float>& x, double fs)
+{
+    std::vector<std::pair<long, long>> out;
+    const int hop = std::max (8, (int) (fs * 0.001));
+    const int frames = (int) x.size() / hop;
+    if (frames < 40) return out;
+    std::vector<float> e ((size_t) frames);
+    for (int f = 0; f < frames; ++f)
+    {
+        double s = 0;
+        for (int i = 0; i < hop; ++i) { const float v = x[(size_t) (f * hop + i)]; s += (double) v * v; }
+        e[(size_t) f] = (float) (10.0 * std::log10 (s / hop + 1e-12));
+    }
+    for (int f = 5; f < frames - 25; ++f)
+    {
+        const float before = std::max ({ e[(size_t) f - 2], e[(size_t) f - 3], e[(size_t) f - 4] });
+        if (before < -40.0f || e[(size_t) f] > before - 30.0f) continue;
+        int g = f;
+        while (g < frames && e[(size_t) g] < before - 30.0f && g - f < 22) ++g;
+        const int len = g - f;
+        float loudest = -200.0f; for (int k = f; k < g; ++k) loudest = std::max (loudest, e[(size_t) k]);
+        const float after = std::max ({ e[(size_t) g], e[(size_t) std::min (frames - 1, g + 1)], e[(size_t) std::min (frames - 1, g + 2)] });
+        if (len >= 3 && len <= 20 && loudest < -50.0f && loudest < before - 36.0f && after > before - 15.0f)
+            out.push_back ({ (long) (f - 1) * hop, (long) (g + 1) * hop });   // a frame of margin each side
+        f = std::max (f, g);
+    }
+    return out;
+}
+
+std::vector<std::pair<long, long>> sharedDropouts (const std::vector<std::vector<std::pair<long, long>>>& perTrack, double fs)
+{
+    std::vector<std::pair<long, long>> out;
+    if (perTrack.size() < 2) return out;
+    const long tol = (long) (fs * 0.002);
+    for (auto& g : perTrack[0])
+    {
+        std::pair<long, long> u = g;
+        bool everywhere = true;
+        for (size_t t = 1; t < perTrack.size() && everywhere; ++t)
+        {
+            bool found = false;
+            for (auto& h : perTrack[t])
+                if (std::abs (h.first - g.first) <= tol) { u.first = std::min (u.first, h.first); u.second = std::max (u.second, h.second); found = true; break; }
+            everywhere = found;
+        }
+        if (everywhere) out.push_back (u);
+    }
+    return out;
+}
+
+RepairReport repairTrack (std::vector<float>& x, double fs, float strength, const std::vector<std::pair<long, long>>* shared)
 {
     RepairReport r;
     strength = std::clamp (strength, 0.0f, 1.0f);
@@ -351,6 +416,8 @@ RepairReport repairTrack (std::vector<float>& x, double fs, float strength)
     r.clipsFixed = fixClipping (x, fs);
     r.clicksFixed = fixClicks (x, fs);
     r.gapsFixed = fixGaps (x, fs);
+    if (shared != nullptr)   // the computer lost audio on every input at once: fill it on this track too
+        for (auto& g : *shared) { fillFromBefore (x, g.first, g.second); ++r.gapsFixed; }
     // measure the background in the quietest 20 % of 20 ms frames, before and after
     const int hop = std::max (16, (int) (fs * 0.02));
     const int frames = (int) x.size() / hop;

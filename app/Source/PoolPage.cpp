@@ -443,7 +443,8 @@ juce::Array<juce::File> PoolPage::duplicateCopies() const
         for (auto& t : engine.getTakes())
             for (int k = 0; k < t.trackFiles.size(); ++k)
                 if (title.startsWith ("Take " + juce::String (t.number) + " - " + juce::File::createLegalFileName (t.trackFiles[k].getFileNameWithoutExtension()) + " - ")
-                    && title.fromLastOccurrenceOf (" - ", false, false).matchesWildcard ("????-??-??", true))
+                    && title.fromLastOccurrenceOf (" - ", false, false).matchesWildcard ("????-??-??", true)
+                    && f.getSize() == t.trackFiles[k].getSize())   // a byte-for-byte copy - not a track you exported
                     out.addIfNotAlreadyThere (f);
     }
     return out;

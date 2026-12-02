@@ -1,5 +1,6 @@
 #pragma once
 
+#include <utility>
 #include <vector>
 
 namespace spasix
@@ -21,6 +22,15 @@ struct RepairReport
     3. steady background noise (hiss, hum, room, fan) is lowered with a gentle spectral gate whose
        noise print comes from the quietest moments of the track.
     strength 0..1 (0.5 = natural). Works in place. */
-RepairReport repairTrack (std::vector<float>& x, double sampleRate, float strength = 0.5f);
+RepairReport repairTrack (std::vector<float>& x, double sampleRate, float strength = 0.5f,
+                          const std::vector<std::pair<long, long>>* sharedDropouts = nullptr);
+
+/** Moments where this track's sound suddenly falls away (36 dB+, to below -50 dBFS) for 3-20 ms and comes back:
+    a dropout - or a note stopped by hand. Sample ranges [start, end). */
+std::vector<std::pair<long, long>> findDropoutCandidates (const std::vector<float>& x, double sampleRate);
+
+/** The ones that happen on EVERY input at the same moment: the computer lost audio (a note you stop affects one
+    instrument, not every microphone in the room). Pass the result to repairTrack for each track. */
+std::vector<std::pair<long, long>> sharedDropouts (const std::vector<std::vector<std::pair<long, long>>>& perTrack, double sampleRate);
 
 } // namespace spasix

@@ -982,6 +982,7 @@ bool Timeline::keyPressed (const juce::KeyPress& k)
         return true;
     }
     if (editable && k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { engine.undoLast(); selA = selB = -1; return true; }
-    if (editable && k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)) { engine.redoEdit(); selA = selB = -1; return true; }
+    if (editable && (k == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0)
+                     || k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0))) { engine.redoEdit(); selA = selB = -1; return true; }
     return false;
 }

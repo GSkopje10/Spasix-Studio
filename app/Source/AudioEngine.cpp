@@ -2524,6 +2524,23 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
     const auto backup = t.folder.getChildFile ("Original recordings");
     backup.createDirectory();
     juce::StringArray lines;
+    // first: the moments the computer lost audio on EVERY input at once (a note you stop is on one track only)
+    std::vector<std::pair<long, long>> shared;
+    {
+        std::vector<std::vector<std::pair<long, long>>> per;
+        double rate = 48000.0;
+        for (auto& f : t.trackFiles)
+        {
+            const auto o = backup.getChildFile (f.getFileName());
+            std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (o.existsAsFile() ? o : f) };
+            if (rd == nullptr) continue;
+            rate = rd->sampleRate;
+            juce::AudioBuffer<float> b (1, (int) rd->lengthInSamples);
+            rd->read (&b, 0, b.getNumSamples(), 0, true, false);
+            per.push_back (spasix::findDropoutCandidates (std::vector<float> (b.getReadPointer (0), b.getReadPointer (0) + b.getNumSamples()), rate));
+        }
+        if (per.size() >= 2) shared = spasix::sharedDropouts (per, rate);
+    }
     for (int i = 0; i < t.trackFiles.size(); ++i)
     {
         const auto f = t.trackFiles[i];
@@ -2543,7 +2560,7 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
         for (int c = 0; c < ch; ++c)
         {
             std::vector<float> x (b.getReadPointer (c), b.getReadPointer (c) + b.getNumSamples());
-            const auto r = spasix::repairTrack (x, fs, strength);
+            const auto r = spasix::repairTrack (x, fs, strength, &shared);
             total.clicksFixed += r.clicksFixed; total.gapsFixed += r.gapsFixed; total.holesFixed += r.holesFixed; total.noiseReducedDb = juce::jmax (total.noiseReducedDb, r.noiseReducedDb);
             b.copyFrom (c, 0, x.data(), (int) x.size());
         }
