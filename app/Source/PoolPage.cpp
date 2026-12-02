@@ -479,7 +479,8 @@ void PoolPage::refreshSongs()
 {
     // the songs: SpasiX Studio / Songs - plus songs from before, still straight in SpasiX Studio (never your own folders)
     songs = root().findChildFiles (juce::File::findDirectories, false);
-    songs.removeIf ([] (const juce::File& f) { return f.getFileName().startsWithChar ('.') || f.getFileName().startsWith ("SpasiX Temp"); });
+    songs.removeIf ([] (const juce::File& f) { return f.getFileName().startsWithChar ('.') || f.getFileName().startsWith ("SpasiX Temp")
+                                                     || (f.getFileName() == "Logs" && ! Library::isSongFolder (f)); });
     for (auto& f : Library::root().findChildFiles (juce::File::findDirectories, false))
     {
         const auto n = f.getFileName();

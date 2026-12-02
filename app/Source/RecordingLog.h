@@ -105,7 +105,8 @@ public:
                 "  clipping: the input was too loud - set the gain so the loudest part peaks around -10 dB.\n";
 
         takeFolder.getChildFile ("Recording log.txt").replaceWithText (body);
-        auto logs = takeFolder.getParentDirectory().getParentDirectory().getChildFile ("Logs");
+        // SpasiX Studio / Logs (song folder > Songs > SpasiX Studio) - never a folder among the songs
+        auto logs = takeFolder.getParentDirectory().getParentDirectory().getParentDirectory().getChildFile ("Logs");
         if (logs.createDirectory()) logs.getChildFile ("recording-log.txt").appendText ("\n================================================\n" + body);
 
         if (cuts + pops + holes + clips == 0) return {};

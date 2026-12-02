@@ -1231,15 +1231,14 @@ void RecordPage::addTrack()
                 if (idx < 0 || idx >= names.size()) continue;
                 auto text = in->getItemText (idx);
                 if (! g.active) continue;
-                text << "   - HEARS SOUND" << (g.confidence > 0.4f ? " (sounds like " + juce::String (spasix::toString (g.source)) + ")" : juce::String());
+                text << "   - HEARS SOUND";
                 in->changeItemText (idx + 1, text);
                 if (! used[(size_t) idx] && g.peakDb > bestDb) { best = idx; bestDb = g.peakDb; bestKind = g.source; }
             }
             if (best >= 0)
             {
                 in->setSelectedItemIndex (best, juce::dontSendNotification);
-                if (kind != nullptr && kind->getSelectedItemIndex() == 0)
-                    for (size_t k = 1; k < kindList.size(); ++k) if (kindList[k] == bestKind) { kind->setSelectedItemIndex ((int) k, juce::dontSendNotification); break; }
+                juce::ignoreUnused (bestKind, kind);   // the instrument is what YOU pick - a guess once named a guitar pickup "Bass"
             }
         };
         poll->startTimer (150);
