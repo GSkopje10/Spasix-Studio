@@ -229,6 +229,7 @@ std::vector<Timeline::Row> Timeline::buildRows() const
             r.sub = spasix::toString (s.tracks[(size_t) t].source);
             r.fromSession = true;
             r.input = s.tracks[(size_t) t].inputChannel;
+            r.armed = s.tracks[(size_t) t].armed;
         }
         if (showTake)
         {
@@ -475,11 +476,12 @@ void Timeline::paint (juce::Graphics& g)
             const bool recNow = stNow == AudioEngine::State::Recording || stNow == AudioEngine::State::CountIn;
             const bool newPart = r.live >= 0 || r.fromSession;
             juce::String label; juce::Colour col;
-            if (newPart)       { label = recNow ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f RECORDING")) : juce::String ("READY - press REC"); col = recNow ? Theme::red : Theme::amber; }
+            if (newPart && ! r.armed) { label = "OFF (click)"; col = Theme::textDim; }
+            else if (newPart)  { label = recNow ? juce::String (juce::CharPointer_UTF8 ("\xe2\x97\x8f RECORDING")) : juce::String ("READY"); col = recNow ? Theme::red : Theme::amber; }
             else if (r.mute)   { label = "MUTED"; col = Theme::textDim; }
             else if (recNow)   { label = juce::String (juce::CharPointer_UTF8 ("\xe2\x99\xab PLAYING")); col = Theme::cyan; }
             else               { label = juce::String (juce::CharPointer_UTF8 ("\xe2\x9c\x93 RECORDED")); col = Theme::green; }
-            auto badge = juce::Rectangle<float> (buttons.getX() - 18.0f, row.getY() + 38.0f, buttons.getWidth() + 18.0f, 18.0f);
+            auto badge = juce::Rectangle<float> (buttons.getX(), row.getY() + 38.0f, buttons.getWidth(), 18.0f);   // inside the header's right column: never over the track's text
             if (newPart && recNow)
             {
                 const float pulse = 0.55f + 0.45f * std::sin ((float) juce::Time::getMillisecondCounterHiRes() * 0.008f);
@@ -544,6 +546,22 @@ void Timeline::paint (juce::Graphics& g)
                 g.setFont (Theme::font (11.5f, true));
                 g.drawText ("LIVE INPUT - what this mic / instrument hears right now (nothing is recorded until you press REC)",
                             row.reduced (10, 6), juce::Justification::topLeft, true);
+            }
+            // nothing at all on this input for the last seconds: say so now, not after the take
+            float loudest = 0.0f;
+            for (auto v : hist) loudest = juce::jmax (loudest, v);
+            if (r.armed && hist.size() > 20 && loudest < 0.0025f)
+            {
+                const auto names = engine.getInputChannelNames();
+                const juce::String in = r.input == AudioEngine::instrumentInput ? juce::String ("the SpasiX instrument")
+                                      : r.input >= 0 ? "Input " + juce::String (r.input + 1) : juce::String ("this input");
+                auto warn = row.withSizeKeepingCentre (juce::jmin (row.getWidth() - 20.0f, 720.0f), 30.0f);
+                g.setColour (Theme::amber.withAlpha (0.9f));
+                g.fillRoundedRectangle (warn, 15.0f);
+                g.setColour (juce::Colours::black.withAlpha (0.85f));
+                g.setFont (Theme::font (13.5f, true));
+                g.drawFittedText ("NO SOUND on " + in + " - is your instrument plugged in here? Right-click the track > Records from",
+                                  warn.toNearestInt().reduced (12, 0), juce::Justification::centred, 1, 0.7f);
             }
         }
         else
@@ -666,6 +684,15 @@ void Timeline::mouseDown (const juce::MouseEvent& e)
     if (r.live >= 0) { repaint(); return; }   // the part being added has nothing to mute / delete yet
     if (e.mods.isPopupMenu()) { showTrackMenu (i); return; }
     const float rowTop = rowBounds (i).getY() + 3.0f;
+    if (r.fromSession && e.position.x > headerW - 120.0f && e.position.y > rowTop + 30.0f && e.position.y < rowTop + 62.0f
+        && engine.getState() == AudioEngine::State::Stopped)
+    {
+        // the badge of a line you're about to record: click = switch it on / off
+        auto s = engine.getSession();
+        if (r.track >= 0 && r.track < (int) s.tracks.size()) { s.tracks[(size_t) r.track].armed = ! s.tracks[(size_t) r.track].armed; engine.setSession (s, true); }
+        repaint();
+        return;
+    }
     if (e.position.y > rowTop + 40.0f || r.fromSession) { repaint(); return; }   // the buttons sit at the top of the header
     const float localX = e.position.x;
     const float buttonsLeft = headerW - 4 - 10 - 80;
@@ -874,6 +901,13 @@ void Timeline::showTrackMenu (int i)
         inputs.addItem (299, "SpasiX instrument (keys, bass, drums played here)", ! busy, r.input == AudioEngine::instrumentInput);
         menu.addSubMenu ("Records from", inputs, ! busy);
     }
+    if (r.fromSession)
+    {
+        menu.addSeparator();
+        menu.addItem (130, r.armed ? "Switch this line OFF (don't record it)" : "Switch this line ON (record it)", ! busy);
+        if (engine.getSession().tracks.size() >= 2)
+            menu.addItem (131, "Make both lines one guitar  (mic + pickup)", ! busy);
+    }
     menu.addSeparator();
     const bool canDelete = r.fromSession ? engine.getSession().tracks.size() > 1 : engine.getLoadedTrack (r.track) != nullptr;
     menu.addItem (2, r.fromSession ? "Remove this track" : "Delete this track's recording...", canDelete && ! busy);
@@ -887,6 +921,27 @@ void Timeline::showTrackMenu (int i)
         if (res == 1) self.renameRow (i);
         else if (res >= 100 && res < 110) self.setRowColour (i, juce::Colour (cols[res - 100].second));
         else if (res == 120) self.setRowColour (i, juce::Colour());
+        else if (res == 130)
+        {
+            auto s = self.engine.getSession();
+            if (r.track < (int) s.tracks.size()) { s.tracks[(size_t) r.track].armed = ! s.tracks[(size_t) r.track].armed; self.engine.setSession (s, true); }
+        }
+        else if (res == 131)
+        {
+            // the same guitar on the studio mic and the pickup: two lanes of one guitar
+            auto s = self.engine.getSession();
+            if (s.tracks.size() >= 2)
+            {
+                int micIn = 0, pkIn = 1;
+                for (auto& t : s.tracks) if (t.source == spasix::SourceType::Vocal) micIn = t.inputChannel;   // the studio mic's input
+                pkIn = s.tracks[0].inputChannel == micIn ? s.tracks[1].inputChannel : s.tracks[0].inputChannel;
+                s.tracks.resize (2);
+                s.tracks[0] = {}; s.tracks[0].name = "Guitar - mic"; s.tracks[0].inputChannel = micIn; s.tracks[0].source = spasix::SourceType::AcousticGuitarMic;
+                s.tracks[1] = {}; s.tracks[1].name = "Guitar - pickup"; s.tracks[1].inputChannel = pkIn; s.tracks[1].source = spasix::SourceType::AcousticGuitarDI;
+                s.bleedCancel = false;
+                self.engine.setSession (s, true);
+            }
+        }
         else if (res >= 200 && res < 200 + (int) kindList.size()) self.setRowKind (i, kindList[(size_t) (res - 200)]);
         else if (res == 299 || res >= 300)
         {

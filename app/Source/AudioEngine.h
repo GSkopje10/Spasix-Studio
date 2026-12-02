@@ -114,6 +114,9 @@ public:
     void pollRecordingLog();
     /** After a take: "Recording check: 1 cut..." once (empty when the recording was clean). */
     juce::String consumeRecordingCheck() { auto c = recordingCheck; recordingCheck.clear(); return c; }
+    /** Plays the click on its own (stopped only) so you can hear the tempo before recording. */
+    void setClickPreview (bool on)   { if (on) clickPreviewPos = 0; clickPreview = on; }
+    bool isClickPreview() const      { return clickPreview.load(); }
     /** After a take: "Sync: your new part was 23 ms late - lined up..." once (empty when nothing had to move). */
     juce::String consumeSyncNote() { auto c = syncNote; syncNote.clear(); return c; }
     /** Lines new recordings (parts) up with what was heard while recording them (tracks, a backing track or the click):
@@ -151,6 +154,23 @@ public:
 
     /** Headphone delay test: plays clicks, the user taps along, we measure how late the headphones are. */
     void startLatencyTest (int clicks = 10, double intervalSec = 0.8);
+
+    /** The recording-delay test (wired interfaces): plays short bursts and listens on every input (a mic held to the
+        headphones, or the Scarlett's Loopback) - the real delay, measured, instead of what the driver claims. */
+    void startDelayCheck();
+    bool isDelayChecking() const           { return delayCheck.load() && state.load() == State::Calibrating; }
+    /** The last delay test: > 0 = measured ms; -2 = nothing heard; -1 = not run. */
+    float getDelayCheckResultMs() const    { return delayCheckResultMs.load(); }
+    juce::String getDelayCheckInput() const { return delayCheckInput; }
+    /** The measured delay for this exact driver / device / buffer; < 0 = not measured for it. */
+    float getRoundTripMs() const           { return roundTripKey == deviceKey() ? roundTripMs.load() : -1.0f; }
+    float getStoredRoundTripMs() const     { return roundTripMs.load(); }
+    juce::String getRoundTripKey() const   { return roundTripKey; }
+    void setRoundTripMs (float ms, const juce::String& key) { roundTripMs = ms; roundTripKey = key; }
+    /** Which driver, devices, rate and buffer are in use: a measured delay only holds for this combination. */
+    juce::String deviceKey() const;
+    /** True when the interface runs on Windows Audio (not ASIO): its reported delay is often 50-200 ms short. */
+    bool delayIsUncertain() const;
     void registerTap();
     int  getLatencyTestClicksPlayed() const;
     int  getLatencyTestTaps() const        { return (int) taps.size(); }
@@ -497,6 +517,10 @@ public:
         kept apart from the Exports so you always know which files are untouched. Filled automatically. */
     juce::File getDryFolder() const;
     void syncDryFolder();
+    /** One zip for Claude to find out what happened: the take's tracks exactly as recorded (FLAC), the files as they were
+        before the automatic sync, the recording + timing logs, and a report of the setup (driver, delays, tempo, lines).
+        Lands in Exports / For Claude; returns the zip (or a non-existent file, with `info` saying why). */
+    juce::File writeClaudePack (int takeIndex, juce::String& info);
 
     /** Same take, same sound, same choice already exported? (the Export button greys out) */
     bool alreadyExported (int takeIndex, const ExportOptions& options) const;
@@ -686,6 +710,13 @@ private:
     void detectTiming (int numTracks, int numSamples, long long pos);
     juce::Random clickNoise;
     std::atomic<float> measuredLatencyMs { -1.0f }, testResultMs { -1.0f };
+    std::atomic<bool> delayCheck { false };
+    juce::String timingInfo, lastSyncInfo;   // for each take's 'Timing log.txt'
+    std::atomic<float> delayCheckResultMs { -1.0f }, roundTripMs { -1.0f };
+    juce::String roundTripKey, delayCheckInput;
+    std::vector<float> delaySignal;
+    std::vector<std::vector<float>> delayHeard;
+    void finishDelayCheck();
     std::atomic<double> lastCallbackMs { 0.0 };
     long long testInterval = 0, testStart = 0;
     int testClicks = 0;
@@ -699,6 +730,8 @@ private:
     struct Deleted { juce::File from, to; int takeNumber = 0, track = 0, source = 0; juce::String name; bool wholeTake = false; double atMs = 0; };
     std::vector<Deleted> trash;
     double lastEditMs = 0;
+    std::atomic<bool> clickPreview { false };
+    long long clickPreviewPos = 0;
     juce::String syncNote;
     std::atomic<float> learnedSyncMs { 0.0f };
     juce::File colabFolder;

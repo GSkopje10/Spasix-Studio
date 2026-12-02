@@ -57,6 +57,26 @@ private:
     float flash = 0, seenResult = -1.0f;
 };
 
+/** The recording-delay test for wired interfaces: 6 short hisses out, every input listening - the real delay, measured. */
+class DelayCheck : public juce::Component, private juce::Timer
+{
+public:
+    explicit DelayCheck (AudioEngine& e);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    static void launch (AudioEngine& e);
+    /** Before recording over tracks on a driver whose delay isn't known: offers the test once. True = it asked
+        (don't record yet; pressing REC again records). */
+    static bool askFirst (AudioEngine& e);
+
+private:
+    void timerCallback() override;
+    AudioEngine& engine;
+    juce::TextButton start { "Start (5 seconds)" }, done { "Done" };
+    float seenResult = -1.0f;
+    bool ran = false;
+};
+
 class SetupPage : public juce::Component, private juce::ChangeListener, private juce::Timer
 {
 public:
@@ -193,6 +213,7 @@ private:
     double handsFreeQuietSince = 0;
     // click & tempo
     juce::TextButton tapButton { "Tap tempo" }, resetTempo { "Reset" };
+    juce::TextButton clickListen { juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6 Listen to the click")) };
     juce::ComboBox signatureBox, countInBars, clickSound;
     juce::Slider clickVolume;
     juce::Label clickLabel { {}, "CLICK & TEMPO" };

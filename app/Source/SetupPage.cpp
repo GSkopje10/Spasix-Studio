@@ -118,6 +118,101 @@ void LatencyTest::launch (AudioEngine& e)
     o.launchAsync();
 }
 
+// ======================================================================= recording delay test (wired)
+
+DelayCheck::DelayCheck (AudioEngine& e) : engine (e)
+{
+    start.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    start.onClick = [this] { ran = true; engine.startDelayCheck(); };
+    done.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.5f));
+    done.onClick = [this]
+    {
+        if (engine.isDelayChecking()) engine.stop();
+        if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) dw->exitModalState (1);
+    };
+    addAndMakeVisible (start);
+    addAndMakeVisible (done);
+    setSize (620, 430);
+    startTimerHz (20);
+}
+
+void DelayCheck::timerCallback()
+{
+    start.setEnabled (! engine.isDelayChecking());
+    repaint();
+}
+
+void DelayCheck::paint (juce::Graphics& g)
+{
+    g.fillAll (Theme::panel);
+    auto r = getLocalBounds().reduced (24);
+    g.setColour (Theme::text);
+    g.setFont (Theme::display (20.0f));
+    g.drawText ("Measure the recording delay", r.removeFromTop (30), juce::Justification::centredLeft);
+    r.removeFromTop (8);
+    g.setFont (Theme::font (15.0f));
+    g.setColour (Theme::textDim);
+    g.drawFittedText ("Every computer takes a little time to play a sound and to hear one back. On Windows Audio the driver "
+                      "often reports it 100+ ms too short - that's why a part you record over a track can land late.\n\n"
+                      "1.  Hold one side of your headphones right against your vocal mic\n"
+                      "     (or turn on Loopback in Focusrite Control - then nothing needs to be held).\n"
+                      "2.  Headphone volume at a normal level.\n"
+                      "3.  Press Start: you hear 6 short hisses. Stay quiet for 5 seconds.",
+                      r.removeFromTop (190), juce::Justification::topLeft, 10, 1.0f);
+    r.removeFromTop (60);
+    const float res = engine.getDelayCheckResultMs();
+    juce::String msg; juce::Colour c = Theme::textDim;
+    if (engine.isDelayChecking()) { msg = "Listening..."; c = Theme::cyan; }
+    else if (ran && res > 0)
+    {
+        msg = "Your recording delay: " + juce::String (res, 1) + " ms - measured on " + engine.getDelayCheckInput()
+            + ".\nEvery part you record now lands exactly on time.";
+        c = Theme::green;
+    }
+    else if (ran && res < -1.5f)
+    {
+        msg = "Didn't hear the hisses on any input. Hold the headphones closer to the mic, turn them up a little, and Start again.";
+        c = Theme::amber;
+    }
+    else if (engine.getRoundTripMs() > 0) msg = "Measured before: " + juce::String (engine.getRoundTripMs(), 1) + " ms (for this setup).";
+    g.setColour (c);
+    g.setFont (Theme::font (16.0f, true));
+    g.drawFittedText (msg, r.removeFromTop (56), juce::Justification::centredLeft, 3, 1.0f);
+}
+
+void DelayCheck::resized()
+{
+    auto r = getLocalBounds().reduced (24).removeFromBottom (40);
+    done.setBounds (r.removeFromRight (140));
+    r.removeFromRight (12);
+    start.setBounds (r.removeFromRight (200));
+}
+
+void DelayCheck::launch (AudioEngine& e)
+{
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned (new DelayCheck (e));
+    o.dialogTitle = "Recording delay";
+    o.dialogBackgroundColour = Theme::panelHi;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    o.launchAsync();
+}
+
+bool DelayCheck::askFirst (AudioEngine& e)
+{
+    static juce::String askedFor;
+    if (! e.isLayerMode() || ! e.delayIsUncertain() || e.getRoundTripMs() > 0 || askedFor == e.deviceKey()) return false;
+    askedFor = e.deviceKey();
+    auto* engine = &e;
+    Theme::confirm ("Measure your delay first? (5 seconds)",
+                    "You're recording over a track on the Windows Audio driver, which hides part of the delay - "
+                    "your new part can land 100+ ms late (out of time with the click and the track).\n\n"
+                    "A 5-second test fixes this for good. Or press REC again to record anyway.",
+                    "Measure now", [engine] { DelayCheck::launch (*engine); });
+    return true;
+}
+
 void LatencyTest::paint (juce::Graphics& g)
 {
     g.fillAll (Theme::panel);
@@ -227,7 +322,7 @@ SetupPage::SetupPage (AudioEngine& e) : engine (e)
         o.resizable = false;
         o.launchAsync();
     };
-    latencyButton.onClick = [this] { LatencyTest::launch (engine); };
+    latencyButton.onClick = [this] { if (engine.isBluetoothOutput()) LatencyTest::launch (engine); else DelayCheck::launch (engine); };
     useScarlett.setColour (juce::TextButton::buttonColourId, Theme::green.darker (0.5f));
     useScarlett.onClick = [this]
     {
@@ -487,10 +582,16 @@ void SetupPage::timerCallback()
     }
     juce::String out = engine.isBluetoothOutput() ? "Bluetooth headphones." : "Wired - no delay.";
     if (ms > 0 && engine.isBluetoothOutput()) out << "  Delay " << juce::roundToInt (ms) << " ms - SpasiX lines your recordings up automatically.";
+    else if (! engine.isBluetoothOutput() && engine.getRoundTripMs() > 0)
+        out << "  Recording delay measured: " << juce::String (engine.getRoundTripMs(), 1) << " ms - every part lands on time.";
+    else if (engine.delayIsUncertain())
+        out << "  Press 'Measure recording delay' once (5 s) - on Windows Audio, parts you add can otherwise land late.";
     else if (! engine.isBluetoothOutput()) out << "  SpasiX lines every recording up by itself (automatic sync).";
     else if (engine.isBluetoothOutput()) out << "  Press 'Headphone delay test' once so your takes line up.";
     outputInfo.setText (out, juce::dontSendNotification);
-    outputInfo.setColour (juce::Label::textColourId, engine.isBluetoothOutput() && ms <= 0 ? Theme::amber : Theme::textDim);
+    outputInfo.setColour (juce::Label::textColourId, (engine.isBluetoothOutput() && ms <= 0) || (engine.delayIsUncertain() && engine.getRoundTripMs() <= 0) ? Theme::amber : Theme::textDim);
+    const juce::String bt = engine.isBluetoothOutput() ? "Headphone delay test" : "Measure recording delay";
+    if (latencyButton.getButtonText() != bt) latencyButton.setButtonText (bt);
 }
 
 void SetupPage::refreshDevices()

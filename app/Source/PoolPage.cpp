@@ -232,8 +232,8 @@ PoolPage::PoolPage (AudioEngine& e) : engine (e)
     };
     addAndMakeVisible (forClaude);
     forClaudeWav.setColour (juce::TextButton::buttonColourId, Theme::magenta.darker (0.6f));
-    forClaudeWav.setTooltip ("Copies the original recordings of this take - full quality WAV, exactly as recorded - into one folder and opens it. "
-                             "Big files (about 9 MB per minute per track): drag them into the Claude chat if they fit, or use the small MP3.");
+    forClaudeWav.setTooltip ("ONE zip with everything Claude needs to find out what happened: this take's tracks exactly as recorded (lossless), "
+                             "the files before the automatic sync, the recording + timing logs and your setup (driver, delays, tempo). Drag it into the chat.");
     forClaudeWav.onClick = [this]
     {
         juce::Component::SafePointer<PoolPage> safe (this);
@@ -611,29 +611,22 @@ void PoolPage::copyWavsForClaude()
 {
     const int sel = engine.getSelectedTake();
     if (sel < 0 || busy) return;
-    const auto dry = engine.dryOriginals (sel);
-    if (dry.isEmpty()) return;
-    const auto& t = engine.getTakes()[sel];
-    // the take's dry originals are already filed in Exports / Dry Original recordings ("Song - Take 2 - Lead Vocal - date.wav");
-    // the recording log joins them, and that folder opens
-    auto dir = Library::dryDir();
-    dir.createDirectory();
-    const auto when = Library::dateStamp (t.folder.getCreationTime());
-    const auto prefix = engine.getSongName() + " - Take " + juce::String (t.number) + " - ";
-    juce::StringArray names;
-    for (auto& f : dry)
+    busy = true;
+    overlay.start ("Report for Claude", false, true);
+    juce::Component::SafePointer<PoolPage> safe (this);
+    auto* eng = &engine;
+    // on the message thread (it reads the engine's take list), after the overlay has shown
+    juce::Timer::callAfterDelay (60, [safe, eng, sel]
     {
-        const auto dest = dir.getChildFile (juce::File::createLegalFileName (prefix + f.getFileNameWithoutExtension() + " - " + when) + f.getFileExtension());
-        if (! dest.existsAsFile()) f.copyFileTo (dest);
-        names.add (dest.getFileName() + "  (" + juce::File::descriptionOfSizeInBytes (f.getSize()) + ")");
-    }
-    const auto log = t.folder.getChildFile ("Recording log.txt");
-    const auto logDest = dir.getChildFile (juce::File::createLegalFileName (prefix + "Recording log - " + when) + ".txt");
-    if (log.existsAsFile() && log.copyFileTo (logDest)) names.add (logDest.getFileName() + "  (what went wrong while recording, with times)");
-    overlay.start ("Original WAVs for Claude", false, true);
-    overlay.finish (true, "The original recordings, exactly as recorded:\n" + names.joinIntoString ("\n")
-                          + "\n\nThe folder opens now: drag the files into the Claude chat. Too big? Use 'For Claude: small MP3'.", false);
-    dir.revealToUser();
+        if (safe == nullptr) return;
+        juce::String info;
+        const auto zip = eng->writeClaudePack (sel, info);
+        safe->busy = false;
+        if (! zip.existsAsFile()) { safe->overlay.finish (false, info); return; }
+        safe->overlay.finish (true, info + "\n\nEverything about this take: the tracks exactly as recorded, the logs with times, and your setup.\n"
+                                    "The folder opens now: drag this ONE zip into the Claude chat (too big? Dropbox / Google Drive link).", false);
+        zip.revealToUser();
+    });
 }
 
 void PoolPage::makeClaudeFile()

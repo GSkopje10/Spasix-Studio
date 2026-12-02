@@ -46,6 +46,7 @@ private:
         int fx = -1;                 // -1 not shown, 0 dry, 1 effects on
         int live = -1;               // >= 0: a new part being added - shows that input live
         bool fromSession = false;    // a track of the setup (nothing recorded on it yet), not of a take
+        bool armed = true;           // a setup line switched off is not recorded
         int input = -1;              // the input it records from (setup tracks)
         juce::String when;           // "Take 3 - 16 Nov 2026 08:45"
     };

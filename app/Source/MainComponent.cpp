@@ -284,7 +284,7 @@ MainComponent::MainComponent()
     {
         const auto st = engine.getState();
         if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn) engine.stop();
-        else engine.startRecording();
+        else if (! DelayCheck::askFirst (engine)) engine.startRecording();
     };
     // the ONE transport: every tab plays the same song from the same place
     playButton.setTooltip ("Play / Pause (Space). Pause stays where it is, Play carries on. The same everywhere: switch tabs while it plays.");
@@ -325,7 +325,8 @@ MainComponent::MainComponent()
     // remember the audio devices, headphone delay and guide preference between sessions
     if (auto xml = props().getXmlValue ("audioDevice")) engine.restoreDeviceState (xml.get());
     engine.setMeasuredLatencyMs ((float) props().getDoubleValue ("headphoneDelayMs", -1.0));
-    engine.setLearnedSyncMs ((float) props().getDoubleValue ("learnedSyncMs", 0.0));   // what the automatic sync learned about this computer
+    engine.setLearnedSyncMs ((float) props().getDoubleValue ("learnedSyncMs", 0.0));
+    engine.setRoundTripMs ((float) props().getDoubleValue ("roundTripMs", -1.0), props().getValue ("roundTripKey"));   // the measured recording delay   // what the automatic sync learned about this computer
     engine.setMonitoring (false);   // never start by playing the mic back
     // 0 dB = you hear exactly what gets exported (the safety limiter still protects your ears);
     // the old -6 dB default made the app sound quieter than the exported master
@@ -387,6 +388,8 @@ void MainComponent::saveSettings()
     if (auto xml = engine.getDeviceManager().createStateXml()) props().setValue ("audioDevice", xml.get());
     props().setValue ("headphoneDelayMs", (double) engine.getMeasuredLatencyMs());
     props().setValue ("learnedSyncMs", (double) engine.getLearnedSyncMs());
+    props().setValue ("roundTripMs", (double) engine.getStoredRoundTripMs());
+    props().setValue ("roundTripKey", engine.getRoundTripKey());
     props().saveIfNeeded();
 }
 
@@ -915,7 +918,7 @@ void MainComponent::updateNextStep()
     const bool haveTake = engine.getSelectedTake() >= 0;
 
     if (st == AudioEngine::State::Recording || st == AudioEngine::State::CountIn)
-        text = "Recording... sing / play now. Press Space or Stop when you're done.";
+        text = {};   // the red recording banner says it (text under it showed through)
     else if (page == &style)
     {
         text = "Step 1: pick the sound of your song (or let the AI decide). It sets the presets and the master for every take.";

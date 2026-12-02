@@ -655,6 +655,20 @@ int main()
         CHECK (e.undoLast());
         CHECK (e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 2);
         std::printf ("    track and take deleted and brought back: %s\n", e.getTakes().size() == 1 && e.getTakes()[0].trackFiles.size() == 2 ? "yes" : "no");
+        // 21. the report for Claude: one zip with the report, the tracks (lossless) and the logs
+        std::printf ("21. report for Claude\n");
+        take.getChildFile ("Timing log.txt").replaceWithText ("test timing\n");
+        juce::String info;
+        const auto zip = e.writeClaudePack (0, info);
+        CHECK (zip.existsAsFile());
+        juce::ZipFile z (zip);
+        CHECK (z.getIndexOfFileName ("Report.txt") >= 0);
+        CHECK (z.getIndexOfFileName ("Timing log.txt") >= 0);
+        int flacs = 0;
+        for (int k = 0; k < z.getNumEntries(); ++k) if (z.getEntry (k)->filename.endsWith (".flac")) ++flacs;
+        CHECK (flacs == 2);
+        std::printf ("    %s, %d entries, %d tracks\n", info.toRawUTF8(), z.getNumEntries(), flacs);
+        zip.deleteFile();
         song.deleteRecursively();
     }
     std::printf (failures == 0 ? "ENGINE TEST PASSED\n" : "ENGINE TEST: %d failures\n", failures);

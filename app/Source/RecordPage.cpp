@@ -188,6 +188,17 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
         pushTempo();
     };
     addAndMakeVisible (resetTempo);
+    // hear the click (at the tempo and time signature you set) before you record; REC / Play take over from it
+    clickListen.setColour (juce::TextButton::buttonColourId, Theme::violet.darker (0.2f));
+    clickListen.setTooltip ("Plays the metronome on its own so you can feel the tempo first. Press again to stop - or just press REC.");
+    clickListen.onClick = [this]
+    {
+        const bool on = ! engine.isClickPreview();
+        if (on && engine.getState() != AudioEngine::State::Stopped) return;
+        engine.setClickPreview (on);
+        clickListen.setButtonText (on ? juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xa0 Stop the click")) : juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6 Listen to the click")));
+    };
+    addAndMakeVisible (clickListen);
     signatureBox.addItem ("4/4 time", 4);
     signatureBox.addItem ("3/4 time (waltz)", 3);
     signatureBox.addItem ("6/8 time", 6);
@@ -325,6 +336,7 @@ RecordPage::RecordPage (AudioEngine& e) : engine (e), recButton (e)
         }
         else
         {
+            if (DelayCheck::askFirst (engine)) return;
             engine.setSongName (songName.getText());
             handsFreeHeard = false;
             handsFreeQuietSince = juce::Time::getMillisecondCounterHiRes();
@@ -502,6 +514,8 @@ void RecordPage::deleteTake()
 
 void RecordPage::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    if (engine.getState() != AudioEngine::State::Stopped && engine.isClickPreview()) engine.setClickPreview (false);
+    if (! engine.isClickPreview()) clickListen.setButtonText (juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb6 Listen to the click")));
     if (engine.isMonitorFx()) applyStudioMonitor();
     monitorToggle.setToggleState (engine.isMonitoring(), juce::dontSendNotification);
     backingLabel.setText (engine.hasBackingTrack() ? "Backing: " + engine.getBackingName() : "No backing track", juce::dontSendNotification);
@@ -847,6 +861,7 @@ void RecordPage::resized()
             ct.removeFromTop (4);
             auto r2 = ct.removeFromTop (26);
             clickSound.setBounds (r2.removeFromLeft (w)); r2.removeFromLeft (8);
+            clickListen.setBounds (r2.removeFromLeft (juce::jmin (170, r2.getWidth() / 2))); r2.removeFromLeft (8);
             clickVolume.setBounds (r2);
             ct.removeFromTop (4);
             punchToggle.setVisible (engine.isLayerMode());

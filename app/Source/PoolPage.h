@@ -113,7 +113,7 @@ private:
     void exportDryNow();
     void exportDryTo (juce::File dest);
     void makeClaudeFile();
-    juce::TextButton forClaude { "For Claude: small MP3" }, forClaudeWav { "For Claude: original WAVs" };
+    juce::TextButton forClaude { "For Claude: small MP3" }, forClaudeWav { "For Claude: full report (zip)" };
     void copyWavsForClaude();
     juce::Label dryNote;
     std::unique_ptr<juce::FileChooser> saveChooser;

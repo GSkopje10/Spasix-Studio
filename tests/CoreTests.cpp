@@ -1520,6 +1520,36 @@ int main()
         CHECK (x[0] == 1 && x[2] == 3 && x[4] == 0);
     });
 
+    test ("delay test: the computer's real recording delay is measured from the bursts coming back in (mic or Loopback)", []
+    {
+        const double fs = 48000.0;
+        const auto sent = delayTestSignal (fs);
+        const int n = (int) sent.size();
+        std::mt19937 rng (7);
+        std::uniform_real_distribution<double> uni (-1.0, 1.0);
+        for (double delayMs : { 12.0, 143.0, 377.0 })
+        {
+            // heard through headphones held to the mic: quieter, coloured, with room noise and the sound ringing on
+            std::vector<float> heard ((size_t) n, 0.0f);
+            const int d = (int) (delayMs * fs / 1000.0);
+            float lp = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const float x = i - d >= 0 ? sent[(size_t) (i - d)] : 0.0f;
+                lp += 0.3f * (x - lp);
+                heard[(size_t) i] = 0.05f * lp + (float) (0.002 * uni (rng));
+            }
+            const auto r = findRoundTrip (sent.data(), n, heard.data(), n, fs);
+            std::printf ("    %.0f ms: measured %.1f ms (confidence %.1f)\n", delayMs, r.lagMs, r.confidence);
+            CHECK (r.found);
+            CHECK_NEAR (r.lagMs, delayMs, 2.0);
+        }
+        // an input that heard nothing: no answer
+        std::vector<float> quiet ((size_t) n);
+        for (auto& v : quiet) v = (float) (0.002 * uni (rng));
+        CHECK (! findRoundTrip (sent.data(), n, quiet.data(), n, fs).found);
+    });
+
     test ("long recordings: every effect sounds the same after 13 minutes as at the start (no counter / precision drift)", []
     {
         // the reverb once read wrong samples after 2^24 samples (5:49); this runs EVERY module type past 2^25 (11:39)

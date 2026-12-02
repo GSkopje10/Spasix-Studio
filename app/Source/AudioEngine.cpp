@@ -630,11 +630,74 @@ void AudioEngine::startLatencyTest (int clicks, double intervalSec)
     if (state != State::Stopped) stop();
     const juce::ScopedLock sl (lock);
     taps.clear();
+    delayCheck = false;
     testClicks = clicks;
     testInterval = (long long) (intervalSec * sampleRate);
     testStart = (long long) (1.0 * sampleRate);
     position = 0;
     state = State::Calibrating;
+    sendChangeMessage();
+}
+
+juce::String AudioEngine::deviceKey() const
+{
+    auto* d = deviceManager.getCurrentAudioDevice();
+    if (d == nullptr) return {};
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    return d->getTypeName() + "|" + setup.inputDeviceName + "|" + setup.outputDeviceName + "|"
+         + juce::String (d->getCurrentSampleRate(), 0) + "|" + juce::String (d->getCurrentBufferSizeSamples());
+}
+
+bool AudioEngine::delayIsUncertain() const
+{
+    auto* d = deviceManager.getCurrentAudioDevice();
+    return d != nullptr && ! d->getTypeName().containsIgnoreCase ("ASIO") && ! isBluetoothOutput();
+}
+
+void AudioEngine::startDelayCheck()
+{
+    if (state != State::Stopped) stop();
+    const juce::ScopedLock sl (lock);
+    delaySignal = spasix::delayTestSignal (sampleRate);
+    delayHeard.assign (activeInputs.size(), std::vector<float> (delaySignal.size() + (size_t) (sampleRate * 0.9), 0.0f));
+    delayCheckResultMs = -1.0f;
+    delayCheckInput = {};
+    testClicks = 0; testInterval = 0; testStart = 0;
+    position = 0;
+    delayCheck = true;
+    state = State::Calibrating;
+    sendChangeMessage();
+}
+
+void AudioEngine::finishDelayCheck()
+{
+    std::vector<std::vector<float>> heard;
+    std::vector<float> sent;
+    {
+        const juce::ScopedLock sl (lock);
+        heard = std::move (delayHeard); delayHeard.clear();
+        sent = delaySignal;
+        delayCheck = false;
+    }
+    // the input that heard it best (a mic near the headphones, or Loopback)
+    spasix::SyncResult best; int bestIn = -1;
+    for (size_t c = 0; c < heard.size(); ++c)
+    {
+        const auto r = spasix::findRoundTrip (sent.data(), (int) sent.size(), heard[c].data(), (int) heard[c].size(), sampleRate);
+        if (r.found && r.confidence > best.confidence) { best = r; bestIn = (int) c; }
+    }
+    if (bestIn >= 0 && best.lagMs > 0.5)
+    {
+        delayCheckResultMs = (float) best.lagMs;
+        auto* d = deviceManager.getCurrentAudioDevice();
+        const auto names = d != nullptr ? d->getInputChannelNames() : juce::StringArray();
+        const int phys = bestIn < (int) activeInputs.size() ? activeInputs[(size_t) bestIn] : -1;
+        delayCheckInput = phys >= 0 && phys < names.size() ? "Input " + juce::String (phys + 1) + ": " + names[phys] : juce::String();
+        roundTripMs = (float) best.lagMs;
+        roundTripKey = deviceKey();
+        learnedSyncMs = 0.0f;   // measured now - the guesses learned before don't apply any more
+    }
+    else delayCheckResultMs = -2.0f;
     sendChangeMessage();
 }
 
@@ -1045,6 +1108,7 @@ bool AudioEngine::startRecording()
     comparePlaying = false;
     previewPlaying = false;
     if (state != State::Stopped) stop();
+    clickPreview = false;   // the click preview stops: the real count-in / click takes over
     droppedBlocks = 0;
     rescuedBlocks = 0;
 
@@ -1088,6 +1152,7 @@ bool AudioEngine::startRecording()
         writers[(size_t) t].reset();
         if (t >= (int) session.tracks.size()) continue;
         const auto& tr = session.tracks[(size_t) t];
+        if (! tr.armed) continue;   // a line switched off: nothing is recorded on it
         // in a Colab every recorded track carries who recorded it: "Ana - Bass"
         const juce::String trName = colabFolder != juce::File() && colabPerson.isNotEmpty() && ! juce::String (tr.name).startsWith (colabPerson + " - ")
                                         ? colabPerson + " - " + juce::String (tr.name) : juce::String (tr.name);
@@ -1104,14 +1169,15 @@ bool AudioEngine::startRecording()
 
     // a small JSON sidecar keeps the take's context
     pendingTake.mode = juce::String (toString (session.mode));
-    for (auto& tr : session.tracks) { pendingTake.sources.add ((int) tr.source); pendingTake.colours.add ((int) tr.colour); }
+    for (auto& tr : session.tracks) if (tr.armed) { pendingTake.sources.add ((int) tr.source); pendingTake.colours.add ((int) tr.colour); }
+    if (pendingTake.trackFiles.isEmpty()) { if (overdubTake < 0) takeFolder.deleteRecursively(); return false; }   // every line is switched off
     pendingTake.backing = backingFile;
     pendingTake.backingGainDb = session.backingGainDb;
     if (overdubTake < 0) writeTakeMeta (pendingTake);
     else
     {
         // the new parts start clean on their own strips, after the take's existing tracks
-        for (int k = 0; k < (int) session.tracks.size() && overdubBase + k < maxTracks; ++k)
+        for (int k = 0; k < pendingTake.trackFiles.size() && overdubBase + k < maxTracks; ++k)
         {
             ChannelSettings clean;
             clean.hpfOn = false;
@@ -1173,9 +1239,25 @@ bool AudioEngine::startRecording()
         const long long out = measured > 0 ? (long long) (measured * 0.001 * sampleRate)
                                            : d->getOutputLatencyInSamples() + (long long) (bridge.getLatencyMs() * 0.001 * sampleRate);
         recordSkip = d->getInputLatencyInSamples() + out;
+        // the delay test measured this exact setup (out + in, for real): that beats the driver's numbers
+        if (! isBluetoothOutput() && getRoundTripMs() > 0) recordSkip = (long long) std::llround (getRoundTripMs() * 0.001 * sampleRate);
     }
     // what the automatic sync learned about this computer (the driver's own numbers are often 10-40 ms off)
     recordSkip = juce::jmax (0LL, recordSkip + (long long) std::llround (learnedSyncMs.load() * 0.001 * sampleRate));
+    {
+        // for 'Timing log.txt': how this recording's delay was worked out
+        auto* d = deviceManager.getCurrentAudioDevice();
+        auto ms = [this] (long long n) { return juce::String (1000.0 * (double) n / sampleRate, 1) + " ms"; };
+        timingInfo = juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M:%S") + (overdubTake >= 0 ? "  RECORD OVER (layer)" : "  NEW TAKE")
+                   + "\n  driver: " + (d != nullptr ? d->getTypeName() + ", buffer " + juce::String (d->getCurrentBufferSizeSamples()) : juce::String ("none"))
+                   + "\n  reported delay: in " + (d != nullptr ? ms (d->getInputLatencyInSamples()) : juce::String ("-"))
+                   + ", out " + (d != nullptr ? ms (d->getOutputLatencyInSamples()) : juce::String ("-"))
+                   + " | measured (delay test): " + juce::String (getRoundTripMs(), 1) + " ms | learned sync: " + juce::String (learnedSyncMs.load(), 1) + " ms"
+                   + " | bluetooth: " + (isBluetoothOutput() ? "yes, tapped " + juce::String (measuredLatencyMs.load(), 1) + " ms" : juce::String ("no"))
+                   + "\n  compensation used: " + ms (recordSkip)
+                   + "\n  start " + juce::String ((double) recordStart / sampleRate, 3) + " s, tempo " + juce::String (session.bpm, 2) + " bpm, "
+                   + juce::String (session.beatsPerBar) + "/4, click " + (clickOn ? "on" : "off") + ", count-in " + (countInOn ? "on" : "off");
+    }
 
     // the recording log: every glitch with its exact time in the take
     {
@@ -1191,6 +1273,13 @@ bool AudioEngine::startRecording()
     if (countInOn && session.bpm > 0)
     {
         countInTotal = (long long) (countInBars.load() * session.beatsPerBar * 60.0 / session.bpm * sampleRate);
+        // whole audio blocks: the count-in ends exactly where a block ends, so the song carries on on the beat
+        // (a part-block left over used to restart the song up to one block late, and could double the first click)
+        if (auto* dev = deviceManager.getCurrentAudioDevice())
+        {
+            const long long blk = juce::jmax (1, dev->getCurrentBufferSizeSamples());
+            countInTotal = (countInTotal + blk - 1) / blk * blk;
+        }
         countInSamples = countInTotal;
         state = State::CountIn;
     }
@@ -1289,6 +1378,8 @@ void AudioEngine::finishRecording()
             for (int k = 0; k < t.trackFiles.size() - pendingTake.trackFiles.size(); ++k) heard.add (t.trackFiles[k]);
             syncNote = lineUp (pendingTake.trackFiles, heard, {}, 0.0, recordStart);
         }
+        t.folder.getChildFile ("Timing log.txt").appendText (timingInfo + "\n  parts: " + pendingTake.trackNames.joinIntoString (", ")
+                                                              + "\n  " + lastSyncInfo + "\n\n");
         const int number = t.number;
         scanTakesOnDisk();
         for (int i = 0; i < takes.size(); ++i) if (takes[i].number == number) { selectTake (i); break; }
@@ -1305,7 +1396,13 @@ void AudioEngine::finishRecording()
     pendingTake.reports.resize ((size_t) pendingTake.trackFiles.size());
     // automatic sync of a first take: against the backing track, or the click you played to
     if (pendingTake.backing.existsAsFile() || (pendingTake.clickUsed && pendingTake.bpm > 0))
+    {
+        lastSyncInfo = "sync: no click or backing - nothing to line up with";
         syncNote = lineUp (pendingTake.trackFiles, {}, pendingTake.backing, pendingTake.clickUsed ? pendingTake.bpm : 0.0, 0);
+    }
+    else lastSyncInfo = "sync: no click or backing - nothing to line up with";
+    pendingTake.folder.getChildFile ("Timing log.txt").appendText (timingInfo + "\n  parts: " + pendingTake.trackNames.joinIntoString (", ")
+                                                                  + "\n  " + lastSyncInfo + "\n\n");
     takes.add (pendingTake);
     sessionTakes.addIfNotAlreadyThere (pendingTake.number);
     selectTake (takes.size() - 1);
@@ -1799,6 +1896,98 @@ void AudioEngine::syncDryFolder()
             linkOrCopy (src, dst);
         }
     });
+}
+
+juce::File AudioEngine::writeClaudePack (int takeIndex, juce::String& info)
+{
+    if (takeIndex < 0 || takeIndex >= takes.size()) { info = "Pick a take first."; return {}; }
+    const auto t = takes[takeIndex];
+    const auto dir = Library::exportsRoot().getChildFile ("For Claude");
+    dir.createDirectory();
+    const auto zipFile = dir.getChildFile (juce::File::createLegalFileName (songName + " - Take " + juce::String (t.number) + " - for Claude - "
+                                                                           + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M")) + ".zip");
+    const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-claude-" + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+    tmp.createDirectory();
+    juce::ZipFile::Builder zip;
+    auto addText = [&] (const juce::String& name, const juce::String& text)
+    {
+        const auto f = tmp.getChildFile (name);
+        f.replaceWithText (text);
+        zip.addFile (f, 9, name);
+    };
+    // audio: FLAC 24-bit (lossless, about half the size of WAV)
+    auto addAudio = [&] (const juce::File& src, const juce::String& name)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (src) };
+        if (r == nullptr || r->lengthInSamples <= 0) return;
+        const auto f = tmp.getChildFile (name + ".flac");
+        f.getParentDirectory().createDirectory();
+        juce::FlacAudioFormat flac;
+        auto w = makeWriter (flac, f, r->sampleRate, (int) r->numChannels, 24);
+        if (w == nullptr || ! w->writeFromAudioReader (*r, 0, r->lengthInSamples)) return;
+        w.reset();
+        zip.addFile (f, 0, name + ".flac");
+    };
+
+    juce::String report;
+   #ifdef SPASIX_BUILD_NUMBER
+    report << "SpasiX Studio v0.3." << (int) SPASIX_BUILD_NUMBER << " - report for Claude\n";
+   #else
+    report << "SpasiX Studio - report for Claude\n";
+   #endif
+    report << "Made " << juce::Time::getCurrentTime().toString (true, true) << "\n\n"
+           << "SONG: " << songName << "   TAKE " << t.number << "  (" << juce::String (t.lengthSec, 1) << " s, recorded " << t.recorded.toString (true, true) << ")\n"
+           << "take tempo " << juce::String (t.bpm, 2) << " bpm, recorded to the click: " << (t.clickUsed ? "yes" : "no") << ", mode " << t.mode << "\n"
+           << "tracks:\n";
+    for (int i = 0; i < t.trackFiles.size(); ++i)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r { formats.createReaderFor (t.trackFiles[i]) };
+        juce::Range<float> lv[2];
+        if (r != nullptr) r->readMaxLevels (0, r->lengthInSamples, lv, (int) juce::jmin (2u, r->numChannels));
+        const float pk = juce::jmax (std::abs (lv[0].getStart()), std::abs (lv[0].getEnd()));
+        report << "  " << (i + 1) << ". " << (i < t.trackNames.size() ? t.trackNames[i] : t.trackFiles[i].getFileName())
+               << "  peak " << juce::String (juce::Decibels::gainToDecibels (pk, -120.0f), 1) << " dBFS" << (pk < 0.001f ? "  (SILENT - nothing on its input)" : "") << "\n";
+    }
+    report << "edits on the timeline: " << (int) t.edits.size() << "\n\n";
+    {
+        auto* d = deviceManager.getCurrentAudioDevice();
+        const auto setup = deviceManager.getAudioDeviceSetup();
+        report << "AUDIO SETUP NOW\n";
+        if (d != nullptr)
+            report << "  driver " << d->getTypeName() << " | in: " << setup.inputDeviceName << " | out: " << setup.outputDeviceName << "\n"
+                   << "  " << juce::String (d->getCurrentSampleRate(), 0) << " Hz, buffer " << d->getCurrentBufferSizeSamples()
+                   << " | reported delay in " << juce::String (1000.0 * d->getInputLatencyInSamples() / sampleRate, 1) << " ms, out "
+                   << juce::String (1000.0 * d->getOutputLatencyInSamples() / sampleRate, 1) << " ms\n"
+                   << "  xruns " << d->getXRunCount() << "\n";
+        report << "  bluetooth " << (isBluetoothOutput() ? "yes" : "no") << ", tapped headphone delay " << juce::String (measuredLatencyMs.load(), 1) << " ms\n"
+               << "  measured recording delay " << juce::String (getRoundTripMs(), 1) << " ms (stored " << juce::String (roundTripMs.load(), 1)
+               << " ms for " << roundTripKey << ")\n"
+               << "  learned sync " << juce::String (learnedSyncMs.load(), 1) << " ms\n\n";
+        report << "SESSION (the REC lines now)\n  tempo " << juce::String (session.bpm, 2) << " bpm, " << session.beatsPerBar << "/4, click "
+               << (clickOn ? "on" : "off") << ", count-in " << (countInOn ? "on" : "off") << "\n";
+        const auto names = d != nullptr ? d->getInputChannelNames() : juce::StringArray();
+        for (auto& tr : session.tracks)
+            report << "  - " << tr.name << " | input " << (tr.inputChannel + 1) << (tr.inputChannel >= 0 && tr.inputChannel < names.size() ? " (" + names[tr.inputChannel] + ")" : juce::String())
+                   << " | " << (tr.armed ? "ON" : "OFF") << "\n";
+    }
+    addText ("Report.txt", report);
+    for (auto* n : { "Timing log.txt", "Recording log.txt", "take.json", "exports.json" })
+        if (t.folder.getChildFile (n).existsAsFile()) zip.addFile (t.folder.getChildFile (n), 9, n);
+    for (auto& f : t.folder.findChildFiles (juce::File::findFiles, false, "*.json;*.txt;*.xml"))
+        if (! f.getFileName().equalsIgnoreCase ("take.json") && ! f.getFileName().equalsIgnoreCase ("exports.json")
+            && ! f.getFileName().endsWith ("log.txt")) zip.addFile (f, 9, "take files/" + f.getFileName());
+    for (int i = 0; i < t.trackFiles.size(); ++i)
+        addAudio (t.trackFiles[i], "tracks/" + juce::String (i + 1) + " - " + juce::File::createLegalFileName (i < t.trackNames.size() ? t.trackNames[i] : t.trackFiles[i].getFileNameWithoutExtension()));
+    for (auto* sub : { "Before sync", "Original recordings" })
+        for (auto& f : t.folder.getChildFile (sub).findChildFiles (juce::File::findFiles, false, "*.wav"))
+            addAudio (f, juce::String (sub) + "/" + f.getFileNameWithoutExtension());
+    {
+        juce::FileOutputStream out (zipFile);
+        if (! out.openedOk() || (out.truncate(), ! zip.writeToStream (out, nullptr))) { tmp.deleteRecursively(); info = "Couldn't write " + zipFile.getFullPathName(); return {}; }
+    }
+    tmp.deleteRecursively();
+    info = zipFile.getFileName() + "  (" + juce::File::descriptionOfSizeInBytes (zipFile.getSize()) + ")";
+    return zipFile;
 }
 
 bool AudioEngine::selectTake (int index)
@@ -2357,6 +2546,7 @@ juce::String AudioEngine::repairTake (int takeIndex, float strength, std::functi
 juce::String AudioEngine::lineUp (const juce::Array<juce::File>& parts, const juce::Array<juce::File>& heard, const juce::File& backing,
                                   double clickBpm, long long startSample)
 {
+    lastSyncInfo = "sync: nothing to compare with";
     if (parts.isEmpty()) return {};
     const double fs = sampleRate;
     auto readMono = [this] (const juce::File& f, std::vector<float>& out, int& channels)
@@ -2387,8 +2577,11 @@ juce::String AudioEngine::lineUp (const juce::Array<juce::File>& parts, const ju
     // only where you were actually recording (a punch-in starts later)
     const auto from = (size_t) juce::jlimit (0LL, (long long) part.size(), startSample);
     const int len = (int) juce::jmin (part.size() - from, ref.size() > from ? ref.size() - from : (size_t) 0);
-    if (len < (int) (fs * 3)) return {};
+    if (len < (int) (fs * 3)) { lastSyncInfo = "sync: under 3 s - not checked"; return {}; }
     const auto r = spasix::findLateness (part.data() + from, len, ref.data() + from, len, fs);
+    lastSyncInfo = "sync against " + juce::String (heard.isEmpty() ? (backing.existsAsFile() ? "the backing" : "the click") : "the other tracks")
+                 + ": " + juce::String (r.lagMs, 1) + " ms " + (r.lagMs >= 0 ? "late" : "early") + ", confidence " + juce::String (r.confidence, 1)
+                 + (r.found ? (std::abs (r.lagMs) < 2.0 ? " - on time" : " - moved into place") : " - not sure enough, left as recorded");
     if (! r.found || std::abs (r.lagMs) < 2.0) return {};
     // move it into place - the file as it was recorded stays in "Before sync"
     const long long lag = std::llround (r.lagMs * 0.001 * fs);
@@ -2524,20 +2717,22 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
     exports.createDirectory();
     const auto dateEnd = " - " + Library::dateStamp();
 
+    bool skipWav = false;   // the dry original is filed as WAV already
+    juce::String sameNameAs;   // ...and its MP3 / FLAC get its very name
     // writes one stereo buffer in every chosen format; false = couldn't
     auto writeAll = [&] (const juce::AudioBuffer<float>& buf, const juce::String& fileBase, float p0, float p1) -> bool
     {
         const float* chans[2] = { buf.getReadPointer (0), buf.getReadPointer (buf.getNumChannels() > 1 ? 1 : 0) };
-        const auto legal = freshName (exports, juce::File::createLegalFileName (fileBase + (pluginSound.load() && o.what != W::Dry && o.what != W::TracksDry ? " - Plugin sound" : "") + dateEnd));
+        const auto legal = sameNameAs.isNotEmpty() ? sameNameAs : freshName (exports, juce::File::createLegalFileName (fileBase + (pluginSound.load() && o.what != W::Dry && o.what != W::TracksDry ? " - Plugin sound" : "") + dateEnd));
         const auto wavFile = exports.getChildFile (legal + ".wav");
         const auto tmpWav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("spasix-export-" + juce::String (juce::Random::getSystemRandom().nextInt()) + ".wav");
-        const auto wavTarget = o.wav ? wavFile : tmpWav;
-        if (o.wav || o.mp3)
+        const auto wavTarget = (o.wav && ! skipWav) ? wavFile : tmpWav;
+        if ((o.wav && ! skipWav) || o.mp3)
         {
             juce::WavAudioFormat wav;
             auto w = makeWriter (wav, wavTarget, fs, 2, 24);
             if (w == nullptr || ! w->writeFromFloatArrays (chans, 2, buf.getNumSamples())) { res.message = "Could not write " + wavTarget.getFullPathName(); return false; }
-            if (o.wav) { res.files.add (wavFile); res.wav = wavFile; }
+            if ((o.wav && ! skipWav)) { res.files.add (wavFile); res.wav = wavFile; }
         }
         if (! step (p0 + (p1 - p0) * 0.4f, "Writing " + legal + "...")) return false;
         if (o.flac)
@@ -2577,8 +2772,26 @@ AudioEngine::ExportResult AudioEngine::exportTake (int takeIndex, const ExportOp
             const auto name = i < t.trackNames.size() ? t.trackNames[i] : "Track " + juce::String (i + 1);
             auto mix = renderMix (takeIndex, renderStep (p0, p0 + (p1 - p0) * 0.6f, (dry ? "Dry " : "Effects on ") + name + "..."), nullptr, dry, i, true);
             if (mix.getNumSamples() == 0) { res.message = "Stopped."; return res; }
+            // a line that recorded nothing (no instrument on its input) isn't exported
+            if (mix.getMagnitude (0, mix.getNumSamples()) < 0.001f) { res.message << name << ": silent - not exported.\n"; continue; }
             safePeak (mix);
-            if (! writeAll (mix, base + " - " + name + (dry ? " (dry)" : " (with effects)"), p0 + (p1 - p0) * 0.6f, p1)) { if (res.message.isEmpty()) res.message = "Stopped."; return res; }
+            if (dry && t.edits.empty())
+            {
+                // the dry originals are already filed here as WAV ("Song - Take 2 - Bass - date.wav"): no second copy,
+                // other formats get the very same name
+                const auto filed = exports.getChildFile (juce::File::createLegalFileName (base + " - " + name + " - " + Library::dateStamp (t.folder.getCreationTime())) + ".wav");
+                if (filed.existsAsFile())
+                {
+                    res.files.add (filed); res.wav = filed;
+                    if (! o.mp3 && ! o.flac) continue;
+                    skipWav = true; sameNameAs = filed.getFileNameWithoutExtension();
+                    const bool ok = writeAll (mix, base + " - " + name, p0 + (p1 - p0) * 0.6f, p1);
+                    skipWav = false; sameNameAs = {};
+                    if (! ok) { if (res.message.isEmpty()) res.message = "Stopped."; return res; }
+                    continue;
+                }
+            }
+            if (! writeAll (mix, base + " - " + name + (dry ? "" : " (with effects)"), p0 + (p1 - p0) * 0.6f, p1)) { if (res.message.isEmpty()) res.message = "Stopped."; return res; }
         }
     }
     else
@@ -3331,8 +3544,28 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
 
     lastCallbackMs = juce::Time::getMillisecondCounterHiRes();
 
-    // ---- headphone delay test: clicks at fixed intervals
-    if (st == State::Calibrating)
+    // ---- recording-delay test: bursts out, every input listening
+    if (st == State::Calibrating && delayCheck.load())
+    {
+        const long long pos = position.load();
+        const auto len = (long long) delaySignal.size();
+        for (int i = 0; i < numSamples; ++i)
+            if (pos + i < len) { mixL[i] += delaySignal[(size_t) (pos + i)]; mixR[i] += delaySignal[(size_t) (pos + i)]; }
+        for (int c = 0; c < numIn && c < (int) delayHeard.size(); ++c)
+            if (in[c] != nullptr)
+            {
+                auto& h = delayHeard[(size_t) c];
+                const int n = (int) juce::jlimit (0LL, (long long) numSamples, (long long) h.size() - pos);
+                if (n > 0) std::copy (in[c], in[c] + n, h.begin() + pos);
+            }
+        position += numSamples;
+        if (! delayHeard.empty() && position.load() >= (long long) delayHeard[0].size())
+        {
+            state = State::Stopped;
+            juce::MessageManager::callAsync ([this] { finishDelayCheck(); });
+        }
+    }
+    else if (st == State::Calibrating)
     {
         const long long pos = position.load();
         const int clickLen = (int) (0.03 * sampleRate);
@@ -3390,6 +3623,12 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* in, int 
         if (clickOn) writeClick (mixL, mixR, numSamples, pos);
         addBacking (mixL, mixR, numSamples, pos);
         position += numSamples;
+    }
+    else if (st == State::Stopped && clickPreview.load())
+    {
+        // "Listen to the click": the metronome on its own, at the song's tempo, before you record
+        writeClick (mixL, mixR, numSamples, clickPreviewPos);
+        clickPreviewPos += numSamples;
     }
     else if (st == State::SoundCheck)
     {

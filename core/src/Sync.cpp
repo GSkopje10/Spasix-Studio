@@ -106,6 +106,27 @@ std::vector<float> clickReference (int length, double fs, double bpm, long long 
     return x;
 }
 
+std::vector<float> delayTestSignal (double fs)
+{
+    std::vector<float> x ((size_t) (fs * 4.6), 0.0f);
+    const double at[] = { 0.40, 0.93, 1.64, 2.25, 3.08, 3.75 };
+    unsigned int seed = 12345u;
+    const int burst = (int) (fs * 0.025);
+    for (double t : at)
+        for (int i = 0; i < burst; ++i)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            const float noise = (float) ((seed >> 9) & 0x3fff) / 8192.0f - 1.0f;
+            x[(size_t) (t * fs) + (size_t) i] = 0.3f * noise * (float) std::exp (-i / (fs * 0.008));
+        }
+    return x;
+}
+
+SyncResult findRoundTrip (const float* sent, int sentLength, const float* heard, int heardLength, double fs)
+{
+    return findLateness (heard, heardLength, sent, sentLength, fs, 5.0, 800.0);
+}
+
 void shiftEarlier (std::vector<float>& x, long long lag)
 {
     if (lag == 0 || x.empty()) return;
